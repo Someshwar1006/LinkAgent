@@ -1,0 +1,17 @@
+[package]
+name = "linkagent-phone"
+version = "0.1.0"
+edition = "2021"
+description = "Lets the Android app call linkagent-core"
+publish = false
+
+[lib]
+name = "linkagent"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+linkagent-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The Java-to-Rust bridge.
+jni = { version = "0.22", default-features = false }

@@ -1,0 +1,129 @@
+//! One native function for the app: JSON in, JSON out. The network and crypto code is linkagent-core's,
+//! the same code the simulated-phone tests use.
+use jni::objects::{JClass, JString};
+use jni::EnvUnowned;
+use linkagent_core::client::{dial, pair, Conn};
+use linkagent_core::{device_id, generate, hex, unhex, Error, PairCode, ToLaptop, ToPhone};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const DIAL: Duration = Duration::from_millis(1500);
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Op {
+    Keygen,
+    /// Reads a pairing code without connecting.
+    Code {
+        code: String,
+    },
+    Pair {
+        code: String,
+        key: String,
+        name: String,
+        #[serde(default)]
+        addrs: Vec<String>,
+        port: Option<u16>,
+    },
+    /// No text means "are you there?".
+    Ask {
+        key: String,
+        laptop: String,
+        addrs: Vec<String>,
+        port: u16,
+        id: Option<String>,
+        at: Option<i64>,
+        text: Option<String>,
+    },
+}
+
+/// "unreachable": nothing was sent, so trying again is safe. "unsure": it was sent, the answer got lost.
+fn state(s: &str, msg: impl ToString) -> Value {
+    json!({"state": s, "msg": msg.to_string()})
+}
+
+fn run(op: Op) -> Result<Value, Error> {
+    Ok(match op {
+        Op::Keygen => {
+            let k = generate()?;
+            json!({"state": "done", "key": hex(&k.private)})
+        }
+        Op::Code { code } => {
+            let c = PairCode::decode(&code)?;
+            json!({"state": "done", "laptop": hex(&c.laptop), "id": device_id(&c.laptop), "addrs": c.addrs, "port": c.port})
+        }
+        Op::Pair { code, key, name, addrs, port } => {
+            let c = PairCode::decode(&code)?;
+            let key = unhex(&key)?;
+            let addrs = if addrs.is_empty() { c.addrs.clone() } else { addrs };
+            let s = match dial(&addrs, port.unwrap_or(c.port), DIAL) {
+                Ok(s) => s,
+                Err(e) => return Ok(state("unreachable", e)),
+            };
+            let at = s.peer_addr()?;
+            match pair(s, &c, &key, &name) {
+                Ok(laptop) => json!({"state": "done", "name": laptop, "addr": at.ip().to_string(), "port": at.port()}),
+                Err(Error::Refused(why)) => state("refused", why),
+                Err(_) => state("refused", "The laptop did not accept this code. Show a new one and scan again."),
+            }
+        }
+        Op::Ask { key, laptop, addrs, port, id, at, text } => {
+            let (key, laptop) = (unhex(&key)?, unhex(&laptop)?);
+            let s = match dial(&addrs, port, DIAL) {
+                Ok(s) => s,
+                Err(e) => return Ok(state("unreachable", e)),
+            };
+            let addr = s.peer_addr()?.ip().to_string();
+            // A failed handshake also means "somebody else lives at this address now".
+            let mut c = match Conn::open(s, &key, &laptop) {
+                Ok(c) => c,
+                Err(e) => return Ok(state("unreachable", e)),
+            };
+            let m = match text {
+                Some(text) => ToLaptop::Do { id: id.unwrap_or_default(), at: at.unwrap_or_default(), text },
+                None => ToLaptop::Ping,
+            };
+            match c.ask(&m) {
+                Ok(ToPhone::Result { ok, msg, .. }) => json!({"state": "done", "ok": ok, "msg": msg, "addr": addr}),
+                Ok(ToPhone::Pong { name }) => json!({"state": "done", "ok": true, "name": name, "addr": addr}),
+                Ok(_) => state("unsure", "Unexpected answer from the laptop."),
+                Err(Error::Refused(why)) => state("refused", why),
+                Err(_) => state("unsure", "Sent, but the connection dropped before the laptop answered. It may have run."),
+            }
+        }
+    })
+}
+
+pub fn call(request: &str) -> String {
+    serde_json::from_str(request).map_err(Error::from).and_then(run).unwrap_or_else(|e| state("error", e)).to_string()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_linkagent_Native_call<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    request: JString<'a>,
+) -> JString<'a> {
+    env.with_env(|env| -> Result<_, jni::errors::Error> {
+        let answer = call(&request.to_string());
+        JString::from_str(env, answer)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_in_json() {
+        let v = |s: &str| serde_json::from_str::<Value>(&call(s)).unwrap();
+        assert_eq!(v(r#"{"op":"keygen"}"#)["key"].as_str().unwrap().len(), 64);
+        assert_eq!(v("nonsense")["state"], "error");
+        assert_eq!(v(r#"{"op":"code","code":"https://example.com"}"#)["msg"], "That is not a LinkAgent pairing code.");
+        let k = hex(&linkagent_core::random());
+        let ask = json!({"op": "ask", "key": k, "laptop": k, "addrs": ["127.0.0.1"], "port": 1, "text": "lock"});
+        assert_eq!(v(&ask.to_string())["state"], "unreachable");
+    }
+}

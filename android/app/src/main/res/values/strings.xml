@@ -1,0 +1,25 @@
+<resources>
+    <string name="pair_title">Pair with your laptop</string>
+    <string name="pair_help">On the laptop, run ./linkagent pair in the LinkAgent folder. Then scan the code it shows. Both devices must be on the same Wi-Fi.</string>
+    <string name="scan">Scan code</string>
+    <string name="paste">Type or paste the code</string>
+    <string name="keep">Keep the current laptop</string>
+    <string name="pairing">Pairing…</string>
+    <string name="menu">Menu</string>
+    <string name="send">Send</string>
+    <string name="hint">Tell your laptop…</string>
+    <string name="empty">Try “open firefox”, “volume 40” or “remind me in an hour to take the food out”.</string>
+    <string name="looking">Looking for the laptop…</string>
+    <string name="connected">Connected on this Wi-Fi</string>
+    <string name="away">Not reachable. Is it on, and on the same Wi-Fi?</string>
+    <string name="sending">Sending…</string>
+    <string name="repair">Pair another laptop</string>
+    <string name="forget">Forget this laptop</string>
+    <string name="clear">Clear history</string>
+    <string name="forget_q">This phone can no longer control %1$s until you pair again. Also run ./linkagent revoke on the laptop.</string>
+    <string name="forget_yes">Forget</string>
+    <string name="cancel">Cancel</string>
+    <string name="pair_button">Pair</string>
+    <string name="scan_hint">Point the camera at the code on the laptop</string>
+    <string name="no_camera">The camera is not available. Allow it in the app\'s settings, or run ./linkagent pair --text and paste the code.</string>
+</resources>

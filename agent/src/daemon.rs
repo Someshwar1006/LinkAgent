@@ -246,7 +246,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let setup = Setup::load(&paths)?;
     let seen = Seen::load(paths.root.join("data/seen.jsonl"), Zoned::now().timestamp().as_second())?;
     let agent = Agent::new(paths)?;
-    let lan = Lan::new(&agent.paths, config.lan_port, agent.devices.clone(), setup.clone())?;
+    let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
     let mut p = Phones { agent, lan, relay: None, setup, seen, ttl: config.command_ttl };
     let alarm = Alarm::new()?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);

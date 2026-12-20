@@ -1,5 +1,6 @@
 package app.linkagent
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -7,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.format.DateUtils
+import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
@@ -25,7 +27,7 @@ class MainActivity : Activity() {
     private val work = Executors.newSingleThreadExecutor()
     private lateinit var store: Store
     private lateinit var laptop: Laptop
-    private lateinit var entries: MutableList<Entry>
+    private var entries: List<Entry> = emptyList()
 
     private fun <T : View> id(i: Int): T = findViewById(i)
     private val quick = listOf(
@@ -35,9 +37,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        store = Store(this)
-        laptop = Laptop(this, store)
-        entries = store.history()
+        store = Store.get(this)
+        laptop = Laptop.get(this)
         setContentView(R.layout.main)
         window.setDecorFitsSystemWindows(false)
         id<View>(R.id.root).setOnApplyWindowInsetsListener { v, all ->
@@ -68,7 +69,19 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (store.laptop != null) check()
+        store.changed = { runOnUiThread { refresh() } }
+        laptop.reached = { w -> runOnUiThread { reached(w) } }
+        refresh()
+        if (store.laptop != null) {
+            check()
+            laptop.follow()
+        }
+    }
+
+    override fun onPause() {
+        store.changed = null
+        laptop.reached = null
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -92,6 +105,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        entries = store.entries()
         rows.notifyDataSetChanged()
         id<View>(R.id.empty).visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
     }
@@ -101,17 +115,20 @@ class MainActivity : Activity() {
         id<View>(R.id.dot).background.mutate().setTint(getColor(color))
     }
 
-    private fun reached(state: String) = when (state) {
-        "unreachable" -> status(R.string.away, R.color.bad)
-        else -> status(R.string.connected, R.color.good)
+    private fun reached(w: Way) = when (w) {
+        Way.LOCAL -> status(R.string.connected, R.color.good)
+        Way.RELAY -> status(R.string.by_relay, R.color.good)
+        Way.OFFLINE -> status(R.string.offline, R.color.bad)
+        Way.NO_RELAY -> status(R.string.away, R.color.bad)
+        Way.NO_NETWORK -> status(R.string.no_network, R.color.bad)
+        Way.REFUSED -> status(R.string.refused, R.color.bad)
     }
 
     private fun check() {
         status(R.string.looking, R.color.soft)
-        later({ laptop.ask(null) }) {
-            reached(it.getString("state"))
-            // The laptop can say no, for example after this phone was revoked.
-            if (it.getString("state") == "refused") id<TextView>(R.id.status).text = it.getString("msg")
+        Laptop.pool.execute {
+            laptop.check()
+            runCatching { PushReceiver.register(this) }.onFailure { Log.w("LinkAgent", "push: $it") }
         }
     }
 
@@ -124,18 +141,26 @@ class MainActivity : Activity() {
     }
 
     private fun send(text: String) {
-        val e = Entry(text, getString(R.string.sending), true, System.currentTimeMillis(), pending = true)
-        entries.add(e)
-        refresh()
-        later({ laptop.ask(text) }) { r ->
-            val state = r.getString("state")
-            reached(state)
-            e.pending = false
-            e.ok = state == "done" && r.getBoolean("ok")
-            e.answer = if (state == "unreachable") "Not sent. The laptop is not reachable." else r.getString("msg")
-            store.save(entries)
-            refresh()
+        val id = text.removePrefix("revoke ")
+        if (id != text && id.matches(Regex("[0-9a-f]{12}"))) revoke(id, id) else laptop.send(text)
+    }
+
+    /** Lists the phones the laptop trusts, so a lost one can be locked out from here. */
+    private fun phones() = laptop.send("paired phones") { e ->
+        val list = e.answer.lines().map { it.split("  ") }.filter { it.size >= 2 && it[0].length == 12 }
+        runOnUiThread {
+            if (!e.ok || list.isEmpty() || isDestroyed || store.changed == null) return@runOnUiThread
+            val names = list.map { if (it[0] == store["id"]) getString(R.string.this_phone, it[1]) else it[1] }
+            AlertDialog.Builder(this).setTitle(R.string.remove_which)
+                .setItems(names.toTypedArray()) { _, i -> revoke(list[i][0], names[i]) }
+                .setNegativeButton(R.string.cancel, null).show()
         }
+    }
+
+    private fun revoke(id: String, name: String) {
+        AlertDialog.Builder(this).setMessage(getString(R.string.remove_q, name))
+            .setPositiveButton(R.string.remove_yes) { _, _ -> laptop.send("revoke $id") }
+            .setNegativeButton(R.string.cancel, null).show()
     }
 
     private fun scan() {
@@ -166,6 +191,9 @@ class MainActivity : Activity() {
             if (error != null) line.text = error else {
                 show(false)
                 status(R.string.connected, R.color.good)
+                // Needed from Android 13 on, for messages and late answers.
+                if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                Laptop.pool.execute { runCatching { PushReceiver.register(this) } }
             }
         }
     }
@@ -173,8 +201,9 @@ class MainActivity : Activity() {
     private fun menu(anchor: View) = PopupMenu(this, anchor).run {
         menu.add(R.string.repair).setOnMenuItemClickListener { show(true); true }
         menu.add(R.string.clear).setOnMenuItemClickListener {
-            entries.clear(); store.save(entries); refresh(); true
+            store.clear(); true
         }
+        menu.add(R.string.phones).setOnMenuItemClickListener { phones(); true }
         menu.add(R.string.forget).setOnMenuItemClickListener { forget(); true }
         show()
     }
@@ -197,7 +226,7 @@ class MainActivity : Activity() {
             v.findViewById<TextView>(R.id.said).text = "$time  ${e.said}"
             v.findViewById<TextView>(R.id.answer).apply {
                 text = e.answer
-                setTextColor(getColor(if (e.pending) R.color.soft else if (e.ok) R.color.text else R.color.bad))
+                setTextColor(getColor(if (e.waiting) R.color.soft else if (e.ok) R.color.text else R.color.bad))
             }
             return v
         }

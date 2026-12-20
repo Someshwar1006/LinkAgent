@@ -1,16 +1,36 @@
 package app.linkagent
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.text.format.DateFormat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Talks to the laptop: one short connection per command, so nothing stays open and drains the battery. */
-class Laptop(private val context: Context, private val store: Store) {
+enum class Way { LOCAL, RELAY, OFFLINE, NO_RELAY, NO_NETWORK, REFUSED }
+
+/**
+ * Talks to the laptop: directly on the same Wi-Fi, otherwise through the relay.
+ * Nothing stays open in the background, so it does not drain the battery.
+ */
+class Laptop private constructor(private val context: Context) {
+    private val store = Store.get(context)
+    private val relay = Relay(store)
+
+    /** Set by the screen while it is visible: told how the laptop was last reached. */
+    @Volatile var reached: ((Way) -> Unit)? = null
+
+    private fun hasRelay() = store.laptop?.optJSONObject("relay") != null
+    private fun said(w: Way) = w.also { reached?.invoke(it) }
 
     /** Pairs from the text of a QR code. Returns an error message, or null when paired. */
     fun pair(code: String, phoneName: String): String? {
@@ -26,7 +46,10 @@ class Laptop(private val context: Context, private val store: Store) {
         return when (r.getString("state")) {
             "done" -> {
                 c.put("name", r.getString("name")).put("addrs", JSONArray().put(r.getString("addr"))).put("port", r.getInt("port"))
+                c.put("relay", r.optJSONObject("relay"))
                 c.remove("state")
+                store["id"] = r.getString("me")
+                store["ack"] = null
                 store.laptop = c
                 null
             }
@@ -35,21 +58,172 @@ class Laptop(private val context: Context, private val store: Store) {
         }
     }
 
-    /** Sends a command, or only checks that the laptop is there when [text] is null. */
-    fun ask(text: String?): JSONObject {
-        val l = store.laptop ?: return JSONObject().put("state", "error").put("msg", "No laptop is paired.")
-        val id = UUID.randomUUID().toString()
+    private fun onLocalNetwork(): Boolean {
+        val m = context.getSystemService(ConnectivityManager::class.java)
+        val c = m.getNetworkCapabilities(m.activeNetwork) ?: return false
+        return c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    /** Straight to the laptop. "unreachable" means nothing was sent. [search] also looks for a new address. */
+    private fun direct(id: String, text: String?, search: Boolean): JSONObject {
+        val l = store.laptop ?: return JSONObject().put("state", "refused").put("msg", "No laptop is paired.")
         fun send(addrs: JSONArray, port: Int) = Native.ask(
             "ask", "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to addrs, "port" to port,
             "id" to id, "at" to System.currentTimeMillis() / 1000, "text" to text,
         )
-        val r = send(l.getJSONArray("addrs"), l.getInt("port"))
-        // Only when nothing was sent: otherwise a retry could run the command twice.
-        if (r.getString("state") != "unreachable") return r
-        val (addr, port) = find(l.getString("id")) ?: return r
-        val again = send(JSONArray().put(addr), port)
-        if (again.getString("state") == "done") store.laptop = l.put("addrs", JSONArray().put(addr)).put("port", port)
-        return again
+        var r = send(l.getJSONArray("addrs"), l.getInt("port"))
+        if (r.getString("state") == "unreachable" && search) {
+            val (addr, port) = find(l.getString("id")) ?: return r
+            r = send(JSONArray().put(addr), port)
+            if (r.getString("state") == "done") store.laptop = l.put("addrs", JSONArray().put(addr)).put("port", port)
+        }
+        if (r.getString("state") == "done" && text == null) {
+            store.laptop = l.put("relay", r.optJSONObject("relay")).put("name", r.getString("name"))
+        }
+        return r
+    }
+
+    /** How the laptop can be reached right now. */
+    fun check(): Way {
+        val local = onLocalNetwork()
+        if (local) {
+            val r = direct("", null, !hasRelay())
+            when (r.getString("state")) {
+                "done" -> return said(Way.LOCAL).also { runCatching { if (hasRelay()) collect(0, false) } }
+                "refused" -> return said(Way.REFUSED)
+            }
+        }
+        if (!hasRelay()) return said(Way.NO_RELAY)
+        // On Wi-Fi also ask for the laptop's current address, so the direct way works again next time.
+        return try {
+            said(if (collect(0, letter = if (local) seal("", null) else null)) Way.RELAY else Way.OFFLINE)
+        } catch (e: Relay.Refused) {
+            said(Way.REFUSED)
+        } catch (e: IOException) {
+            said(Way.NO_NETWORK)
+        }
+    }
+
+    private fun ttl() = store.laptop?.optJSONObject("relay")?.optLong("ttl", 600) ?: 600
+
+    private fun seal(id: String, text: String?): String {
+        val r = Native.ask("seal", "key" to store.key(), "laptop" to store.laptop!!.getString("laptop"), "id" to id,
+            "at" to System.currentTimeMillis() / 1000, "ttl" to ttl(), "text" to text)
+        if (r.getString("state") != "done") throw IOException(r.getString("msg"))
+        return r.getString("sealed")
+    }
+
+    /** Sends a command and settles its entry in the history, now or later. */
+    fun send(text: String, then: ((Entry) -> Unit)? = null) {
+        val now = System.currentTimeMillis()
+        val e = Entry(UUID.randomUUID().toString(), text, context.getString(R.string.sending), true, now, now + ttl() * 1000)
+        e.then = then
+        store.add(e)
+        CheckReceiver.at(context, e.until + AFTER)
+        pool.execute { runCatching { deliver(e) }.onFailure { store.settle(e.id, false, it.message ?: "$it") } }
+    }
+
+    private fun deliver(e: Entry) {
+        var unsure: String? = null
+        fun tryDirect(search: Boolean): Boolean {
+            val r = direct(e.id, e.said, search)
+            when (r.getString("state")) {
+                "done" -> { said(Way.LOCAL); store.settle(e.id, r.getBoolean("ok"), r.getString("msg")) }
+                "unreachable" -> return false
+                "unsure" -> { unsure = r.getString("msg"); return false }
+                else -> { said(Way.REFUSED); store.settle(e.id, false, r.getString("msg")) }
+            }
+            return true
+        }
+        val local = onLocalNetwork()
+        if (local && tryDirect(!hasRelay())) return
+        if (!hasRelay()) {
+            said(Way.NO_RELAY)
+            store.settle(e.id, false, unsure ?: "Not sent. The laptop is not reachable.")
+            return
+        }
+        try {
+            // The same id: if the direct attempt did arrive, the laptop answers again instead of running it twice.
+            val online = collect(20, letter = seal(e.id, e.said))
+            said(if (online) Way.RELAY else Way.OFFLINE)
+            if (!e.waiting) return
+            e.offline = !online
+            val time = DateFormat.getTimeFormat(context).format(e.until)
+            e.answer = if (online) "Waiting for the laptop's answer…"
+            else "The laptop is offline. This runs if it is back by $time, otherwise it expires."
+            store.save()
+            follow()
+        } catch (x: Relay.Refused) {
+            said(Way.REFUSED)
+            store.settle(e.id, false, x.message!!)
+        } catch (x: Relay.Unsure) {
+            follow()
+        } catch (x: IOException) {
+            // No internet. The laptop may still be on this Wi-Fi under a new address.
+            if (local && tryDirect(true)) return
+            said(Way.NO_NETWORK)
+            store.settle(e.id, false, unsure ?: "Not sent. This phone has no connection to the laptop or the relay.")
+        }
+    }
+
+    private val following = AtomicBoolean()
+
+    /** Waits for answers while the screen is visible. In the background a push does this. */
+    fun follow() {
+        if (!following.compareAndSet(false, true)) return
+        pool.execute {
+            try {
+                while (store.changed != null && store.entries().any { it.waiting }) {
+                    val start = System.currentTimeMillis()
+                    val left = store.entries().filter { it.waiting }.minOf { it.until } + AFTER - start
+                    try {
+                        said(if (collect((left / 1000).coerceIn(1, 25).toInt())) Way.RELAY else Way.OFFLINE)
+                    } catch (e: Relay.Refused) {
+                        said(Way.REFUSED)
+                        break
+                    } catch (e: IOException) {
+                        said(Way.NO_NETWORK)
+                        Thread.sleep(5000)
+                    }
+                    if (System.currentTimeMillis() - start < 1000) Thread.sleep(1000)
+                }
+            } finally {
+                following.set(false)
+            }
+        }
+    }
+
+    /** Fetches mail, acts on it, and settles commands that ran out of time. Returns whether the laptop is online. */
+    fun collect(wait: Int, settle: Boolean = true, letter: String? = null): Boolean {
+        val asked = System.currentTimeMillis()
+        val mail = relay.exchange(letter, ttl(), wait)
+        for (m in mail.messages) when (m.getString("t")) {
+            "result" -> {
+                // A repeated or very late answer finds nothing left to settle.
+                store.settle(m.getString("id"), m.getBoolean("ok"), m.getString("msg"))?.let {
+                    if (store.changed == null) Notes.show(context, it.id, it.said, it.answer)
+                }
+            }
+            "pong" -> store.laptop?.let { l ->
+                store.laptop = l.put("addrs", m.getJSONArray("addrs")).put("port", m.getInt("port"))
+                    .put("name", m.getString("name")).put("relay", m.optJSONObject("relay"))
+            }
+            "notice" -> if (store.firstTime(m.getString("id"))) {
+                store.add(Entry(m.getString("id"), m.getString("title"), m.getString("text"), true, System.currentTimeMillis()))
+                Notes.show(context, m.getString("id"), m.getString("title"), m.getString("text"))
+            }
+        }
+        if (settle) {
+            // The mailbox was empty after the deadline, so no answer is on its way.
+            for (e in store.entries()) if (e.waiting && asked > e.until + AFTER / 2) {
+                val text = if (e.offline) "Expired. The laptop was offline, so this did not run."
+                else "No answer from the laptop in time. This probably did not run."
+                store.settle(e.id, false, text)?.let { if (store.changed == null) Notes.show(context, it.id, it.said, it.answer) }
+            }
+        }
+        // Seen online before the deadline: from then on "it was offline" would be a guess.
+        if (mail.online) for (e in store.entries()) if (e.waiting && asked < e.until) e.offline = false
+        return mail.online
     }
 
     /** Looks for the laptop on the local network (mDNS) when its address changed. */
@@ -83,5 +257,13 @@ class Laptop(private val context: Context, private val store: Store) {
         done.await(4, TimeUnit.SECONDS)
         runCatching { nsd.stopServiceDiscovery(listener) }
         return found
+    }
+
+    companion object {
+        /** Leaves the laptop a moment to answer a command that arrived in its last second. */
+        private const val AFTER = 10_000L
+        val pool: ExecutorService = Executors.newCachedThreadPool()
+        @Volatile private var it: Laptop? = null
+        fun get(c: Context): Laptop = it ?: synchronized(this) { it ?: Laptop(c.applicationContext).also { l -> it = l } }
     }
 }

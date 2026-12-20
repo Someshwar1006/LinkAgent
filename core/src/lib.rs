@@ -77,6 +77,15 @@ pub fn generate() -> Result<Pair, Error> {
     Ok(Pair { private: to_key(&k.private)?, public: to_key(&k.public)? })
 }
 
+/// The public key that belongs to a private one.
+pub fn public(private: &Key) -> Result<Key, Error> {
+    use snow::params::DHChoice;
+    use snow::resolvers::{CryptoResolver, DefaultResolver};
+    let mut dh = DefaultResolver.resolve_dh(&DHChoice::Curve25519).ok_or_else(|| Error::Format("No Curve25519.".into()))?;
+    dh.set(private);
+    to_key(dh.pubkey())
+}
+
 pub fn to_key(b: &[u8]) -> Result<Key, Error> {
     b.try_into().map_err(|_| Error::Format("A key has the wrong length.".into()))
 }
@@ -222,6 +231,8 @@ pub struct RelayAccess {
     pub url: String,
     pub room: String,
     pub token: String,
+    /// Seconds a command may wait for the laptop.
+    pub ttl: i64,
 }
 
 #[cfg(test)]
@@ -266,6 +277,12 @@ mod tests {
             Handshake::laptop(MODE_SESSION, &other.private, None).unwrap()
         )
         .is_err());
+    }
+
+    #[test]
+    fn public_from_private() {
+        let k = generate().unwrap();
+        assert_eq!(public(&k.private).unwrap(), k.public);
     }
 
     #[test]

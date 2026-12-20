@@ -49,6 +49,16 @@ pub struct Agent {
     pub devices: Rc<RefCell<Devices>>,
 }
 
+/// What the app's "Paired phones" screen sends, so a lost phone can be locked out from another one.
+/// Only an exact id counts, so no ordinary sentence can do this by accident.
+fn devices_command(text: &str) -> Option<Request> {
+    let t = text.trim();
+    match t.strip_prefix("revoke ") {
+        Some(id) if id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()) => Some(Request::Revoke { which: id.into() }),
+        _ => (t == "paired phones").then_some(Request::Devices),
+    }
+}
+
 impl Agent {
     pub fn new(paths: Paths) -> std::io::Result<Agent> {
         let store = Store::load(paths.reminders())?;
@@ -77,6 +87,10 @@ impl Agent {
 
     pub async fn handle(&mut self, req: Request, source: &str) -> Reply {
         let now = Zoned::now();
+        let req = match req {
+            Request::Do { text } => devices_command(&text).unwrap_or(Request::Do { text }),
+            r => r,
+        };
         let (input, intent) = match req {
             Request::Do { text } => {
                 let i = intent::parse(&text, &now);

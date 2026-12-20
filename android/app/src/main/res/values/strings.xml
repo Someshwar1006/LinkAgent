@@ -1,6 +1,6 @@
 <resources>
     <string name="pair_title">Pair with your laptop</string>
-    <string name="pair_help">On the laptop, run ./linkagent pair in the LinkAgent folder. Then scan the code it shows. Both devices must be on the same Wi-Fi.</string>
+    <string name="pair_help">On the laptop, run ./linkagent pair in the LinkAgent folder. Then scan the code it shows. Both devices must be on the same Wi-Fi for this.</string>
     <string name="scan">Scan code</string>
     <string name="paste">Type or paste the code</string>
     <string name="keep">Keep the current laptop</string>
@@ -11,7 +11,17 @@
     <string name="empty">Try “open firefox”, “volume 40” or “remind me in an hour to take the food out”.</string>
     <string name="looking">Looking for the laptop…</string>
     <string name="connected">Connected on this Wi-Fi</string>
+    <string name="by_relay">Connected through the internet</string>
+    <string name="offline">The laptop is offline</string>
+    <string name="no_network">This phone has no connection</string>
+    <string name="refused">The laptop no longer accepts this phone</string>
     <string name="away">Not reachable. Is it on, and on the same Wi-Fi?</string>
+    <string name="phones">Remove a lost phone</string>
+    <string name="remove_which">Which phone should lose access?</string>
+    <string name="remove_q">Remove %1$s? It can no longer control the laptop until it is paired again there.</string>
+    <string name="remove_yes">Remove</string>
+    <string name="this_phone">%1$s (this phone)</string>
+    <string name="channel">Messages and late answers from the laptop</string>
     <string name="sending">Sending…</string>
     <string name="repair">Pair another laptop</string>
     <string name="forget">Forget this laptop</string>

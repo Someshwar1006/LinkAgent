@@ -129,6 +129,20 @@ fn same_id_runs_once() {
 }
 
 #[test]
+fn revoke_from_another_phone() {
+    let l = Laptop::start("remote-revoke");
+    let (lost, code) = l.paired("Lost");
+    let (kept, _) = l.paired("Kept");
+    let id = linkagent_core::device_id(&lost.public);
+    let mut c = Conn::open(connect(code.port), &kept.private, &code.laptop).unwrap();
+    assert!(result(c.ask(&say("paired phones"))).1.contains(&format!("{id}  Lost")));
+    assert!(!result(c.ask(&say("revoke lost"))).0, "only an exact id works");
+    assert!(result(c.ask(&say(&format!("revoke {id}")))).0);
+    let mut gone = Conn::open(connect(code.port), &lost.private, &code.laptop).unwrap();
+    assert!(matches!(gone.ask(&say("volume 1")), Err(Error::Refused(_))));
+}
+
+#[test]
 fn garbage_does_not_crash_it() {
     let l = Laptop::start("garbage");
     let (key, code) = l.paired("Phone");

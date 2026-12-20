@@ -81,6 +81,7 @@ pub struct Shared {
     name: String,
     relay: Option<relay::Setup>,
     port: Cell<u16>,
+    ttl: i64,
 }
 
 pub struct Lan {
@@ -127,7 +128,7 @@ fn is_local(ip: IpAddr) -> bool {
 }
 
 impl Lan {
-    pub fn new(paths: &Paths, port: u16, devices: Rc<RefCell<Devices>>, relay: Option<relay::Setup>) -> io::Result<Lan> {
+    pub fn new(paths: &Paths, config: &Config, devices: Rc<RefCell<Devices>>, relay: Option<relay::Setup>) -> io::Result<Lan> {
         let shared = Shared {
             devices,
             pairing: RefCell::new(None),
@@ -136,9 +137,10 @@ impl Lan {
             log: paths.actions(),
             name: host_name(),
             relay,
-            port: Cell::new(port),
+            port: Cell::new(config.lan_port),
+            ttl: config.command_ttl,
         };
-        Ok(Lan { shared: Rc::new(shared), listener: None, port, announced: None, complained: false })
+        Ok(Lan { shared: Rc::new(shared), listener: None, port: config.lan_port, announced: None, complained: false })
     }
 
     pub fn state(&self) -> String {
@@ -333,7 +335,7 @@ impl Shared {
 
     fn access(&self, d: &Device) -> Option<RelayAccess> {
         let room = device_id(&self.devices.borrow().own.public);
-        self.relay.as_ref().map(|r| RelayAccess { url: r.url.clone(), room, token: d.relay_token.clone() })
+        self.relay.as_ref().map(|r| RelayAccess { url: r.url.clone(), room, token: d.relay_token.clone(), ttl: self.ttl })
     }
 
     pub fn pong(&self, id: String, d: &Device) -> ToPhone {

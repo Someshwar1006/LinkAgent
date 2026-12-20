@@ -4,7 +4,7 @@ use jni::objects::{JClass, JString};
 use jni::EnvUnowned;
 use linkagent_core::client::{dial, pair, Conn};
 use linkagent_core::mail::{self, Age, Letter};
-use linkagent_core::{device_id, generate, hex, unhex, Error, PairCode, ToLaptop, ToPhone};
+use linkagent_core::{device_id, generate, hex, public, unhex, Error, PairCode, ToLaptop, ToPhone};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -92,6 +92,7 @@ fn run(op: Op) -> Result<Value, Error> {
         Op::Pair { code, key, name, addrs, port } => {
             let c = PairCode::decode(&code)?;
             let key = unhex(&key)?;
+            let me = device_id(&public(&key)?);
             let addrs = if addrs.is_empty() { c.addrs.clone() } else { addrs };
             let s = match dial(&addrs, port.unwrap_or(c.port), DIAL) {
                 Ok(s) => s,
@@ -100,7 +101,7 @@ fn run(op: Op) -> Result<Value, Error> {
             let at = s.peer_addr()?;
             match pair(s, &c, &key, &name) {
                 Ok((laptop, relay)) => {
-                    json!({"state": "done", "name": laptop, "relay": relay, "addr": at.ip().to_string(), "port": at.port()})
+                    json!({"state": "done", "me": me, "name": laptop, "relay": relay, "addr": at.ip().to_string(), "port": at.port()})
                 }
                 Err(Error::Refused(why)) => state("refused", why),
                 Err(_) => state("refused", "The laptop did not accept this code. Show a new one and scan again."),

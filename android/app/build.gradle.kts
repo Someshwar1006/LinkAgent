@@ -16,8 +16,8 @@ android {
         applicationId = "app.linkagent"
         minSdk = 30
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
     signingConfigs {
         create("own") {
@@ -42,4 +42,6 @@ android {
 dependencies {
     // Reads the pairing QR code. Has no dependencies of its own.
     implementation("com.google.zxing:core:3.6.0")
+    // Push wake-ups through Play Services without a Firebase project or Google's library and its usage reporting.
+    implementation("org.unifiedpush.android:embedded-fcm-distributor:3.1.0")
 }

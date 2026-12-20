@@ -1,7 +1,7 @@
 #!/bin/bash
 # Downloads Java, Gradle, the Android SDK and NDK into .toolchain/ (about 5 GB on disk). Safe to run again.
 # Accepts Google's Android SDK licence: https://developer.android.com/studio/terms
-# "android-setup.sh emulator" adds a virtual Android 12 phone (about 4 GB more on disk).
+# "android-setup.sh emulator" adds a virtual Android 12 phone with Play Services (about 5 GB more on disk).
 # To free the space: rm -rf .toolchain/{jdk,gradle*,android-*}  (pairing on the phone is not affected)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -39,7 +39,7 @@ sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 [ "${1:-}" = list ] && { "$sdk" --list 2>/dev/null; exit; }
 # Answers the licence question of exactly these packages (android-sdk-license), no other.
 pk=(platform-tools platforms/android-36 build-tools/36.0.0 ndk/28.2.13676358)
-[ "${1:-}" = emulator ] && pk+=(emulator system-images/android-31/default/x86_64)
+[ "${1:-}" = emulator ] && pk+=(emulator system-images/android-31/google_apis/x86_64)
 (yes || true) | "$sdk" "${pk[@]}" | tail -3
 "$CARGO_HOME/bin/rustup" target add aarch64-linux-android
 du -sh "$TC"/*

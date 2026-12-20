@@ -12,11 +12,23 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class Entry(val said: String, var answer: String, var ok: Boolean, val at: Long, var pending: Boolean = false)
+/** One line of the history. [until] is when a waiting command expires (milliseconds), or 0 once it is settled. */
+class Entry(
+    val id: String, val said: String, @Volatile var answer: String, @Volatile var ok: Boolean, val at: Long,
+    @Volatile var until: Long = 0, @Volatile var offline: Boolean = false,
+) {
+    val waiting get() = until > 0
+    /** Called once when the command is settled, if the app still runs then. */
+    var then: ((Entry) -> Unit)? = null
+}
 
 /** Everything the app remembers. The phone's private key is encrypted by a key that cannot leave this phone. */
-class Store(c: Context) {
+class Store private constructor(c: Context) {
     private val p = c.getSharedPreferences("linkagent", Context.MODE_PRIVATE)
+    private val list = load()
+
+    /** Set by the screen while it is visible. */
+    @Volatile var changed: (() -> Unit)? = null
 
     private fun wrapper(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -44,24 +56,60 @@ class Store(c: Context) {
         return key
     }
 
-    /** {laptop, id, name, addrs, port} of the paired laptop. */
+    /** {laptop, id, name, addrs, port, relay: {url, room, token, ttl}} of the paired laptop. */
     var laptop: JSONObject?
         get() = p.getString("laptop", null)?.let(::JSONObject)
         set(v) = p.edit().putString("laptop", v?.toString()).apply()
 
-    fun history(): MutableList<Entry> {
+    /** Small facts, such as the push address already reported to the relay. */
+    operator fun get(name: String): String? = p.getString(name, null)
+    operator fun set(name: String, value: String?) = p.edit().putString(name, value).apply()
+
+    private fun load(): MutableList<Entry> {
         val a = JSONArray(p.getString("history", "[]"))
         return MutableList(a.length()) {
             val o = a.getJSONObject(it)
-            Entry(o.getString("said"), o.getString("answer"), o.getBoolean("ok"), o.getLong("at"))
+            Entry(o.optString("id"), o.getString("said"), o.getString("answer"), o.getBoolean("ok"), o.getLong("at"),
+                o.optLong("until"), o.optBoolean("offline"))
         }
     }
 
-    fun save(h: List<Entry>) {
+    @Synchronized fun entries(): List<Entry> = list.toList()
+
+    @Synchronized fun add(e: Entry) { list.add(e); save() }
+
+    @Synchronized fun clear() { list.removeAll { !it.waiting }; save() }
+
+    /** Settles a command once. Returns false if it was settled before, so nobody is told twice. */
+    @Synchronized fun settle(id: String, ok: Boolean, answer: String): Entry? {
+        val e = list.find { it.id == id && it.waiting } ?: return null
+        e.ok = ok; e.answer = answer; e.until = 0
+        save()
+        e.then?.invoke(e)
+        return e
+    }
+
+    /** Remembers the id of a message, and says whether it is new. */
+    @Synchronized fun firstTime(id: String): Boolean {
+        val seen = (p.getString("seen", "") ?: "").split(",")
+        if (id in seen) return false
+        p.edit().putString("seen", (seen + id).takeLast(200).joinToString(",")).apply()
+        return true
+    }
+
+    @Synchronized fun save() {
+        while (list.size > 50) list.removeAt(0)
         val a = JSONArray()
-        for (e in h.filter { !it.pending }.takeLast(50)) {
-            a.put(JSONObject().put("said", e.said).put("answer", e.answer).put("ok", e.ok).put("at", e.at))
+        for (e in list) {
+            a.put(JSONObject().put("id", e.id).put("said", e.said).put("answer", e.answer).put("ok", e.ok).put("at", e.at)
+                .put("until", e.until).put("offline", e.offline))
         }
         p.edit().putString("history", a.toString()).apply()
+        changed?.invoke()
+    }
+
+    companion object {
+        @Volatile private var it: Store? = null
+        fun get(c: Context): Store = it ?: synchronized(this) { it ?: Store(c.applicationContext).also { s -> it = s } }
     }
 }

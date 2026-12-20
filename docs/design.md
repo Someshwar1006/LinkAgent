@@ -25,7 +25,7 @@ The socket is readable by the owner only. Apps are started with the user's own e
 | snow (in `core/`) | the Noise protocol; the same code runs on the phone |
 | qrcodegen | draws the pairing code; no dependencies |
 | jni (in `phone/`) | lets the Android app call `core/` |
-| play-services-code-scanner (app) | QR scanner without camera code or camera permission |
+| zxing core (app) | reads the pairing QR code. One library without dependencies. Google's ready-made scanner was tried first and dropped: it brings a usage-reporting component into the app |
 
 ## The app
 Kotlin with the platform's own widgets. All network and crypto code is the Rust library in `phone/`, reached through one

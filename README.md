@@ -38,7 +38,7 @@ Also: `./linkagent remind "in 1h" "text"`, `status`, `logs`, `stop`, `help`.
 
 ## The phone app
 
-Build it (the first line downloads about 2 GB into `.toolchain/` and accepts Google's Android SDK licence):
+Build it (the first line needs about 5 GB in `.toolchain/` and accepts Google's Android SDK licence):
 
 ```bash
 tools/android-setup.sh

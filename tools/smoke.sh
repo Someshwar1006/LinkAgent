@@ -5,6 +5,7 @@ set -uo pipefail
 cd "$1"
 export LINKAGENT_DRY_RUN=1
 unset LINKAGENT_HOME
+mkdir -p data; echo '{"lan_port":0}' > data/config.json  # any free port, so a real agent is not disturbed
 fail=0
 trap './linkagent stop >/dev/null 2>&1' EXIT
 check() { # name, expected text, command...
@@ -25,6 +26,9 @@ check "unknown is refused" "don't know"       ./linkagent do "organise my downlo
 check "reminder"           "Reminder set"     ./linkagent remind "in 1 second" "smoke-now"
 if wait_log '"result":"fired"'; then echo "  ok    reminder fires"; else echo "  FAIL  reminder did not fire"; fail=1; fi
 check "recurring"          "every weekday"    ./linkagent do "remind me every weekday 8am to smoke-later"
+check "pairing code"       "LINKAGENT:1:"     timeout 2 ./linkagent pair --text
+check "door opens for it"  "listening"        ./linkagent status
+check "no phone yet"       "No phone"         ./linkagent devices
 check "stop"               "Stopped"          ./linkagent stop
 check "set while stopped"  "not running"      ./linkagent remind "in 1 second" "smoke-missed"
 check "kept after restart" "Started"          ./linkagent start

@@ -12,11 +12,11 @@ if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
   "$TMPDIR/rustup-init" -y -q --no-modify-path --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
   rm -f "$TMPDIR/rustup-init"
 fi
-cd agent
-[ "${1:-}" = test ] && cargo test --locked
-cargo build --release --locked
-mkdir -p ../bin
+T=x86_64-unknown-linux-musl
+[ "${1:-}" = test ] && cargo test --locked --target $T
+cargo build --release --locked --target $T -p linkagent
+mkdir -p bin
 # Replace by rename: a running agent keeps its old file instead of failing with "text file busy".
-cp target/x86_64-unknown-linux-musl/release/linkagent ../bin/.linkagent.new
-mv ../bin/.linkagent.new ../bin/linkagent
-ls -l ../bin/linkagent
+cp target/$T/release/linkagent bin/.linkagent.new
+mv bin/.linkagent.new bin/linkagent
+ls -l bin/linkagent

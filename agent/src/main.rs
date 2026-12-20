@@ -1,9 +1,11 @@
 mod agent;
 mod apps;
 mod daemon;
+mod devices;
 mod exec;
 mod fuzzy;
 mod intent;
+mod lan;
 mod paths;
 mod reminders;
 mod timeparse;
@@ -29,6 +31,9 @@ const HELP: &str = "LinkAgent
   linkagent remind \"<when>\" \"<text>\"  for example: remind \"in 1h\" \"take the food out\"
   linkagent reminders                 list them
   linkagent cancel <id | words | all>
+  linkagent pair                      show a code to scan with the phone app
+  linkagent devices                   paired phones
+  linkagent revoke <id | name>        stop trusting a phone
   linkagent logs [count]              recent actions
 
 LINKAGENT_DRY_RUN=1 shows what would happen without doing it.";
@@ -45,7 +50,7 @@ pub fn short_path(p: &Path) -> io::Result<(Option<File>, PathBuf)> {
 }
 
 fn block_on<T>(f: impl std::future::Future<Output = T>) -> io::Result<T> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     Ok(tokio::task::LocalSet::new().block_on(&rt, f))
 }
 
@@ -115,6 +120,46 @@ fn run(paths: Paths, detached: bool) -> io::Result<Reply> {
     Ok(Reply { ok: true, msg: String::new() })
 }
 
+/// Black on white whatever the terminal theme, two rows of the code per line of text.
+fn draw_qr(text: &str) -> String {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let Ok(q) = QrCode::encode_text(text, QrCodeEcc::Low) else { return text.into() };
+    let mut out = String::new();
+    for y in (-3..q.size() + 3).step_by(2) {
+        out.push_str("\x1b[30;107m");
+        for x in -3..q.size() + 3 {
+            out.push(match (q.get_module(x, y), q.get_module(x, y + 1)) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                _ => ' ',
+            });
+        }
+        out.push_str("\x1b[0m\n");
+    }
+    out
+}
+
+fn pair(paths: Paths, text: bool) -> io::Result<Reply> {
+    if paths.lock()?.is_some() {
+        let r = start(Paths { root: paths.root.clone() })?;
+        if !r.ok {
+            return Ok(r);
+        }
+    }
+    let code = ask_daemon(&paths, &Request::Pair)?;
+    if !code.ok {
+        return Ok(code);
+    }
+    if text {
+        println!("{}", code.msg);
+    } else {
+        println!("{}Scan this with the LinkAgent app. It works once, for two minutes.", draw_qr(&code.msg));
+    }
+    io::stdout().flush()?;
+    ask_daemon(&paths, &Request::PairWait)
+}
+
 fn logs(paths: &Paths, count: usize) -> io::Result<Reply> {
     let text = std::fs::read_to_string(paths.actions()).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
@@ -142,6 +187,10 @@ fn main() -> ExitCode {
         }
         ["reminders"] => say("reminders".into()),
         ["cancel", rest @ ..] if !rest.is_empty() => say(format!("cancel reminder {}", rest.join(" "))),
+        ["pair"] => go(&|p| pair(p, false)),
+        ["pair", "--text"] => go(&|p| pair(p, true)),
+        ["devices" | "list-devices"] => go(&|p| command(p, Request::Devices)),
+        ["revoke", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Revoke { which: rest.join(" ") })),
         ["logs"] => go(&|p| logs(&p, 20)),
         ["logs", n] if n.parse::<usize>().is_ok() => go(&|p| logs(&p, n.parse().unwrap())),
         [] | ["help" | "--help" | "-h"] => Ok(Reply { ok: true, msg: HELP.into() }),

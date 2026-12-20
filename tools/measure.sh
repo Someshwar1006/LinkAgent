@@ -16,4 +16,4 @@ mapfile -t a < <(snap); sleep "$idle"; mapfile -t b < <(snap)
 awk '/VmRSS/{printf "memory:      %.1f MB resident", $2/1024}' "/proc/$pid/status"
 awk '/^Pss:/{printf " (%.1f MB proportional)\n", $2/1024}' "/proc/$pid/smaps_rollup"
 echo "idle ${idle}s:    $(( (b[0]-a[0])*10 )) ms CPU, $(( b[1]-a[1] )) wake-ups"
-echo "disk:        $(du -sh .toolchain | cut -f1) .toolchain, $(du -sh agent/target | cut -f1) build output, $(du -sh --exclude=.toolchain --exclude=target . | cut -f1) everything else"
+echo "disk:        $(du -sh .toolchain | cut -f1) .toolchain, $(du -sh target | cut -f1) build output, $(du -sh --exclude=.toolchain --exclude=target . | cut -f1) everything else"

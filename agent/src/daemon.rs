@@ -1,5 +1,6 @@
 //! The background process. It sleeps until the socket, the reminder timer or D-Bus wakes it.
 use crate::agent::{Agent, Reply, Request};
+use crate::lan::{Lan, Msg};
 use crate::paths::Paths;
 use crate::reminders::{pretty, zoned};
 use crate::timeparse::When;
@@ -83,16 +84,14 @@ async fn press(s: &mut Option<MessageStream>) -> Option<Press> {
     }
 }
 
-type Call = (Request, oneshot::Sender<Reply>);
-
-async fn serve(stream: UnixStream, tx: mpsc::Sender<Call>) -> io::Result<()> {
+async fn serve(stream: UnixStream, tx: mpsc::Sender<Msg>) -> io::Result<()> {
     let (r, mut w) = stream.into_split();
     let mut line = String::new();
     BufReader::new(r.take(MAX_REQUEST)).read_line(&mut line).await?;
     let reply = match serde_json::from_str::<Request>(&line) {
         Ok(req) => {
             let (otx, orx) = oneshot::channel();
-            let _ = tx.send((req, otx)).await;
+            let _ = tx.send(Msg::Call(req, "cli".into(), otx)).await;
             orx.await.unwrap_or(Reply { ok: false, msg: "The agent is stopping.".into() })
         }
         Err(e) => Reply { ok: false, msg: format!("Bad request: {e}") },
@@ -100,15 +99,17 @@ async fn serve(stream: UnixStream, tx: mpsc::Sender<Call>) -> io::Result<()> {
     w.write_all(format!("{}\n", serde_json::to_string(&reply)?).as_bytes()).await
 }
 
-fn status(a: &Agent, since: Instant) -> String {
+fn status(a: &Agent, lan: &Lan, since: Instant) -> String {
     let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let rss = rss.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap_or("?").trim().to_string();
     let next = a.store.next_due().map_or("none".into(), |d| pretty(d, &Zoned::now()));
     format!(
-        "Running, pid {}, up {} min, memory {rss}\nReminders: {}, next: {next}\nFolder: {}",
+        "Running, pid {}, up {} min, memory {rss}\nReminders: {}, next: {next}\nPhones: {}, local network: {}\nFolder: {}",
         std::process::id(),
         since.elapsed().as_secs() / 60,
         a.store.list.len(),
+        a.devices.borrow().list.len(),
+        lan.state(),
         a.paths.root.display()
     )
 }
@@ -121,15 +122,17 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let listener = UnixListener::bind(crate::short_path(&sock)?.1)?;
     std::fs::set_permissions(&sock, PermissionsExt::from_mode(0o600))?;
     let mut agent = Agent::new(paths)?;
+    let mut lan = Lan::new(&agent.paths, agent.devices.clone())?;
     let alarm = Alarm::new()?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
-    let (tx, mut rx) = mpsc::channel::<Call>(8);
+    let (tx, mut rx) = mpsc::channel::<Msg>(8);
     let mut shown: HashMap<u32, String> = HashMap::new();
     let mut presses: Option<MessageStream> = None;
     let mut retry_at: Option<i64> = None;
     ready();
 
     loop {
+        lan.sync().await;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
         if retry_at.is_none_or(|t| secs >= t) {
@@ -174,12 +177,33 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     tokio::task::spawn_local(serve(stream, tx.clone()));
                 }
             }
-            Some((req, back)) = rx.recv() => {
+            _ = lan.accept(&tx) => {}
+            Some(msg) = rx.recv() => {
+                let (req, source, back) = match msg {
+                    Msg::Call(r, s, b) => (r, s, b),
+                    Msg::Paired(d) => {
+                        agent.log("pairing", &d.name, true, &format!("paired as {}", d.id));
+                        // Seen on the desktop too, so a pairing never happens unnoticed.
+                        let text = format!("{} can now control this laptop.", d.name);
+                        if let Err(e) = agent.exec.notify("Phone paired", &text, &[], false).await {
+                            eprintln!("{e}");
+                        }
+                        continue;
+                    }
+                };
                 let stop = matches!(req, Request::Stop);
                 let reply = match req {
-                    Request::Status => Reply { ok: true, msg: status(&agent, since) },
+                    Request::Status => Reply { ok: true, msg: status(&agent, &lan, since) },
                     Request::Stop => Reply { ok: true, msg: "Stopped".into() },
-                    r => agent.handle(r, "cli").await,
+                    Request::Pair => match lan.start_pairing().await {
+                        Ok(msg) => Reply { ok: true, msg },
+                        Err(msg) => Reply { ok: false, msg },
+                    },
+                    Request::PairWait => {
+                        lan.wait_pairing(back);
+                        continue;
+                    }
+                    r => agent.handle(r, &source).await,
                 };
                 let _ = back.send(reply);
                 if stop {

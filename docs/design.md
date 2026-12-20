@@ -9,6 +9,8 @@ One thread sleeps until the local socket, the reminder timer or D-Bus wakes it. 
 - `daemon.rs`: a wall-clock `timerfd` that also wakes on clock changes and after resume.
 - `paths.rs`: every written path derives from the folder the binary is in.
 
+- `lan.rs`, `devices.rs`: the encrypted local-network listener and the list of trusted phones. See `protocol.md`.
+
 The socket is readable by the owner only. Apps are started with the user's own environment, not the one from `env.sh`.
 
 ## Dependencies
@@ -19,7 +21,16 @@ The socket is readable by the owner only. Apps are started with the user's own e
 | futures-lite | reads zbus's signal stream (zbus already includes it) |
 | serde, serde_json | stored data, action log and socket protocol |
 | jiff | time zones and daylight saving |
-| libc | timerfd, flock, setsid |
+| libc | timerfd, flock, setsid, network addresses |
+| snow (in `core/`) | the Noise protocol; the same code runs on the phone |
+| qrcodegen | draws the pairing code; no dependencies |
+| jni (in `phone/`) | lets the Android app call `core/` |
+| play-services-code-scanner (app) | QR scanner without camera code or camera permission |
+
+## The app
+Kotlin with the platform's own widgets. All network and crypto code is the Rust library in `phone/`, reached through one
+JSON-in, JSON-out function, so the simulated-phone tests in `agent/tests/` exercise what the app really runs.
+It opens one short connection per command and keeps nothing running in the background.
 
 ## Portability check
 Comparing `$HOME` before and after cannot say who changed a file while a browser is open. `verify-portable.sh`

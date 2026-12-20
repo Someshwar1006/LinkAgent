@@ -1,0 +1,390 @@
+//! The local-network door: an encrypted listener that exists only while a phone is paired or pairing.
+use crate::agent::{Reply, Request};
+use crate::devices::{Device, Devices};
+use crate::paths::{append, Paths};
+use jiff::Zoned;
+use linkagent_core::{
+    device_id, random, Channel, Handshake, Hello, Key, PairCode, ToLaptop, ToPhone, MODE_PAIR, MODE_SESSION, SERVICE,
+};
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+use zbus::{zvariant::OwnedObjectPath, Connection};
+
+const PAIR_FOR: Duration = Duration::from_secs(120);
+const HANDSHAKE: Duration = Duration::from_secs(10);
+const IDLE: Duration = Duration::from_secs(60);
+const MAX_OPEN: usize = 8;
+/// Failed attempts one address may make per minute before it is ignored.
+const MAX_FAILS: u32 = 10;
+const MAX_TEXT: usize = 2000;
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub lan_port: u16,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { lan_port: linkagent_core::DEFAULT_PORT }
+    }
+}
+
+impl Config {
+    pub fn load(p: &Paths) -> io::Result<Config> {
+        match std::fs::read(p.root.join("data/config.json")) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| io::Error::other(format!("data/config.json: {e}"))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+pub enum Msg {
+    Call(Request, String, oneshot::Sender<Reply>),
+    Paired(Device),
+}
+
+struct Pairing {
+    secret: Key,
+    until: Instant,
+    tries: u8,
+    waiter: Option<oneshot::Sender<Reply>>,
+}
+
+pub struct Shared {
+    pub devices: Rc<RefCell<Devices>>,
+    pairing: RefCell<Option<Pairing>>,
+    fails: RefCell<HashMap<IpAddr, (u32, Instant)>>,
+    open: RefCell<usize>,
+    log: PathBuf,
+    name: String,
+}
+
+pub struct Lan {
+    pub shared: Rc<Shared>,
+    listener: Option<TcpListener>,
+    port: u16,
+    /// Avahi withdraws the announcement when this connection closes.
+    announced: Option<Connection>,
+    complained: bool,
+}
+
+fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Laptop".into())
+}
+
+/// IPv4 addresses of real network cards, so not those of containers or VPNs.
+fn addresses() -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: the list is only read between a successful getifaddrs and freeifaddrs.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 {
+            return out;
+        }
+        let mut p = head;
+        while let Some(i) = p.as_ref() {
+            p = i.ifa_next;
+            if i.ifa_addr.is_null() || (*i.ifa_addr).sa_family as i32 != libc::AF_INET {
+                continue;
+            }
+            let name = std::ffi::CStr::from_ptr(i.ifa_name).to_string_lossy();
+            let raw = (*(i.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr;
+            if std::path::Path::new(&format!("/sys/class/net/{name}/device")).exists() {
+                out.push(Ipv4Addr::from(u32::from_be(raw)));
+            }
+        }
+        libc::freeifaddrs(head);
+    }
+    out
+}
+
+fn is_local(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(a) if a.is_private() || a.is_loopback() || a.is_link_local())
+}
+
+impl Lan {
+    pub fn new(paths: &Paths, devices: Rc<RefCell<Devices>>) -> io::Result<Lan> {
+        let shared = Shared {
+            devices,
+            pairing: RefCell::new(None),
+            fails: RefCell::new(HashMap::new()),
+            open: RefCell::new(0),
+            log: paths.actions(),
+            name: host_name(),
+        };
+        let port = Config::load(paths)?.lan_port;
+        Ok(Lan { shared: Rc::new(shared), listener: None, port, announced: None, complained: false })
+    }
+
+    pub fn state(&self) -> String {
+        match &self.listener {
+            Some(l) => format!("listening on port {}", l.local_addr().map(|a| a.port()).unwrap_or(0)),
+            None => "closed (no phone paired)".into(),
+        }
+    }
+
+    /// Opens or closes the listener to match whether anyone may use it.
+    pub async fn sync(&mut self) {
+        let wanted = !self.shared.devices.borrow().list.is_empty() || self.shared.pairing.borrow().is_some();
+        if !wanted {
+            self.listener = None;
+            self.announced = None;
+        } else if self.listener.is_none() {
+            match self.listen().await {
+                Ok(()) => self.complained = false,
+                Err(e) if !self.complained => {
+                    eprintln!("local network: port {}: {e}", self.port);
+                    self.complained = true;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    async fn listen(&mut self) -> io::Result<()> {
+        let l = TcpListener::bind((Ipv4Addr::UNSPECIFIED, self.port)).await?;
+        let port = l.local_addr()?.port();
+        self.listener = Some(l);
+        let id = device_id(&self.shared.devices.borrow().own.public);
+        // Without Avahi the phone still finds the laptop at its last address.
+        match announce(&id, port).await {
+            Ok(c) => self.announced = Some(c),
+            Err(e) => eprintln!("local network: not announced over mDNS: {e}"),
+        }
+        Ok(())
+    }
+
+    pub async fn accept(&self, tx: &mpsc::Sender<Msg>) {
+        let Some(l) = &self.listener else { return std::future::pending().await };
+        match l.accept().await {
+            Ok((s, peer)) => {
+                let ip = peer.ip();
+                if !is_local(ip) || self.shared.blocked(ip) || *self.shared.open.borrow() >= MAX_OPEN {
+                    return;
+                }
+                tokio::task::spawn_local(Shared::connection(self.shared.clone(), s, ip, tx.clone()));
+            }
+            // For example out of file descriptors: do not spin.
+            Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
+    }
+
+    pub async fn start_pairing(&mut self) -> Result<String, String> {
+        let secret = random();
+        *self.shared.pairing.borrow_mut() = Some(Pairing { secret, until: Instant::now() + PAIR_FOR, tries: 0, waiter: None });
+        self.sync().await;
+        let Some(port) = self.listener.as_ref().and_then(|l| l.local_addr().ok()).map(|a| a.port()) else {
+            *self.shared.pairing.borrow_mut() = None;
+            return Err(format!("Port {} is in use. Set another \"lan_port\" in data/config.json.", self.port));
+        };
+        let shared = self.shared.clone();
+        tokio::task::spawn_local(async move {
+            tokio::time::sleep(PAIR_FOR).await;
+            let mut p = shared.pairing.borrow_mut();
+            if p.as_ref().is_some_and(|p| p.secret == secret) {
+                end(p.take(), false, "The code expired. Run ./linkagent pair again.");
+            }
+        });
+        let laptop = self.shared.devices.borrow().own.public;
+        Ok(PairCode { laptop, secret, port, addrs: addresses().iter().map(|a| a.to_string()).collect() }.encode())
+    }
+
+    pub fn wait_pairing(&self, back: oneshot::Sender<Reply>) {
+        match self.shared.pairing.borrow_mut().as_mut() {
+            Some(p) => p.waiter = Some(back),
+            None => drop(back.send(Reply { ok: false, msg: "No pairing is in progress.".into() })),
+        }
+    }
+}
+
+fn end(p: Option<Pairing>, ok: bool, msg: &str) {
+    if let Some(w) = p.and_then(|p| p.waiter) {
+        let _ = w.send(Reply { ok, msg: msg.into() });
+    }
+}
+
+async fn announce(id: &str, port: u16) -> zbus::Result<Connection> {
+    const AVAHI: &str = "org.freedesktop.Avahi";
+    const GROUP: &str = "org.freedesktop.Avahi.EntryGroup";
+    let c = Connection::system().await?;
+    let m = c.call_method(Some(AVAHI), "/", Some("org.freedesktop.Avahi.Server"), "EntryGroupNew", &()).await?;
+    let g: OwnedObjectPath = m.body().deserialize()?;
+    // Any interface, IPv4. The name is the public id, not the computer's name.
+    let name = format!("LinkAgent-{id}");
+    let txt: Vec<Vec<u8>> = vec![];
+    c.call_method(Some(AVAHI), &g, Some(GROUP), "AddService", &(-1i32, 0i32, 0u32, name.as_str(), SERVICE, "", "", port, txt))
+        .await?;
+    c.call_method(Some(AVAHI), &g, Some(GROUP), "Commit", &()).await?;
+    Ok(c)
+}
+
+async fn recv(s: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let n = s.read_u16().await?;
+    let mut b = vec![0; n as usize];
+    s.read_exact(&mut b).await?;
+    Ok(b)
+}
+
+async fn send(s: &mut TcpStream, frame: &[u8]) -> io::Result<()> {
+    let mut b = (frame.len() as u16).to_be_bytes().to_vec();
+    b.extend_from_slice(frame);
+    s.write_all(&b).await
+}
+
+async fn tell(s: &mut TcpStream, ch: &mut Channel, m: &ToPhone) -> Result<(), String> {
+    let f = ch.seal(m).map_err(|e| e.to_string())?;
+    send(s, &f).await.map_err(|e| e.to_string())
+}
+
+impl Shared {
+    fn blocked(&self, ip: IpAddr) -> bool {
+        self.fails.borrow().get(&ip).is_some_and(|(n, t)| *n >= MAX_FAILS && t.elapsed() < Duration::from_secs(60))
+    }
+
+    fn failed(&self, ip: IpAddr, why: &str) {
+        let mut f = self.fails.borrow_mut();
+        f.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(60));
+        let e = f.entry(ip).or_insert((0, Instant::now()));
+        e.0 += 1;
+        e.1 = Instant::now();
+        let line = serde_json::json!({
+            "at": Zoned::now().timestamp().to_string(), "source": format!("lan:{ip}"), "input": "", "ok": false,
+            "result": format!("rejected: {why}"),
+        });
+        if let Err(e) = append(&self.log, &line.to_string()) {
+            eprintln!("action log: {e}");
+        }
+    }
+
+    async fn connection(self: Rc<Shared>, mut s: TcpStream, ip: IpAddr, tx: mpsc::Sender<Msg>) {
+        struct Open(Rc<Shared>);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                *self.0.open.borrow_mut() -= 1;
+            }
+        }
+        *self.open.borrow_mut() += 1;
+        let _open = Open(self.clone());
+        let _ = s.set_nodelay(true);
+        let (mode, key, hello, mut ch) = match timeout(HANDSHAKE, self.handshake(&mut s)).await {
+            Ok(Ok(x)) => x,
+            Ok(Err(e)) => return self.failed(ip, &e),
+            Err(_) => return self.failed(ip, "handshake took too long"),
+        };
+        if mode == MODE_PAIR {
+            let r = self.finish_pairing(&key, &hello);
+            let answer = match &r {
+                Ok(d) => {
+                    let _ = tx.send(Msg::Paired(d.clone())).await;
+                    ToPhone::Paired { name: self.name.clone() }
+                }
+                Err(why) => ToPhone::Refused { why: why.clone() },
+            };
+            let _ = timeout(HANDSHAKE, tell(&mut s, &mut ch, &answer)).await;
+            return;
+        }
+        if self.device(&key).is_none() {
+            let why = "This phone is not paired with the laptop.".to_string();
+            let _ = timeout(HANDSHAKE, tell(&mut s, &mut ch, &ToPhone::Refused { why })).await;
+            return self.failed(ip, &format!("unknown device {}", device_id(&key)));
+        }
+        while let Ok(Ok(frame)) = timeout(IDLE, recv(&mut s)).await {
+            let m: ToLaptop = match ch.open(&frame) {
+                Ok(m) => m,
+                Err(e) => return self.failed(ip, &e.to_string()),
+            };
+            // Looked up for every message: a phone revoked mid-connection is out at once.
+            let answer = match self.device(&key) {
+                None => ToPhone::Refused { why: "This phone was removed from the laptop.".into() },
+                Some(d) => self.answer(m, &d, &tx).await,
+            };
+            let refused = matches!(answer, ToPhone::Refused { .. });
+            if !matches!(timeout(HANDSHAKE, tell(&mut s, &mut ch, &answer)).await, Ok(Ok(()))) || refused {
+                return;
+            }
+        }
+    }
+
+    fn device(&self, key: &Key) -> Option<Device> {
+        self.devices.borrow().find(key).cloned()
+    }
+
+    async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> ToPhone {
+        match m {
+            ToLaptop::Ping => ToPhone::Pong { name: self.name.clone() },
+            ToLaptop::Do { id, text, .. } if text.len() > MAX_TEXT => {
+                ToPhone::Result { id, ok: false, msg: "That command is too long.".into() }
+            }
+            ToLaptop::Do { id, text, .. } => {
+                let (otx, orx) = oneshot::channel();
+                let _ = tx.send(Msg::Call(Request::Do { text }, format!("phone:{}", d.name), otx)).await;
+                let r = orx.await.unwrap_or(Reply { ok: false, msg: "The agent is stopping.".into() });
+                ToPhone::Result { id, ok: r.ok, msg: r.msg }
+            }
+        }
+    }
+
+    async fn handshake(&self, s: &mut TcpStream) -> Result<(u8, Key, Vec<u8>, Channel), String> {
+        let io = |e: io::Error| format!("connection lost: {e}");
+        let mode = s.read_u8().await.map_err(io)?;
+        let secret = match mode {
+            MODE_SESSION => None,
+            MODE_PAIR => match self.pairing.borrow().as_ref().filter(|p| p.until > Instant::now()) {
+                Some(p) => Some(p.secret),
+                None => return Err("pairing attempt while no code is shown".into()),
+            },
+            _ => return Err("not a LinkAgent connection".into()),
+        };
+        let private = self.devices.borrow().own.private;
+        let r = async {
+            let bad = |_| "wrong key or secret".to_string();
+            let mut h = Handshake::laptop(mode, &private, secret.as_ref()).map_err(bad)?;
+            h.read(&recv(s).await.map_err(io)?).map_err(bad)?;
+            send(s, &h.write(&[]).map_err(bad)?).await.map_err(io)?;
+            let hello = h.read(&recv(s).await.map_err(io)?).map_err(bad)?;
+            let (key, ch) = h.finish().map_err(bad)?;
+            Ok((mode, key, hello, ch))
+        }
+        .await;
+        if r.is_err() && mode == MODE_PAIR {
+            let mut p = self.pairing.borrow_mut();
+            let spent = p.as_mut().is_some_and(|p| {
+                p.tries += 1;
+                p.tries >= 5
+            });
+            if spent {
+                end(p.take(), false, "Too many failed attempts, so the code was cancelled.");
+            }
+        }
+        r
+    }
+
+    fn finish_pairing(&self, key: &Key, hello: &[u8]) -> Result<Device, String> {
+        let hello: Hello = serde_json::from_slice(hello).map_err(|_| "Bad pairing message.".to_string())?;
+        // Taking it here makes the secret single-use even if two phones race.
+        let p = self.pairing.borrow_mut().take().ok_or("This code was already used.")?;
+        match self.devices.borrow_mut().add(key, &hello.name) {
+            Ok(d) => {
+                end(Some(p), true, &format!("Paired with {} [{}]", d.name, d.id));
+                Ok(d)
+            }
+            Err(e) => {
+                let why = format!("The laptop could not save the pairing: {e}");
+                end(Some(p), false, &why);
+                Err(why)
+            }
+        }
+    }
+}

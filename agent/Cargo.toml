@@ -6,8 +6,10 @@ description = "Ultra-light laptop agent"
 publish = false
 
 [dependencies]
+# Pairing and encryption, shared with the phone app.
+linkagent-core = { path = "../core" }
 # Event loop: one thread sleeping on the socket, the timer and D-Bus, no polling.
-tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "signal", "sync", "macros", "process"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "signal", "sync", "macros", "process", "time"] }
 # Pure-Rust D-Bus: notifications with buttons, screen lock. libdbus cannot be linked statically here.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 # Reads the D-Bus signal stream. zbus already pulls it in.
@@ -19,10 +21,5 @@ serde_json = "1"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # timerfd, flock and setsid, which the standard library does not expose.
 libc = "0.2"
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
+# Draws the pairing QR code in the terminal. No dependencies of its own.
+qrcodegen = "1.8"

@@ -1,0 +1,270 @@
+//! What the laptop and the phone agree on: keys, the pairing code, the encrypted channel, the messages.
+//!
+//! Pairing uses Noise XKpsk3: the phone already knows the laptop's public key from the QR code, sends its
+//! own key encrypted, and proves with the one-time secret that it saw the code. Every later connection uses
+//! Noise XK with the stored keys. Both give fresh keys per connection, so recorded traffic cannot be replayed.
+pub mod client;
+mod code;
+
+pub use code::PairCode;
+use serde::{Deserialize, Serialize};
+use snow::{Builder, HandshakeState, TransportState};
+
+pub type Key = [u8; 32];
+
+pub const DEFAULT_PORT: u16 = 47615;
+pub const SERVICE: &str = "_linkagent._tcp";
+/// First byte of a connection.
+pub const MODE_PAIR: u8 = 1;
+pub const MODE_SESSION: u8 = 2;
+/// Largest message before encryption.
+pub const MAX_PLAIN: usize = 65535 - 16;
+
+const PAIR: &str = "Noise_XKpsk3_25519_ChaChaPoly_SHA256";
+const SESSION: &str = "Noise_XK_25519_ChaChaPoly_SHA256";
+
+#[derive(Debug)]
+pub enum Error {
+    Crypto(snow::Error),
+    Io(std::io::Error),
+    Format(String),
+    /// The other side answered and said no.
+    Refused(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Error::Crypto(_) => write!(f, "The encrypted connection could not be set up."),
+            Error::Io(e) => write!(f, "{e}"),
+            Error::Format(s) | Error::Refused(s) => write!(f, "{s}"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<snow::Error> for Error {
+    fn from(e: snow::Error) -> Self {
+        Error::Crypto(e)
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Error::Format(format!("Bad message: {e}"))
+    }
+}
+
+pub fn random() -> Key {
+    let mut k = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut k))
+        .expect("the system random source is available");
+    k
+}
+
+pub struct Pair {
+    pub private: Key,
+    pub public: Key,
+}
+
+pub fn generate() -> Result<Pair, Error> {
+    let k = Builder::new(SESSION.parse()?).generate_keypair()?;
+    Ok(Pair { private: to_key(&k.private)?, public: to_key(&k.public)? })
+}
+
+pub fn to_key(b: &[u8]) -> Result<Key, Error> {
+    b.try_into().map_err(|_| Error::Format("A key has the wrong length.".into()))
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub fn unhex(s: &str) -> Result<Key, Error> {
+    let bad = || Error::Format("A key is damaged.".into());
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
+    let v: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect();
+    to_key(&v)
+}
+
+/// Short public name of a device: the start of its public key.
+pub fn device_id(public: &Key) -> String {
+    hex(&public[..6])
+}
+
+fn builder<'a>(mode: u8, private: &'a Key, psk: Option<&'a Key>) -> Result<Builder<'a>, Error> {
+    let (pattern, prologue): (_, &[u8]) = match mode {
+        MODE_PAIR => (PAIR, b"linkagent/1 pair"),
+        MODE_SESSION => (SESSION, b"linkagent/1 session"),
+        _ => return Err(Error::Format("Unknown connection type.".into())),
+    };
+    let b = Builder::new(pattern.parse()?).prologue(prologue)?.local_private_key(private)?;
+    Ok(match psk {
+        Some(p) => b.psk(3, p)?,
+        None => b,
+    })
+}
+
+/// Sans-I/O handshake: feed it frames, send what it returns.
+pub struct Handshake(HandshakeState);
+
+impl Handshake {
+    pub fn phone(mode: u8, private: &Key, laptop: &Key, secret: Option<&Key>) -> Result<Handshake, Error> {
+        Ok(Handshake(builder(mode, private, secret)?.remote_public_key(laptop)?.build_initiator()?))
+    }
+
+    pub fn laptop(mode: u8, private: &Key, secret: Option<&Key>) -> Result<Handshake, Error> {
+        Ok(Handshake(builder(mode, private, secret)?.build_responder()?))
+    }
+
+    pub fn write(&mut self, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0; payload.len() + 256];
+        let n = self.0.write_message(payload, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    pub fn read(&mut self, frame: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0; frame.len()];
+        let n = self.0.read_message(frame, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    /// The other device's key, proven by the handshake, and the channel to talk over.
+    pub fn finish(self) -> Result<(Key, Channel), Error> {
+        let remote = to_key(self.0.get_remote_static().unwrap_or_default())?;
+        Ok((remote, Channel(self.0.into_transport_mode()?)))
+    }
+}
+
+pub struct Channel(TransportState);
+
+impl Channel {
+    pub fn seal<T: Serialize>(&mut self, msg: &T) -> Result<Vec<u8>, Error> {
+        let plain = serde_json::to_vec(msg)?;
+        if plain.len() > MAX_PLAIN {
+            return Err(Error::Format("That message is too long.".into()));
+        }
+        let mut out = vec![0; plain.len() + 16];
+        let n = self.0.write_message(&plain, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    pub fn open<T: serde::de::DeserializeOwned>(&mut self, frame: &[u8]) -> Result<T, Error> {
+        let mut out = vec![0; frame.len()];
+        let n = self.0.read_message(frame, &mut out)?;
+        Ok(serde_json::from_slice(&out[..n])?)
+    }
+}
+
+/// Sent by the phone inside the last pairing message.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Hello {
+    pub name: String,
+}
+
+/// Phone to laptop. There is no variant that runs a shell command.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum ToLaptop {
+    /// `id` names the command in both logs. `at` is the phone's clock in unix seconds.
+    Do {
+        id: String,
+        at: i64,
+        text: String,
+    },
+    Ping,
+}
+
+/// Laptop to phone.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum ToPhone {
+    Paired { name: String },
+    Result { id: String, ok: bool, msg: String },
+    Pong { name: String },
+    Refused { why: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(mut phone: Handshake, mut laptop: Handshake) -> Result<(Key, Channel, Key, Channel), Error> {
+        laptop.read(&phone.write(&[])?)?;
+        phone.read(&laptop.write(&[])?)?;
+        laptop.read(&phone.write(b"hi")?)?;
+        let (a, b) = (phone.finish()?, laptop.finish()?);
+        Ok((a.0, a.1, b.0, b.1))
+    }
+
+    #[test]
+    fn pairing_and_session() {
+        let (p, l, s) = (generate().unwrap(), generate().unwrap(), random());
+        for (mode, psk) in [(MODE_PAIR, Some(&s)), (MODE_SESSION, None)] {
+            let (seen_l, mut a, seen_p, mut b) = run(
+                Handshake::phone(mode, &p.private, &l.public, psk).unwrap(),
+                Handshake::laptop(mode, &l.private, psk).unwrap(),
+            )
+            .unwrap();
+            assert_eq!((seen_l, seen_p), (l.public, p.public));
+            let frame = a.seal(&ToLaptop::Ping).unwrap();
+            assert_eq!(b.open::<ToLaptop>(&frame).unwrap(), ToLaptop::Ping);
+            assert!(b.open::<ToLaptop>(&frame).is_err(), "the same frame twice is rejected");
+        }
+    }
+
+    #[test]
+    fn wrong_secret_or_laptop_fails() {
+        let (p, l, other) = (generate().unwrap(), generate().unwrap(), generate().unwrap());
+        let (s1, s2) = (random(), random());
+        assert!(run(
+            Handshake::phone(MODE_PAIR, &p.private, &l.public, Some(&s1)).unwrap(),
+            Handshake::laptop(MODE_PAIR, &l.private, Some(&s2)).unwrap()
+        )
+        .is_err());
+        assert!(run(
+            Handshake::phone(MODE_SESSION, &p.private, &l.public, None).unwrap(),
+            Handshake::laptop(MODE_SESSION, &other.private, None).unwrap()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn recorded_session_cannot_be_replayed() {
+        let (p, l) = (generate().unwrap(), generate().unwrap());
+        let mut phone = Handshake::phone(MODE_SESSION, &p.private, &l.public, None).unwrap();
+        let mut laptop = Handshake::laptop(MODE_SESSION, &l.private, None).unwrap();
+        let first = phone.write(&[]).unwrap();
+        laptop.read(&first).unwrap();
+        phone.read(&laptop.write(&[]).unwrap()).unwrap();
+        let third = phone.write(&[]).unwrap();
+        laptop.read(&third).unwrap();
+        // The attacker sends the same bytes to a new connection.
+        let mut again = Handshake::laptop(MODE_SESSION, &l.private, None).unwrap();
+        again.read(&first).unwrap();
+        again.write(&[]).unwrap();
+        assert!(again.read(&third).is_err());
+    }
+
+    #[test]
+    fn altered_bytes_are_rejected() {
+        let (p, l) = (generate().unwrap(), generate().unwrap());
+        let (_, mut a, _, mut b) = run(
+            Handshake::phone(MODE_SESSION, &p.private, &l.public, None).unwrap(),
+            Handshake::laptop(MODE_SESSION, &l.private, None).unwrap(),
+        )
+        .unwrap();
+        let mut frame = a.seal(&ToLaptop::Ping).unwrap();
+        frame[3] ^= 1;
+        assert!(b.open::<ToLaptop>(&frame).is_err());
+    }
+}

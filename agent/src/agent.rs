@@ -1,17 +1,33 @@
 //! Commands in, results out. The daemon and the stand-alone CLI share this.
 use crate::apps::{self, Found};
+use crate::devices::Devices;
 use crate::exec::Exec;
 use crate::intent::{self, Action, Intent};
 use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
 use jiff::Zoned;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Request {
-    Do { text: String },
-    Remind { when: String, text: String },
+    Do {
+        text: String,
+    },
+    Remind {
+        when: String,
+        text: String,
+    },
+    Devices,
+    Revoke {
+        which: String,
+    },
+    /// Starts pairing and returns the code.
+    Pair,
+    /// Answers when that pairing has succeeded, failed or expired.
+    PairWait,
     Status,
     Stop,
 }
@@ -26,13 +42,23 @@ pub struct Agent {
     pub paths: Paths,
     pub store: Store,
     pub exec: Exec,
+    pub devices: Rc<RefCell<Devices>>,
 }
 
 impl Agent {
     pub fn new(paths: Paths) -> std::io::Result<Agent> {
         let store = Store::load(paths.reminders())?;
+        let devices = Rc::new(RefCell::new(Devices::load(&paths.root.join("data"))?));
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
-        Ok(Agent { paths, store, exec: Exec::new(dry) })
+        Ok(Agent { paths, store, exec: Exec::new(dry), devices })
+    }
+
+    fn device_list(&self) -> String {
+        let d = self.devices.borrow();
+        if d.list.is_empty() {
+            return "No phone is paired. Pair one with: ./linkagent pair".into();
+        }
+        d.list.iter().map(|d| format!("{}  {}  (paired {})", d.id, d.name, d.paired)).collect::<Vec<_>>().join("\n")
     }
 
     /// Append-only record of every command and what came of it.
@@ -61,7 +87,19 @@ impl Agent {
                 };
                 (input, i)
             }
-            Request::Status | Request::Stop => return Reply { ok: true, msg: String::new() },
+            Request::Devices => return Reply { ok: true, msg: self.device_list() },
+            Request::Revoke { which } => {
+                let (ok, msg) = match self.devices.borrow_mut().revoke(&which) {
+                    Ok(Ok(d)) => (true, format!("Removed {} [{}]. It can no longer control this laptop.", d.name, d.id)),
+                    Ok(Err(e)) => (false, e),
+                    Err(e) => (false, format!("Could not save: {e}")),
+                };
+                self.log(source, &format!("revoke {which}"), ok, &msg);
+                return Reply { ok, msg };
+            }
+            Request::Pair | Request::PairWait | Request::Status | Request::Stop => {
+                return Reply { ok: false, msg: "The agent is not running. Start it with: ./linkagent start".into() }
+            }
         };
         let res = match intent {
             Intent::Do(a) => self.run(a, &now).await,

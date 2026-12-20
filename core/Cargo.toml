@@ -1,0 +1,12 @@
+[package]
+name = "linkagent-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pairing, encryption and messages shared by the laptop agent and the phone app"
+publish = false
+
+[dependencies]
+# The Noise protocol framework: key agreement and encryption. Nothing here is home-made.
+snow = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

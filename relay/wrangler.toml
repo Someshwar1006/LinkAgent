@@ -1,0 +1,17 @@
+name = "linkagent-relay"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# One room per laptop. SQLite storage is the kind the free plan includes.
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+# Secrets, set by tools/relay-deploy.sh and never stored here:
+#   RELAY_KEY  only laptops that know it may open a room
+#   VAPID      the key that signs push wake-ups

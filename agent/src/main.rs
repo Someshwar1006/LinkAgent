@@ -1,0 +1,167 @@
+mod agent;
+mod apps;
+mod daemon;
+mod exec;
+mod fuzzy;
+mod intent;
+mod paths;
+mod reminders;
+mod timeparse;
+
+use agent::{Agent, Reply, Request};
+use paths::Paths;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+const HELP: &str = "LinkAgent
+
+  linkagent start                     run in the background
+  linkagent stop | status
+  linkagent run                       run in this terminal
+  linkagent do \"<what you want>\"      for example: do \"remind me in an hour to call home\"
+                                      do \"open firefox\"   do \"volume 40\"   do \"lock\"
+  linkagent remind \"<when>\" \"<text>\"  for example: remind \"in 1h\" \"take the food out\"
+  linkagent reminders                 list them
+  linkagent cancel <id | words | all>
+  linkagent logs [count]              recent actions
+
+LINKAGENT_DRY_RUN=1 shows what would happen without doing it.";
+
+/// Socket paths are limited to 107 bytes, so deep folders go through /proc/self/fd.
+/// Keep the returned file open while the path is in use.
+pub fn short_path(p: &Path) -> io::Result<(Option<File>, PathBuf)> {
+    if p.as_os_str().len() < 100 {
+        return Ok((None, p.to_path_buf()));
+    }
+    let dir = File::open(p.parent().unwrap())?;
+    let short = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(p.file_name().unwrap());
+    Ok((Some(dir), short))
+}
+
+fn block_on<T>(f: impl std::future::Future<Output = T>) -> io::Result<T> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
+    Ok(tokio::task::LocalSet::new().block_on(&rt, f))
+}
+
+fn ask_daemon(paths: &Paths, req: &Request) -> io::Result<Reply> {
+    let (_dir, path) = short_path(&paths.socket())?;
+    let mut s = UnixStream::connect(path)?;
+    s.write_all(format!("{}\n", serde_json::to_string(req)?).as_bytes())?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line)?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+/// Uses the running agent, or does the job here when none is running.
+fn command(paths: Paths, req: Request) -> io::Result<Reply> {
+    let Some(_lock) = paths.lock()? else { return ask_daemon(&paths, &req) };
+    let reminder = matches!(req, Request::Remind { .. });
+    let mut a = Agent::new(paths)?;
+    let before = a.store.list.len();
+    let mut r = block_on(a.handle(req, "cli"))?;
+    if r.ok && (reminder || a.store.list.len() > before) {
+        r.msg.push_str("\nThe agent is not running, so nothing will ring. Start it with: ./linkagent start");
+    }
+    Ok(r)
+}
+
+fn start(paths: Paths) -> io::Result<Reply> {
+    if paths.lock()?.is_none() {
+        return Ok(Reply { ok: true, msg: "Already running".into() });
+    }
+    let log = OpenOptions::new().create(true).append(true).mode(0o600).open(paths.agent_log())?;
+    let mut c = Command::new(std::env::current_exe()?);
+    c.arg("run").arg("--ready").current_dir(&paths.root).env("LINKAGENT_HOME", &paths.root);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
+    // SAFETY: setsid is async-signal-safe; it detaches the agent from this terminal.
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = c.spawn()?;
+    let mut b = [0u8; 1];
+    // One byte when the agent accepts commands, end of file if it died first.
+    if child.stdout.take().unwrap().read(&mut b)? == 1 {
+        return Ok(Reply { ok: true, msg: format!("Started, pid {}", child.id()) });
+    }
+    Ok(Reply { ok: false, msg: format!("The agent did not start. See {}", paths.agent_log().display()) })
+}
+
+fn run(paths: Paths, detached: bool) -> io::Result<Reply> {
+    let Some(_lock) = paths.lock()? else {
+        return Ok(Reply { ok: false, msg: "Already running".into() });
+    };
+    let log = paths.agent_log();
+    block_on(daemon::run(paths, move || {
+        if detached {
+            let mut out = io::stdout();
+            let _ = out.write_all(b"1").and_then(|_| out.flush());
+            if let Ok(f) = OpenOptions::new().append(true).open(log) {
+                // SAFETY: points stdout at the log so a later print cannot hit a closed pipe.
+                unsafe { libc::dup2(f.as_raw_fd(), 1) };
+            }
+        } else {
+            println!("Running. Press Ctrl+C to stop.");
+        }
+    }))??;
+    Ok(Reply { ok: true, msg: String::new() })
+}
+
+fn logs(paths: &Paths, count: usize) -> io::Result<Reply> {
+    let text = std::fs::read_to_string(paths.actions()).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    Ok(Reply { ok: true, msg: lines[lines.len().saturating_sub(count)..].join("\n") })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let go = |f: &dyn Fn(Paths) -> io::Result<Reply>| Paths::find().and_then(f);
+    let say = |text: String| go(&|p| command(p, Request::Do { text: text.clone() }));
+    let res = match a.as_slice() {
+        ["start"] => go(&start),
+        ["run"] => go(&|p| run(p, false)),
+        ["run", "--ready"] => go(&|p| run(p, true)),
+        [c @ ("stop" | "status")] => go(&|p| {
+            if p.lock()?.is_some() {
+                return Ok(Reply { ok: *c == "stop", msg: "Not running".into() });
+            }
+            ask_daemon(&p, &if *c == "stop" { Request::Stop } else { Request::Status })
+        }),
+        ["do", rest @ ..] if !rest.is_empty() => say(rest.join(" ")),
+        ["remind", when, text @ ..] if !text.is_empty() => {
+            go(&|p| command(p, Request::Remind { when: when.to_string(), text: text.join(" ") }))
+        }
+        ["reminders"] => say("reminders".into()),
+        ["cancel", rest @ ..] if !rest.is_empty() => say(format!("cancel reminder {}", rest.join(" "))),
+        ["logs"] => go(&|p| logs(&p, 20)),
+        ["logs", n] if n.parse::<usize>().is_ok() => go(&|p| logs(&p, n.parse().unwrap())),
+        [] | ["help" | "--help" | "-h"] => Ok(Reply { ok: true, msg: HELP.into() }),
+        _ => Ok(Reply { ok: false, msg: HELP.into() }),
+    };
+    match res {
+        Ok(r) => {
+            if !r.msg.is_empty() {
+                // A closed pipe (linkagent logs | head) is not an error worth a panic.
+                let _ = writeln!(io::stdout(), "{}", r.msg);
+            }
+            if r.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            eprintln!("linkagent: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

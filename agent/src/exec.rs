@@ -1,0 +1,181 @@
+//! The only place that acts on the laptop. There is no shell here.
+use crate::apps::App;
+use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
+use std::process::Stdio;
+use tokio::process::Command;
+use zbus::{zvariant::Value, Connection};
+
+pub struct Exec {
+    /// Report what would happen without doing it. Used by the automated checks.
+    pub dry: bool,
+    bus: Option<Connection>,
+}
+
+const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+
+type Res<T> = Result<T, String>;
+
+/// env.sh redirects these for building. Programs we start must see the user's own values.
+fn user_env(cmd: &mut std::process::Command) {
+    if std::env::var_os("LINKAGENT_ENV").is_none() {
+        return;
+    }
+    for k in ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "PATH"] {
+        let saved = format!("LINKAGENT_SAVED_{k}");
+        match std::env::var_os(&saved).filter(|v| !v.is_empty()) {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+        cmd.env_remove(saved);
+    }
+    for k in [
+        "LINKAGENT_ENV",
+        "LINKAGENT_ROOT",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "GRADLE_USER_HOME",
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "ANDROID_USER_HOME",
+        "JAVA_HOME",
+    ] {
+        cmd.env_remove(k);
+    }
+}
+
+impl Exec {
+    pub fn new(dry: bool) -> Exec {
+        Exec { dry, bus: None }
+    }
+
+    /// The session bus, connected on first use and again after it drops.
+    pub async fn bus(&mut self) -> Res<Connection> {
+        if let Some(b) = &self.bus {
+            return Ok(b.clone());
+        }
+        let b = Connection::session().await.map_err(|e| format!("No desktop session bus: {e}"))?;
+        self.bus = Some(b.clone());
+        Ok(b)
+    }
+
+    pub fn drop_bus(&mut self) {
+        self.bus = None;
+    }
+
+    async fn wpctl(&self, args: &[&str]) -> Res<String> {
+        let mut c = std::process::Command::new("wpctl");
+        c.args(args).stdin(Stdio::null());
+        user_env(&mut c);
+        let out = Command::from(c).output().await.map_err(|e| format!("Could not run wpctl: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("wpctl failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    async fn level(&self) -> Res<(f64, String)> {
+        let out = self.wpctl(&["get-volume", SINK]).await?;
+        let v = out.split_whitespace().nth(1).and_then(|v| v.parse().ok()).ok_or("wpctl gave no volume")?;
+        Ok((v, out))
+    }
+
+    pub async fn volume(&self, change: Option<&str>) -> Res<String> {
+        if let Some(v) = change {
+            if self.dry {
+                return Ok(format!("[dry run] volume {v}"));
+            }
+            // KDE can go past 100%. Capping there must not turn "volume up" into a drop.
+            if !(v.ends_with('+') && self.level().await?.0 >= 1.0) {
+                self.wpctl(&["set-volume", "-l", "1.0", SINK, v]).await?;
+            }
+        }
+        let (v, out) = self.level().await?;
+        let muted = if out.contains("MUTED") { " (muted)" } else { "" };
+        Ok(format!("Volume {:.0}%{muted}", v * 100.0))
+    }
+
+    pub async fn mute(&self, on: Option<bool>) -> Res<String> {
+        let v = match on {
+            Some(true) => "1",
+            Some(false) => "0",
+            None => "toggle",
+        };
+        if self.dry {
+            return Ok(format!("[dry run] mute {v}"));
+        }
+        self.wpctl(&["set-mute", SINK, v]).await?;
+        self.volume(None).await
+    }
+
+    pub async fn lock(&self) -> Res<String> {
+        if self.dry {
+            return Ok("[dry run] lock".into());
+        }
+        let sys = Connection::system().await.map_err(|e| format!("No system bus: {e}"))?;
+        sys.call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1/session/auto",
+            Some("org.freedesktop.login1.Session"),
+            "Lock",
+            &(),
+        )
+        .await
+        .map_err(|e| format!("Could not lock: {e}"))?;
+        Ok("Locked".into())
+    }
+
+    pub fn open(&self, app: &App) -> Res<String> {
+        let mut argv = app.argv.clone();
+        if app.terminal {
+            argv.splice(0..0, ["konsole".to_string(), "-e".to_string()]);
+        }
+        if self.dry {
+            return Ok(format!("[dry run] open {}: {}", app.name, argv.join(" ")));
+        }
+        let mut c = std::process::Command::new(&argv[0]);
+        c.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if let Some(d) = app.dir.as_ref().map(Into::into).or_else(|| std::env::var_os("HOME")) {
+            c.current_dir(d);
+        }
+        user_env(&mut c);
+        // SAFETY: setsid is async-signal-safe. It keeps the app alive when the agent or terminal goes.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        Command::from(c).spawn().map_err(|e| format!("Could not start {}: {e}", app.name))?;
+        Ok(format!("Opened {}", app.name))
+    }
+
+    pub async fn notify(&mut self, title: &str, body: &str, buttons: &[&str], sticky: bool) -> Res<u32> {
+        if self.dry {
+            println!("[dry run] notify: {title}: {body}");
+            return Ok(0);
+        }
+        // KDE renders a little HTML in the body, so reminder text must not be read as markup.
+        let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let hints = HashMap::from([("urgency", Value::U8(if sticky { 2 } else { 1 }))]);
+        let timeout = if sticky { 0i32 } else { -1 };
+        let msg = self
+            .bus()
+            .await?
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &("LinkAgent", 0u32, "appointment-reminder", title, body.as_str(), buttons, hints, timeout),
+            )
+            .await;
+        match msg {
+            Ok(m) => m.body().deserialize().map_err(|e| e.to_string()),
+            Err(e) => {
+                self.drop_bus();
+                Err(format!("Could not show a notification: {e}"))
+            }
+        }
+    }
+}

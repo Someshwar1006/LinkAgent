@@ -1,0 +1,123 @@
+//! Commands in, results out. The daemon and the stand-alone CLI share this.
+use crate::apps::{self, Found};
+use crate::exec::Exec;
+use crate::intent::{self, Action, Intent};
+use crate::paths::{append, Paths};
+use crate::reminders::{pretty, Store};
+use jiff::Zoned;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "lowercase")]
+pub enum Request {
+    Do { text: String },
+    Remind { when: String, text: String },
+    Status,
+    Stop,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Reply {
+    pub ok: bool,
+    pub msg: String,
+}
+
+pub struct Agent {
+    pub paths: Paths,
+    pub store: Store,
+    pub exec: Exec,
+}
+
+impl Agent {
+    pub fn new(paths: Paths) -> std::io::Result<Agent> {
+        let store = Store::load(paths.reminders())?;
+        let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
+        Ok(Agent { paths, store, exec: Exec::new(dry) })
+    }
+
+    /// Append-only record of every command and what came of it.
+    pub fn log(&self, source: &str, input: &str, ok: bool, result: &str) {
+        let line = serde_json::json!({
+            "at": Zoned::now().timestamp().to_string(), "source": source, "input": input, "ok": ok, "result": result,
+        });
+        if let Err(e) = append(&self.paths.actions(), &line.to_string()) {
+            eprintln!("action log: {e}");
+        }
+    }
+
+    pub async fn handle(&mut self, req: Request, source: &str) -> Reply {
+        let now = Zoned::now();
+        let (input, intent) = match req {
+            Request::Do { text } => {
+                let i = intent::parse(&text, &now);
+                (text, i)
+            }
+            Request::Remind { when, text } => {
+                let input = format!("remind {when:?} {text:?}");
+                let i = match intent::parse_when(&when, &now) {
+                    _ if text.trim().is_empty() => Intent::Ask("Remind you about what?".into()),
+                    Ok(when) => Intent::Do(Action::Remind { when, text }),
+                    Err(e) => Intent::Ask(e),
+                };
+                (input, i)
+            }
+            Request::Status | Request::Stop => return Reply { ok: true, msg: String::new() },
+        };
+        let res = match intent {
+            Intent::Do(a) => self.run(a, &now).await,
+            Intent::Ask(q) => Err(q),
+            Intent::Unknown => Err("I don't know how to do that.".into()),
+        };
+        let (ok, msg) = match res {
+            Ok(m) => (true, m),
+            Err(m) => (false, m),
+        };
+        self.log(source, &input, ok, &msg);
+        Reply { ok, msg }
+    }
+
+    async fn run(&mut self, a: Action, now: &Zoned) -> Result<String, String> {
+        let io = |e: std::io::Error| format!("Could not save: {e}");
+        match a {
+            Action::Remind { when, text } => {
+                let r = self.store.add(when, text, now).map_err(io)?;
+                let repeat = r.rule.as_ref().map(|x| format!(" ({})", x.describe())).unwrap_or_default();
+                Ok(format!("Reminder set for {}{repeat}: {}  [{}]", pretty(r.due, now), r.text, &r.id[..6]))
+            }
+            Action::ListReminders => {
+                let mut l = self.store.list.clone();
+                l.sort_by_key(|r| r.due);
+                if l.is_empty() {
+                    return Ok("No reminders.".into());
+                }
+                Ok(l.iter()
+                    .map(|r| {
+                        let repeat = r.rule.as_ref().map(|x| format!(" ({})", x.describe())).unwrap_or_default();
+                        format!("{}  {}{repeat}: {}", &r.id[..6], pretty(r.due, now), r.text)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            Action::CancelReminder(w) => {
+                let gone = self.store.cancel(&w).map_err(io)??;
+                Ok(match gone.as_slice() {
+                    [r] => format!("Cancelled: {}", r.text),
+                    l => format!("Cancelled {} reminders", l.len()),
+                })
+            }
+            Action::Open(name) => match apps::find(&name, &apps::installed()) {
+                Found::One(app) => self.exec.open(&app),
+                Found::Many(l) => Err(format!("Which one? {}", l.join(", "))),
+                Found::None => Err(format!("No installed app matches \"{name}\".")),
+            },
+            Action::VolumeGet => self.exec.volume(None).await,
+            Action::VolumeSet(n) => self.exec.volume(Some(&format!("{:.2}", n as f64 / 100.0))).await,
+            Action::VolumeStep(n) => {
+                let step = format!("{}%{}", n.unsigned_abs(), if n < 0 { '-' } else { '+' });
+                self.exec.volume(Some(&step)).await
+            }
+            Action::Mute(on) => self.exec.mute(on).await,
+            Action::Lock => self.exec.lock().await,
+        }
+    }
+}

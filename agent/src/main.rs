@@ -7,7 +7,9 @@ mod fuzzy;
 mod intent;
 mod lan;
 mod paths;
+mod relay;
 mod reminders;
+mod seen;
 mod timeparse;
 
 use agent::{Agent, Reply, Request};
@@ -34,6 +36,7 @@ const HELP: &str = "LinkAgent
   linkagent pair                      show a code to scan with the phone app
   linkagent devices                   paired phones
   linkagent revoke <id | name>        stop trusting a phone
+  linkagent tell \"<text>\"             show a message on the phone, wherever it is
   linkagent logs [count]              recent actions
 
 LINKAGENT_DRY_RUN=1 shows what would happen without doing it.";
@@ -191,6 +194,7 @@ fn main() -> ExitCode {
         ["pair", "--text"] => go(&|p| pair(p, true)),
         ["devices" | "list-devices"] => go(&|p| command(p, Request::Devices)),
         ["revoke", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Revoke { which: rest.join(" ") })),
+        ["tell", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Tell { text: rest.join(" ") })),
         ["logs"] => go(&|p| logs(&p, 20)),
         ["logs", n] if n.parse::<usize>().is_ok() => go(&|p| logs(&p, n.parse().unwrap())),
         [] | ["help" | "--help" | "-h"] => Ok(Reply { ok: true, msg: HELP.into() }),

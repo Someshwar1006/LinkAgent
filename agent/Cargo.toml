@@ -12,8 +12,12 @@ linkagent-core = { path = "../core" }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "signal", "sync", "macros", "process", "time"] }
 # Pure-Rust D-Bus: notifications with buttons, screen lock. libdbus cannot be linked statically here.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-# Reads the D-Bus signal stream. zbus already pulls it in.
-futures-lite = "2"
+# Reads the D-Bus and relay streams. tokio-tungstenite already pulls it in.
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# The relay connection: a WebSocket over TLS with built-in root certificates, so no system library is needed.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 # Reminder store, action log and the CLI-to-agent protocol are JSON lines.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

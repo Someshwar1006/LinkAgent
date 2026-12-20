@@ -50,12 +50,12 @@ fn shake(mut s: TcpStream, mode: u8, private: &Key, laptop: &Key, secret: Option
     Ok(Conn { s, ch: h.finish()?.1 })
 }
 
-/// Pairs and returns the laptop's name.
-pub fn pair(s: TcpStream, code: &PairCode, private: &Key, name: &str) -> Result<String, Error> {
+/// Pairs and returns the laptop's name and, if it uses one, how to reach its relay.
+pub fn pair(s: TcpStream, code: &PairCode, private: &Key, name: &str) -> Result<(String, Option<RelayAccess>), Error> {
     let hello = serde_json::to_vec(&Hello { name: name.into() })?;
     let mut c = shake(s, MODE_PAIR, private, &code.laptop, Some(&code.secret), &hello)?;
     match c.read()? {
-        ToPhone::Paired { name } => Ok(name),
+        ToPhone::Paired { name, relay } => Ok((name, relay)),
         ToPhone::Refused { why } => Err(Error::Refused(why)),
         _ => Err(Error::Format("Unexpected answer from the laptop.".into())),
     }

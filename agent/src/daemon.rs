@@ -1,11 +1,16 @@
 //! The background process. It sleeps until the socket, the reminder timer or D-Bus wakes it.
 use crate::agent::{Agent, Reply, Request};
-use crate::lan::{Lan, Msg};
+use crate::devices::Device;
+use crate::lan::{Config, Lan, Msg};
 use crate::paths::Paths;
+use crate::relay::{Relay, Setup};
 use crate::reminders::{pretty, zoned};
+use crate::seen::Seen;
 use crate::timeparse::When;
-use futures_lite::StreamExt;
+use futures_util::StreamExt;
 use jiff::{ToSpan, Zoned};
+use linkagent_core::mail::{self, Age, Letter};
+use linkagent_core::{unhex, ToLaptop, ToPhone};
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -20,6 +25,8 @@ use zbus::{message::Type, Connection, MatchRule, MessageStream};
 
 const NOTIFY: &str = "org.freedesktop.Notifications";
 const MAX_REQUEST: u64 = 16 * 1024;
+const MAX_TEXT: usize = 2000;
+const DAY: u32 = 86400;
 
 /// Wall-clock timer. It also wakes when the clock is changed, and right after resume if overdue.
 struct Alarm(AsyncFd<OwnedFd>);
@@ -99,12 +106,12 @@ async fn serve(stream: UnixStream, tx: mpsc::Sender<Msg>) -> io::Result<()> {
     w.write_all(format!("{}\n", serde_json::to_string(&reply)?).as_bytes()).await
 }
 
-fn status(a: &Agent, lan: &Lan, since: Instant) -> String {
+fn status(a: &Agent, lan: &Lan, relay: &str, since: Instant) -> String {
     let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let rss = rss.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap_or("?").trim().to_string();
     let next = a.store.next_due().map_or("none".into(), |d| pretty(d, &Zoned::now()));
     format!(
-        "Running, pid {}, up {} min, memory {rss}\nReminders: {}, next: {next}\nPhones: {}, local network: {}\nFolder: {}",
+        "Running, pid {}, up {} min, memory {rss}\nReminders: {}, next: {next}\nPhones: {}, local network: {}\nRelay: {relay}\nFolder: {}",
         std::process::id(),
         since.elapsed().as_secs() / 60,
         a.store.list.len(),
@@ -114,6 +121,120 @@ fn status(a: &Agent, lan: &Lan, since: Instant) -> String {
     )
 }
 
+/// The parts of the agent that deal with phones.
+struct Phones {
+    agent: Agent,
+    lan: Lan,
+    relay: Option<Relay>,
+    setup: Option<Setup>,
+    seen: Seen,
+    ttl: i64,
+}
+
+impl Phones {
+    /// Connected to the relay only while there is a phone to talk to.
+    fn sync_relay(&mut self, tx: &mpsc::Sender<Msg>) {
+        let d = self.agent.devices.borrow();
+        match (&self.relay, &self.setup) {
+            (Some(r), _) if !d.list.is_empty() => r.sync(&d),
+            (Some(_), _) => self.relay = None,
+            (None, Some(s)) if !d.list.is_empty() => self.relay = Some(Relay::start(s.clone(), &d, tx.clone())),
+            _ => {}
+        }
+    }
+
+    fn relay_state(&self) -> &'static str {
+        match (&self.relay, &self.setup) {
+            (Some(r), _) => r.state(),
+            (None, Some(_)) => "off (no phone paired)",
+            _ => "not set up, so phones only work on the same network",
+        }
+    }
+
+    /// Runs a phone's command, at most once per id.
+    async fn command(&mut self, d: &Device, id: &str, text: String) -> Reply {
+        let source = format!("phone:{}", d.name);
+        if id.is_empty() || id.len() > 64 || text.len() > MAX_TEXT {
+            return Reply { ok: false, msg: "That command is too long.".into() };
+        }
+        let key = format!("{}:{id}", d.id);
+        match self.seen.check(&key, Zoned::now().timestamp().as_second()) {
+            Ok(None) => {}
+            Ok(Some(earlier)) => {
+                self.agent.log(&source, &text, false, "rejected: this command id was already used");
+                return earlier;
+            }
+            Err(e) => return Reply { ok: false, msg: format!("Could not save: {e}") },
+        }
+        let r = self.agent.handle(Request::Do { text }, &source).await;
+        self.seen.answered(&key, &r);
+        r
+    }
+
+    fn send(&self, d: &Device, ttl: u32, msg: ToPhone) -> Result<(), String> {
+        let relay = self.relay.as_ref().ok_or("The relay is not set up. See README.md.")?;
+        let to = unhex(&d.key).map_err(|e| e.to_string())?;
+        let letter = Letter { at: Zoned::now().timestamp().as_second(), ttl: ttl as i64, msg };
+        let sealed = mail::seal(&self.agent.devices.borrow().own.private, &to, &letter).map_err(|e| e.to_string())?;
+        relay.mail(&d.id, ttl, &sealed);
+        Ok(())
+    }
+
+    async fn mail(&mut self, from: &str, sealed: &[u8]) {
+        let source = format!("relay:{from}");
+        let d = self.agent.devices.borrow().list.iter().find(|d| d.id == from).cloned();
+        let Some(d) = d else { return self.agent.log(&source, "", false, "rejected: unknown device") };
+        let letter = unhex(&d.key).and_then(|k| mail::open::<ToLaptop>(&self.agent.devices.borrow().own.private, &k, sealed));
+        let letter = match letter {
+            Ok(l) => l,
+            Err(_) => return self.agent.log(&source, "", false, "rejected: not sealed by that phone"),
+        };
+        let age = letter.age(Zoned::now().timestamp().as_second(), self.ttl);
+        let answer = match (letter.msg, age) {
+            (ToLaptop::Ping { id }, _) => self.lan.shared.pong(id, &d),
+            (ToLaptop::Do { id, text, .. }, Age::Fresh) => {
+                let r = self.command(&d, &id, text).await;
+                ToPhone::Result { id, ok: r.ok, msg: r.msg }
+            }
+            (ToLaptop::Do { id, text, .. }, age) => {
+                let (why, msg) = match age {
+                    Age::Expired => ("expired", "Expired: the laptop got this too late, so it did not run."),
+                    _ => {
+                        ("sent in the future", "Not run: the phone's clock is ahead of the laptop's. Set both to automatic time.")
+                    }
+                };
+                self.agent.log(&format!("phone:{}", d.name), &text, false, &format!("rejected: {why}"));
+                ToPhone::Result { id, ok: false, msg: msg.into() }
+            }
+        };
+        if let Err(e) = self.send(&d, DAY, answer) {
+            eprintln!("relay: {e}");
+        }
+    }
+
+    fn tell(&self, text: &str) -> Reply {
+        let list = self.agent.devices.borrow().list.clone();
+        if list.is_empty() {
+            return Reply { ok: false, msg: "No phone is paired. Pair one with: ./linkagent pair".into() };
+        }
+        let mut id = linkagent_core::hex(&linkagent_core::random());
+        id.truncate(32);
+        for d in &list {
+            let m = ToPhone::Notice { id: id.clone(), title: "Message from your laptop".into(), text: text.into() };
+            if let Err(msg) = self.send(d, DAY, m) {
+                return Reply { ok: false, msg };
+            }
+        }
+        let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+        let msg = match self.relay_state() {
+            "connected" => format!("Sent to {}", names.join(", ")),
+            _ => format!("Will be sent to {} when the relay is reachable", names.join(", ")),
+        };
+        self.agent.log("cli", "tell", true, &msg);
+        Reply { ok: true, msg }
+    }
+}
+
 /// `ready` is called once the socket accepts connections.
 pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let since = Instant::now();
@@ -121,8 +242,12 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let _ = std::fs::remove_file(&sock);
     let listener = UnixListener::bind(crate::short_path(&sock)?.1)?;
     std::fs::set_permissions(&sock, PermissionsExt::from_mode(0o600))?;
-    let mut agent = Agent::new(paths)?;
-    let mut lan = Lan::new(&agent.paths, agent.devices.clone())?;
+    let config = Config::load(&paths)?;
+    let setup = Setup::load(&paths)?;
+    let seen = Seen::load(paths.root.join("data/seen.jsonl"), Zoned::now().timestamp().as_second())?;
+    let agent = Agent::new(paths)?;
+    let lan = Lan::new(&agent.paths, config.lan_port, agent.devices.clone(), setup.clone())?;
+    let mut p = Phones { agent, lan, relay: None, setup, seen, ttl: config.command_ttl };
     let alarm = Alarm::new()?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let (tx, mut rx) = mpsc::channel::<Msg>(8);
@@ -132,7 +257,9 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     ready();
 
     loop {
-        lan.sync().await;
+        p.lan.sync().await;
+        p.sync_relay(&tx);
+        let Phones { agent, lan, .. } = &mut p;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
         if retry_at.is_none_or(|t| secs >= t) {
@@ -181,6 +308,17 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             Some(msg) = rx.recv() => {
                 let (req, source, back) = match msg {
                     Msg::Call(r, s, b) => (r, s, b),
+                    Msg::Remote(d, id, text, back) => {
+                        let _ = back.send(p.command(&d, &id, text).await);
+                        continue;
+                    }
+                    Msg::Mail(seq, from, sealed) => {
+                        p.mail(&from, &sealed).await;
+                        if let Some(r) = &p.relay {
+                            r.done(seq);
+                        }
+                        continue;
+                    }
                     Msg::Paired(d) => {
                         agent.log("pairing", &d.name, true, &format!("paired as {}", d.id));
                         // Seen on the desktop too, so a pairing never happens unnoticed.
@@ -193,8 +331,9 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 };
                 let stop = matches!(req, Request::Stop);
                 let reply = match req {
-                    Request::Status => Reply { ok: true, msg: status(&agent, &lan, since) },
+                    Request::Status => Reply { ok: true, msg: status(&p.agent, &p.lan, p.relay_state(), since) },
                     Request::Stop => Reply { ok: true, msg: "Stopped".into() },
+                    Request::Tell { text } => p.tell(&text),
                     Request::Pair => match lan.start_pairing().await {
                         Ok(msg) => Reply { ok: true, msg },
                         Err(msg) => Reply { ok: false, msg },
@@ -211,7 +350,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     break;
                 }
             }
-            p = press(&mut presses) => match p {
+            b = press(&mut presses) => match b {
                 Some(Press::Button(n, a)) => {
                     if let Some(text) = shown.remove(&n) {
                         if a == "snooze" {

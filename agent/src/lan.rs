@@ -2,12 +2,13 @@
 use crate::agent::{Reply, Request};
 use crate::devices::{Device, Devices};
 use crate::paths::{append, Paths};
+use crate::relay;
 use jiff::Zoned;
 use linkagent_core::{
-    device_id, random, Channel, Handshake, Hello, Key, PairCode, ToLaptop, ToPhone, MODE_PAIR, MODE_SESSION, SERVICE,
+    device_id, random, Channel, Handshake, Hello, Key, PairCode, RelayAccess, ToLaptop, ToPhone, MODE_PAIR, MODE_SESSION, SERVICE,
 };
 use serde::Deserialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
@@ -26,24 +27,29 @@ const IDLE: Duration = Duration::from_secs(60);
 const MAX_OPEN: usize = 8;
 /// Failed attempts one address may make per minute before it is ignored.
 const MAX_FAILS: u32 = 10;
-const MAX_TEXT: usize = 2000;
 
 #[derive(Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub lan_port: u16,
+    /// Seconds a command may wait in the relay for the laptop before it is void.
+    pub command_ttl: i64,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { lan_port: linkagent_core::DEFAULT_PORT }
+        Config { lan_port: linkagent_core::DEFAULT_PORT, command_ttl: 600 }
     }
 }
 
 impl Config {
     pub fn load(p: &Paths) -> io::Result<Config> {
         match std::fs::read(p.root.join("data/config.json")) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| io::Error::other(format!("data/config.json: {e}"))),
+            Ok(b) => {
+                let mut c: Config = serde_json::from_slice(&b).map_err(|e| io::Error::other(format!("data/config.json: {e}")))?;
+                c.command_ttl = c.command_ttl.clamp(1, 3600);
+                Ok(c)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e),
         }
@@ -52,7 +58,11 @@ impl Config {
 
 pub enum Msg {
     Call(Request, String, oneshot::Sender<Reply>),
+    /// A command from a phone, with the id the phone gave it.
+    Remote(Device, String, String, oneshot::Sender<Reply>),
     Paired(Device),
+    /// A sealed message from the relay: its number there, the claimed sender, the content.
+    Mail(u64, String, Vec<u8>),
 }
 
 struct Pairing {
@@ -69,6 +79,8 @@ pub struct Shared {
     open: RefCell<usize>,
     log: PathBuf,
     name: String,
+    relay: Option<relay::Setup>,
+    port: Cell<u16>,
 }
 
 pub struct Lan {
@@ -115,7 +127,7 @@ fn is_local(ip: IpAddr) -> bool {
 }
 
 impl Lan {
-    pub fn new(paths: &Paths, devices: Rc<RefCell<Devices>>) -> io::Result<Lan> {
+    pub fn new(paths: &Paths, port: u16, devices: Rc<RefCell<Devices>>, relay: Option<relay::Setup>) -> io::Result<Lan> {
         let shared = Shared {
             devices,
             pairing: RefCell::new(None),
@@ -123,8 +135,9 @@ impl Lan {
             open: RefCell::new(0),
             log: paths.actions(),
             name: host_name(),
+            relay,
+            port: Cell::new(port),
         };
-        let port = Config::load(paths)?.lan_port;
         Ok(Lan { shared: Rc::new(shared), listener: None, port, announced: None, complained: false })
     }
 
@@ -157,6 +170,7 @@ impl Lan {
         let l = TcpListener::bind((Ipv4Addr::UNSPECIFIED, self.port)).await?;
         let port = l.local_addr()?.port();
         self.listener = Some(l);
+        self.shared.port.set(port);
         let id = device_id(&self.shared.devices.borrow().own.public);
         // Without Avahi the phone still finds the laptop at its last address.
         match announce(&id, port).await {
@@ -288,7 +302,7 @@ impl Shared {
             let answer = match &r {
                 Ok(d) => {
                     let _ = tx.send(Msg::Paired(d.clone())).await;
-                    ToPhone::Paired { name: self.name.clone() }
+                    ToPhone::Paired { name: self.name.clone(), relay: self.access(d) }
                 }
                 Err(why) => ToPhone::Refused { why: why.clone() },
             };
@@ -317,19 +331,26 @@ impl Shared {
         }
     }
 
+    fn access(&self, d: &Device) -> Option<RelayAccess> {
+        let room = device_id(&self.devices.borrow().own.public);
+        self.relay.as_ref().map(|r| RelayAccess { url: r.url.clone(), room, token: d.relay_token.clone() })
+    }
+
+    pub fn pong(&self, id: String, d: &Device) -> ToPhone {
+        let addrs = addresses().iter().map(|a| a.to_string()).collect();
+        ToPhone::Pong { id, name: self.name.clone(), relay: self.access(d), addrs, port: self.port.get() }
+    }
+
     fn device(&self, key: &Key) -> Option<Device> {
         self.devices.borrow().find(key).cloned()
     }
 
     async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> ToPhone {
         match m {
-            ToLaptop::Ping => ToPhone::Pong { name: self.name.clone() },
-            ToLaptop::Do { id, text, .. } if text.len() > MAX_TEXT => {
-                ToPhone::Result { id, ok: false, msg: "That command is too long.".into() }
-            }
+            ToLaptop::Ping { id } => self.pong(id, d),
             ToLaptop::Do { id, text, .. } => {
                 let (otx, orx) = oneshot::channel();
-                let _ = tx.send(Msg::Call(Request::Do { text }, format!("phone:{}", d.name), otx)).await;
+                let _ = tx.send(Msg::Remote(d.clone(), id.clone(), text, otx)).await;
                 let r = orx.await.unwrap_or(Reply { ok: false, msg: "The agent is stopping.".into() });
                 ToPhone::Result { id, ok: r.ok, msg: r.msg }
             }

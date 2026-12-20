@@ -1,95 +1,17 @@
 //! A simulated phone against the real agent binary, over real sockets on this machine.
+mod common;
+use common::*;
 use linkagent_core::client::{dial, pair, Conn};
-use linkagent_core::{generate, random, Error, Pair, PairCode, ToLaptop, ToPhone};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
-
-const WAIT: Duration = Duration::from_secs(2);
-
-struct Laptop {
-    home: PathBuf,
-}
-
-impl Laptop {
-    fn start(name: &str) -> Laptop {
-        let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join("data")).unwrap();
-        std::fs::write(home.join("data/config.json"), r#"{"lan_port":0}"#).unwrap();
-        let l = Laptop { home };
-        assert!(l.cli(&["start"]).contains("Started"));
-        l
-    }
-    fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_linkagent"));
-        c.args(args).env("LINKAGENT_HOME", &self.home).env("LINKAGENT_DRY_RUN", "1");
-        c
-    }
-    fn cli(&self, args: &[&str]) -> String {
-        String::from_utf8(self.cmd(args).output().unwrap().stdout).unwrap()
-    }
-    fn show_code(&self) -> (PairCode, Child, BufReader<std::process::ChildStdout>) {
-        let mut c = self.cmd(&["pair", "--text"]).stdout(Stdio::piped()).spawn().unwrap();
-        let mut out = BufReader::new(c.stdout.take().unwrap());
-        let mut line = String::new();
-        out.read_line(&mut line).unwrap();
-        (PairCode::decode(&line).unwrap(), c, out)
-    }
-    fn paired(&self, name: &str) -> (Pair, PairCode) {
-        let (code, mut child, mut out) = self.show_code();
-        let key = generate().unwrap();
-        pair(connect(code.port), &code, &key.private, name).unwrap();
-        let mut rest = String::new();
-        out.read_to_string(&mut rest).unwrap();
-        assert!(rest.contains(&format!("Paired with {name}")), "{rest}");
-        assert!(child.wait().unwrap().success());
-        (key, code)
-    }
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.home.join("logs/actions.jsonl")).unwrap_or_default()
-    }
-}
-
-impl Drop for Laptop {
-    fn drop(&mut self) {
-        self.cli(&["stop"]);
-        let _ = std::fs::remove_dir_all(&self.home);
-    }
-}
-
-fn connect(port: u16) -> TcpStream {
-    dial(&["127.0.0.1".into()], port, WAIT).unwrap()
-}
-
-fn say(text: &str) -> ToLaptop {
-    ToLaptop::Do { id: "c1".into(), at: 0, text: text.into() }
-}
-
-fn result(r: Result<ToPhone, Error>) -> (bool, String) {
-    match r {
-        Ok(ToPhone::Result { id, ok, msg }) if id == "c1" => (ok, msg),
-        r => panic!("{r:?}"),
-    }
-}
-
-/// Waits for something that happens shortly after the call that caused it.
-fn until(what: &str, f: impl Fn() -> bool) {
-    let t = Instant::now();
-    while !f() {
-        assert!(t.elapsed() < Duration::from_secs(5), "never happened: {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
+use linkagent_core::{generate, random, Error, PairCode, ToLaptop, ToPhone};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 
 #[test]
 fn pair_and_command() {
     let l = Laptop::start("command");
     let (key, code) = l.paired("Note10");
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
-    assert!(matches!(c.ask(&ToLaptop::Ping), Ok(ToPhone::Pong { .. })));
+    assert!(matches!(c.ask(&ToLaptop::Ping { id: String::new() }), Ok(ToPhone::Pong { .. })));
     assert_eq!(result(c.ask(&say("volume 40"))), (true, "[dry run] volume 0.40".into()));
     assert_eq!(result(c.ask(&say("make me a sandwich"))), (false, "I don't know how to do that.".into()));
     assert!(result(c.ask(&say("remind me in an hour to take the food out"))).1.contains("Reminder set"));
@@ -185,6 +107,25 @@ fn recorded_command_is_rejected() {
     let _ = s.write_all(&seen);
     until("replay rejected", || l.log().contains("rejected: wrong key or secret"));
     assert_eq!(l.log().matches("volume 0.77").count(), 1);
+}
+
+/// The phone tries a second route with the same id when an answer got lost.
+#[test]
+fn same_id_runs_once() {
+    let l = Laptop::start("twice");
+    let (key, code) = l.paired("Phone");
+    let m = ToLaptop::Do { id: "same".into(), at: 0, text: "volume 33".into() };
+    for _ in 0..2 {
+        let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+        assert_eq!(result(c.ask(&m)), (true, "[dry run] volume 0.33".into()));
+    }
+    l.cli(&["stop"]);
+    l.cli(&["start"]);
+    let (_, code) = l.paired("Other"); // only to learn the new port
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    assert_eq!(result(c.ask(&m)), (false, "This command was already handled.".into()), "also after a restart");
+    assert_eq!(l.log().matches("volume 0.33").count(), 1);
+    assert_eq!(l.log().matches("already used").count(), 2);
 }
 
 #[test]

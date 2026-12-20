@@ -3,6 +3,7 @@
 use jni::objects::{JClass, JString};
 use jni::EnvUnowned;
 use linkagent_core::client::{dial, pair, Conn};
+use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::{device_id, generate, hex, unhex, Error, PairCode, ToLaptop, ToPhone};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -36,6 +37,41 @@ enum Op {
         at: Option<i64>,
         text: Option<String>,
     },
+    /// Wraps a message for the relay. No text means "are you there?".
+    Seal {
+        key: String,
+        laptop: String,
+        id: String,
+        at: i64,
+        ttl: i64,
+        text: Option<String>,
+    },
+    /// Reads what the relay had for us.
+    Open {
+        key: String,
+        laptop: String,
+        mail: String,
+        now: i64,
+    },
+}
+
+/// The laptop's notices are for at most this long.
+const DAY: i64 = 86400;
+
+fn bytes(hex: &str) -> Result<Vec<u8>, Error> {
+    let bad = || Error::Format("Damaged data.".into());
+    let pair = |p: &[u8]| std::str::from_utf8(p).ok().and_then(|p| u8::from_str_radix(p, 16).ok()).ok_or_else(bad);
+    if !hex.len().is_multiple_of(2) {
+        return Err(bad());
+    }
+    hex.as_bytes().chunks(2).map(pair).collect()
+}
+
+fn command(id: String, at: i64, text: Option<String>) -> ToLaptop {
+    match text {
+        Some(text) => ToLaptop::Do { id, at, text },
+        None => ToLaptop::Ping { id },
+    }
 }
 
 /// "unreachable": nothing was sent, so trying again is safe. "unsure": it was sent, the answer got lost.
@@ -63,7 +99,9 @@ fn run(op: Op) -> Result<Value, Error> {
             };
             let at = s.peer_addr()?;
             match pair(s, &c, &key, &name) {
-                Ok(laptop) => json!({"state": "done", "name": laptop, "addr": at.ip().to_string(), "port": at.port()}),
+                Ok((laptop, relay)) => {
+                    json!({"state": "done", "name": laptop, "relay": relay, "addr": at.ip().to_string(), "port": at.port()})
+                }
                 Err(Error::Refused(why)) => state("refused", why),
                 Err(_) => state("refused", "The laptop did not accept this code. Show a new one and scan again."),
             }
@@ -80,17 +118,29 @@ fn run(op: Op) -> Result<Value, Error> {
                 Ok(c) => c,
                 Err(e) => return Ok(state("unreachable", e)),
             };
-            let m = match text {
-                Some(text) => ToLaptop::Do { id: id.unwrap_or_default(), at: at.unwrap_or_default(), text },
-                None => ToLaptop::Ping,
-            };
+            let m = command(id.unwrap_or_default(), at.unwrap_or_default(), text);
             match c.ask(&m) {
                 Ok(ToPhone::Result { ok, msg, .. }) => json!({"state": "done", "ok": ok, "msg": msg, "addr": addr}),
-                Ok(ToPhone::Pong { name }) => json!({"state": "done", "ok": true, "name": name, "addr": addr}),
+                Ok(ToPhone::Pong { name, relay, .. }) => {
+                    json!({"state": "done", "ok": true, "name": name, "relay": relay, "addr": addr})
+                }
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
                 Err(Error::Refused(why)) => state("refused", why),
                 Err(_) => state("unsure", "Sent, but the connection dropped before the laptop answered. It may have run."),
             }
+        }
+        Op::Seal { key, laptop, id, at, ttl, text } => {
+            let sealed = mail::seal(&unhex(&key)?, &unhex(&laptop)?, &Letter { at, ttl, msg: command(id, at, text) })?;
+            json!({"state": "done", "sealed": hex(&sealed)})
+        }
+        Op::Open { key, laptop, mail: all, now } => {
+            let (key, laptop, all) = (unhex(&key)?, unhex(&laptop)?, bytes(&all)?);
+            let all = mail::unpack(&all)?;
+            let last = all.iter().map(|m| m.0).max().unwrap_or(0);
+            // What cannot be opened was not sent by the laptop, and is dropped.
+            let letters = all.iter().filter_map(|m| mail::open::<ToPhone>(&key, &laptop, m.1).ok());
+            let msgs: Vec<_> = letters.filter(|l| l.age(now, DAY) != Age::Expired).map(|l| l.msg).collect();
+            json!({"state": "done", "last": last, "msgs": msgs})
         }
     })
 }
@@ -125,5 +175,30 @@ mod tests {
         let k = hex(&linkagent_core::random());
         let ask = json!({"op": "ask", "key": k, "laptop": k, "addrs": ["127.0.0.1"], "port": 1, "text": "lock"});
         assert_eq!(v(&ask.to_string())["state"], "unreachable");
+    }
+
+    #[test]
+    fn mail_both_ways() {
+        let v = |q: Value| serde_json::from_str::<Value>(&call(&q.to_string())).unwrap();
+        let (phone, laptop) = (generate().unwrap(), generate().unwrap());
+        let (key, to) = (hex(&phone.private), hex(&laptop.public));
+        let s = v(json!({"op": "seal", "key": key, "laptop": to, "id": "a", "at": 100, "ttl": 600, "text": "lock"}));
+        let l = mail::open::<ToLaptop>(&laptop.private, &phone.public, &bytes(s["sealed"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(l, Letter { at: 100, ttl: 600, msg: ToLaptop::Do { id: "a".into(), at: 100, text: "lock".into() } });
+
+        let note =
+            |at, id: &str| Letter { at, ttl: 600, msg: ToPhone::Notice { id: id.into(), title: "t".into(), text: "x".into() } };
+        let mut all = Vec::new();
+        for (n, from, l) in [(4u64, &laptop, note(1000, "new")), (5, &laptop, note(10, "old")), (6, &phone, note(1000, "fake"))] {
+            let sealed = mail::seal(&from.private, &phone.public, &l).unwrap();
+            all.extend(n.to_be_bytes());
+            all.extend((sealed.len() as u32).to_be_bytes());
+            all.extend(sealed);
+        }
+        let r = v(json!({"op": "open", "key": key, "laptop": to, "mail": hex(&all), "now": 1005}));
+        assert_eq!(r["last"], 6);
+        assert_eq!(r["msgs"].as_array().unwrap().len(), 1);
+        assert_eq!(r["msgs"][0]["id"], "new");
+        assert_eq!(v(json!({"op": "open", "key": key, "laptop": to, "mail": "zz", "now": 0}))["state"], "error");
     }
 }

@@ -13,6 +13,7 @@ if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
   rm -f "$TMPDIR/rustup-init"
 fi
 T=x86_64-unknown-linux-musl
+export CC_x86_64_unknown_linux_musl="${CC:-cc}"  # for the C and assembly parts of the TLS library
 [ "${1:-}" = test ] && cargo test --locked --target $T
 cargo build --release --locked --target $T -p linkagent
 mkdir -p bin

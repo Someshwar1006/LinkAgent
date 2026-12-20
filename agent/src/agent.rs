@@ -24,6 +24,10 @@ pub enum Request {
     Revoke {
         which: String,
     },
+    /// Shows a message on every paired phone.
+    Tell {
+        text: String,
+    },
     /// Starts pairing and returns the code.
     Pair,
     /// Answers when that pairing has succeeded, failed or expired.
@@ -32,7 +36,7 @@ pub enum Request {
     Stop,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reply {
     pub ok: bool,
     pub msg: String,
@@ -97,7 +101,7 @@ impl Agent {
                 self.log(source, &format!("revoke {which}"), ok, &msg);
                 return Reply { ok, msg };
             }
-            Request::Pair | Request::PairWait | Request::Status | Request::Stop => {
+            Request::Tell { .. } | Request::Pair | Request::PairWait | Request::Status | Request::Stop => {
                 return Reply { ok: false, msg: "The agent is not running. Start it with: ./linkagent start".into() }
             }
         };

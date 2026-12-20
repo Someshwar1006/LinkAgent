@@ -1,5 +1,5 @@
 //! This laptop's own key and the phones it trusts.
-use linkagent_core::{device_id, generate, hex, unhex, Key, Pair};
+use linkagent_core::{device_id, generate, hex, random, unhex, Key, Pair};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -12,6 +12,9 @@ pub struct Device {
     pub name: String,
     pub key: String,
     pub paired: String,
+    /// This phone's password for the relay. Replaced when it pairs again.
+    #[serde(default)]
+    pub relay_token: String,
 }
 
 pub struct Devices {
@@ -45,12 +48,17 @@ impl Devices {
             Err(e) => return Err(e),
         };
         let file = dir.join("devices.json");
-        let list = match fs::read(&file) {
+        let list: Vec<Device> = match fs::read(&file) {
             Ok(b) => serde_json::from_slice(&b)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        Ok(Devices { file, own, list })
+        let mut d = Devices { file, own, list };
+        if d.list.iter().any(|x| x.relay_token.is_empty()) {
+            d.list.iter_mut().filter(|x| x.relay_token.is_empty()).for_each(|x| x.relay_token = hex(&random()));
+            d.save()?;
+        }
+        Ok(d)
     }
 
     fn save(&self) -> io::Result<()> {
@@ -69,6 +77,7 @@ impl Devices {
             id: device_id(key),
             name: if name.trim().is_empty() { "Phone".into() } else { name.trim().into() },
             key: hex(key),
+            relay_token: hex(&random()),
             paired: jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string(),
         };
         self.list.retain(|x| x.key != d.key);

@@ -39,6 +39,10 @@ fn user_env(cmd: &mut std::process::Command) {
         "ANDROID_SDK_ROOT",
         "ANDROID_USER_HOME",
         "JAVA_HOME",
+        "npm_config_cache",
+        "npm_config_userconfig",
+        "npm_config_update_notifier",
+        "WRANGLER_SEND_METRICS",
     ] {
         cmd.env_remove(k);
     }

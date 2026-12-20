@@ -5,6 +5,7 @@
 //! Noise XK with the stored keys. Both give fresh keys per connection, so recorded traffic cannot be replayed.
 pub mod client;
 mod code;
+pub mod mail;
 
 pub use code::PairCode;
 use serde::{Deserialize, Serialize};
@@ -176,22 +177,51 @@ pub struct Hello {
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum ToLaptop {
     /// `id` names the command in both logs. `at` is the phone's clock in unix seconds.
-    Do {
+    Do { id: String, at: i64, text: String },
+    Ping {
+        #[serde(default)]
         id: String,
-        at: i64,
-        text: String,
     },
-    Ping,
 }
 
 /// Laptop to phone.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum ToPhone {
-    Paired { name: String },
-    Result { id: String, ok: bool, msg: String },
-    Pong { name: String },
-    Refused { why: String },
+    Paired {
+        name: String,
+        relay: Option<RelayAccess>,
+    },
+    Result {
+        id: String,
+        ok: bool,
+        msg: String,
+    },
+    /// Also brings the phone up to date on how to reach the laptop.
+    Pong {
+        id: String,
+        name: String,
+        relay: Option<RelayAccess>,
+        addrs: Vec<String>,
+        port: u16,
+    },
+    /// Something to show on the phone.
+    Notice {
+        id: String,
+        title: String,
+        text: String,
+    },
+    Refused {
+        why: String,
+    },
+}
+
+/// What a phone needs to use the relay. The token is only for this phone and dies with its pairing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelayAccess {
+    pub url: String,
+    pub room: String,
+    pub token: String,
 }
 
 #[cfg(test)]
@@ -216,8 +246,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!((seen_l, seen_p), (l.public, p.public));
-            let frame = a.seal(&ToLaptop::Ping).unwrap();
-            assert_eq!(b.open::<ToLaptop>(&frame).unwrap(), ToLaptop::Ping);
+            let frame = a.seal(&ToLaptop::Ping { id: String::new() }).unwrap();
+            assert_eq!(b.open::<ToLaptop>(&frame).unwrap(), ToLaptop::Ping { id: String::new() });
             assert!(b.open::<ToLaptop>(&frame).is_err(), "the same frame twice is rejected");
         }
     }
@@ -263,7 +293,7 @@ mod tests {
             Handshake::laptop(MODE_SESSION, &l.private, None).unwrap(),
         )
         .unwrap();
-        let mut frame = a.seal(&ToLaptop::Ping).unwrap();
+        let mut frame = a.seal(&ToLaptop::Ping { id: String::new() }).unwrap();
         frame[3] ^= 1;
         assert!(b.open::<ToLaptop>(&frame).is_err());
     }

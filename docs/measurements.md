@@ -6,8 +6,13 @@
 |---|---|---|---|---|---|
 | M1 | 1.98 MB | 43 ms | 1.7 MB | 0 ms | 0 |
 | M2, one phone paired | 2.28 MB | 72 ms | 4.2 MB | 0 ms | 1 |
+| M3, one phone paired, relay connected | 3.48 MB | 4 ms | 3.1 MB | 0 ms | 4 |
 
-The Android app is 0.89 MB (budget: under 8 MB). It runs nothing in the background yet.
+The Android app is 1.12 MB at M3 (budget: under 8 MB). It keeps nothing running in the background; a push or an alarm starts it.
+
+M1 and M2 timed the very first start, which also creates the keys and files. From M3 on that is listed apart: it took
+88 to 354 ms in three runs, because it waits for the disk. Every later start takes a few milliseconds. The M3 memory figure is
+for a local relay without TLS, and varied between 3.1 and 5.4 MB. Not measured yet: a deployed relay over TLS.
 
 The idle figure is for an agent that has not shown a notification yet. Disk at M1: 970 MB toolchain, 992 MB build output, 2.5 MB everything else.
 The Android toolchain for M2 adds about 5 GB, and the virtual phone 4 to 5 GB more while it is installed.

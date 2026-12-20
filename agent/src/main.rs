@@ -54,7 +54,12 @@ pub fn short_path(p: &Path) -> io::Result<(Option<File>, PathBuf)> {
 
 fn block_on<T>(f: impl std::future::Future<Output = T>) -> io::Result<T> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    Ok(tokio::task::LocalSet::new().block_on(&rt, f))
+    let tasks = tokio::task::LocalSet::new();
+    let r = tasks.block_on(&rt, f);
+    // D-Bus connections in unfinished tasks need the runtime while they close.
+    let _inside = rt.enter();
+    drop(tasks);
+    Ok(r)
 }
 
 fn ask_daemon(paths: &Paths, req: &Request) -> io::Result<Reply> {

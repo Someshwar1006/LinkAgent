@@ -62,7 +62,11 @@ impl Laptop {
 impl Drop for Laptop {
     fn drop(&mut self) {
         self.cli(&["stop"]);
+        let log = std::fs::read_to_string(self.home.join("logs/agent.log")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&self.home);
+        if !std::thread::panicking() {
+            assert!(!log.contains("panicked"), "the agent crashed:\n{log}");
+        }
     }
 }
 

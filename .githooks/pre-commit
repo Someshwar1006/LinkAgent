@@ -1,0 +1,10 @@
+#!/bin/sh
+# Blocks commits that look like they contain a secret.
+bad=0
+names=$(git diff --cached --name-only --diff-filter=ACMR |
+  grep -E '(^|/)\.env|\.(key|pem|p12|jks|keystore|db|sqlite3?)$|service-account.*\.json$|google-services\.json$')
+[ -n "$names" ] && { echo "Blocked: secret-type files staged:"; echo "$names"; bad=1; }
+hits=$(git diff --cached -U0 --diff-filter=ACMR | grep -E '^\+' |
+  grep -cE 'AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[0-9A-Za-z]{36}|AKIA[0-9A-Z]{16}|"private_key"[[:space:]]*:|(api[_-]?key|secret|password|token)[[:space:]]*[=:][[:space:]]*["'"'"'][0-9A-Za-z_/+-]{20,}["'"'"']')
+[ "$hits" -gt 0 ] && { echo "Blocked: $hits staged line(s) look like a secret."; bad=1; }
+exit $bad

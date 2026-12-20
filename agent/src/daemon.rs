@@ -136,8 +136,8 @@ impl Phones {
     fn sync_relay(&mut self, tx: &mpsc::Sender<Msg>) {
         let d = self.agent.devices.borrow();
         match (&self.relay, &self.setup) {
-            (Some(r), _) if !d.list.is_empty() => r.sync(&d),
-            (Some(_), _) => self.relay = None,
+            // Stays connected after the last phone is removed until the relay has locked it out as well.
+            (Some(r), _) => r.sync(&d),
             (None, Some(s)) if !d.list.is_empty() => self.relay = Some(Relay::start(s.clone(), &d, tx.clone())),
             _ => {}
         }
@@ -307,6 +307,12 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             _ = lan.accept(&tx) => {}
             Some(msg) = rx.recv() => {
                 let (req, source, back) = match msg {
+                    Msg::RelayEmpty => {
+                        if agent.devices.borrow().list.is_empty() {
+                            p.relay = None;
+                        }
+                        continue;
+                    }
                     Msg::Call(r, s, b) => (r, s, b),
                     Msg::Remote(d, id, text, back) => {
                         let _ = back.send(p.command(&d, &id, text).await);

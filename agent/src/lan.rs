@@ -63,6 +63,8 @@ pub enum Msg {
     Paired(Device),
     /// A sealed message from the relay: its number there, the claimed sender, the content.
     Mail(u64, String, Vec<u8>),
+    /// The relay knows that no phone is left.
+    RelayEmpty,
 }
 
 struct Pairing {

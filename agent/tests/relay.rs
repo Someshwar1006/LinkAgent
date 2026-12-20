@@ -163,7 +163,7 @@ fn while_the_laptop_is_off() {
     assert!(!a.online && a.status == 200 && t.elapsed() < Duration::from_secs(3), "told at once");
     p.post("mail", 0, 600, &p.letter("kept", "volume 45", now(), 600));
     std::thread::sleep(Duration::from_millis(2500));
-    l.cli(&["start"]);
+    assert!(l.cli(&["start"]).contains("Started"));
     let a = p.post("mail", 20, 600, &[]);
     assert_eq!(p.read(a), [ToPhone::Result { id: "kept".into(), ok: true, msg: "[dry run] volume 0.45".into() }]);
     assert!(!l.log().contains("volume 0.44") && !l.log().contains("volume 44"), "the relay dropped it, the laptop never saw it");
@@ -182,6 +182,10 @@ fn revoked_phone_is_out() {
     let m = kept.letter("y", "volume 47", now(), 600);
     assert!(kept.ask(&m).0);
     assert!(!l.log().contains("volume 0.46"));
+    // Also when it was the last one, after which the laptop hangs up.
+    l.cli(&["revoke", "Kept"]);
+    until("locked out", || kept.post("mail", 0, 600, &[]).status == 401);
+    until("hung up", || l.cli(&["status"]).contains("Relay: off"));
 }
 
 #[test]

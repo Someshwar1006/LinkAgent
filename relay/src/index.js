@@ -166,7 +166,7 @@ export class Room extends DurableObject {
       for (const { id, token } of devices) {
         this.sql.exec("INSERT INTO devices (id, token) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET token = excluded.token", id, token);
       }
-      ws.send("synced");
+      ws.send(`synced ${devices.length}`);
       for (const m of this.waiting("laptop")) ws.send(this.frame(m.seq, m.src, m.body));
       return;
     }

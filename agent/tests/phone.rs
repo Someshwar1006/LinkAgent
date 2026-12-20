@@ -120,7 +120,7 @@ fn same_id_runs_once() {
         assert_eq!(result(c.ask(&m)), (true, "[dry run] volume 0.33".into()));
     }
     l.cli(&["stop"]);
-    l.cli(&["start"]);
+    assert!(l.cli(&["start"]).contains("Started"), "right after stop");
     let (_, code) = l.paired("Other"); // only to learn the new port
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     assert_eq!(result(c.ask(&m)), (false, "This command was already handled.".into()), "also after a restart");

@@ -228,9 +228,12 @@ impl Link {
             tokio::select! {
                 m = ws.next() => match m {
                     Some(Ok(Message::Text(t))) => {
-                        if t.as_str() == "synced" {
+                        if let Some(n) = t.as_str().strip_prefix("synced ") {
                             worked = true;
                             self.state.set(State::Connected);
+                            if n == "0" {
+                                let _ = self.to_agent.send(Msg::RelayEmpty).await;
+                            }
                         }
                         waiting = false;
                         due = Instant::now() + PING;

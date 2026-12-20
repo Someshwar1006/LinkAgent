@@ -182,7 +182,18 @@ fn main() -> ExitCode {
             if p.lock()?.is_some() {
                 return Ok(Reply { ok: *c == "stop", msg: "Not running".into() });
             }
-            ask_daemon(&p, &if *c == "stop" { Request::Stop } else { Request::Status })
+            if *c == "status" {
+                return ask_daemon(&p, &Request::Status);
+            }
+            let r = ask_daemon(&p, &Request::Stop)?;
+            // Only report it once it is really gone, so that "stop" followed by "start" works.
+            for _ in 0..500 {
+                if p.lock()?.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(r)
         }),
         ["do", rest @ ..] if !rest.is_empty() => say(rest.join(" ")),
         ["remind", when, text @ ..] if !text.is_empty() => {

@@ -5,8 +5,8 @@ Everything lives in this folder.
 
 ## Status
 
-Milestone 2: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi.
-Away from home, synced reminders, games, calls and audio come in later milestones. There is no AI yet.
+Milestone 3: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi,
+or from anywhere through a small relay that you host for free. Synced reminders, games, calls and audio come in later milestones. There is no AI yet.
 
 ## Build and run
 
@@ -72,6 +72,27 @@ Then pair: run the next command and scan the code with the app.
 `./linkagent devices` lists paired phones and `./linkagent revoke <name or id>` removes one at once.
 To use another port, put `{"lan_port": 12345}` in `data/config.json` and restart the agent.
 
+## Away from home
+
+The laptop opens no port to the internet. Both devices call a small relay instead, which passes on sealed messages it
+cannot read. It runs on your own free Cloudflare account (no card needed). Create one at
+https://dash.cloudflare.com/sign-up, then:
+
+```bash
+tools/relay-deploy.sh
+```
+
+A browser opens once to sign in. The script makes the keys, uploads the relay and writes `data/relay.json`. Then restart
+the agent, and open the app once on your home Wi-Fi so that it learns about the relay.
+
+- `./linkagent status` shows whether the relay is connected.
+- A command sent while the laptop is off waits up to 10 minutes. After that it is void, even if the laptop starts later.
+  Change this with `{"command_ttl": 300}` (seconds, at most 3600) in `data/config.json`.
+- `./linkagent tell "dinner is ready"` shows a message on the phone. If the app is closed, a push wakes it. The push is
+  empty; the text comes sealed through the relay.
+- Push goes through Google Play Services. Without it, messages show when you open the app.
+- To remove the relay: `. ./env.sh; cd relay; node_modules/.bin/wrangler delete`, then delete `data/relay.json`.
+
 ## Is it safe?
 
 - Phone and laptop only talk after pairing, and everything between them is encrypted end to end. Somebody on your
@@ -79,8 +100,11 @@ To use another port, put `{"lan_port": 12345}` in `data/config.json` and restart
 - The pairing code works once and for two minutes. Anyone who photographs it in that time could pair instead of you;
   the laptop shows a notification for every pairing.
 - With no phone paired, the laptop does not listen on the network at all. It ignores addresses outside the local network.
+- The relay sees which devices talk, when, and how much. It cannot read, change or invent a message, and a message it
+  sends twice runs once.
 - There is no way to run shell commands.
-- **Lost phone:** run `./linkagent revoke` on the laptop. Until then, whoever can unlock the phone can use the app.
+- **Lost phone:** run `./linkagent revoke` on the laptop, or use "Remove a lost phone" in the app on another paired phone.
+  The lost phone could do the same to your other phones, so be quick. Until then, whoever can unlock the phone can use the app.
 
 Details are in `docs/protocol.md`.
 
@@ -103,6 +127,7 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 ## Checks
 
 - `tools/build.sh test` runs the unit tests and builds.
+- `tools/test-relay.sh` runs the relay on this machine and tests the whole way through it (needs `tools/relay-setup.sh` once).
 - `tools/verify-portable.sh` proves the agent writes nothing outside this folder.
 - `tools/measure.sh` reports size, start time, memory and idle CPU.
 
@@ -111,5 +136,6 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 - Reminders ring only while the agent runs. It does not start at login yet.
 - Steam games, brightness, media keys and the choose-one prompt come in milestone 5.
 - A change of time zone moves repeating reminders only after their next ring or a restart (milestone 4).
-- The laptop cannot receive commands while it sleeps.
+- The laptop cannot receive commands while it sleeps. They run if it wakes within 10 minutes, otherwise they expire.
+- `./linkagent tell` needs the relay, and a message still waiting for it is lost if the agent stops first.
 - Reminders made from the phone ring on the laptop only, until milestone 4.

@@ -13,7 +13,29 @@ Every command is a new TCP connection: one mode byte, then frames with a two-byt
 Keys are fresh for each connection, so a recording is useless later. The laptop looks the phone up for every message, so
 revoking works in the middle of a connection. If an answer is lost after sending, the app says so and does not resend.
 
-Command ids and clock times are already sent and checked from milestone 3, when commands can wait in a relay.
+Every command has a random id. The laptop writes it to `data/seen.jsonl` before acting and keeps it for two hours, which is
+longer than any command stays valid. A known id never runs again: the laptop logs it as rejected and repeats the first
+answer. So the app can safely try the relay with the same id when a direct answer got lost.
+
+## Through the relay
+The other device may be offline, so there is no handshake. Each message is sealed on its own with
+`Noise_K_25519_ChaChaPoly_SHA256`: only the paired laptop can open it, and only the paired phone can have made it. Inside is
+the sender's clock, a lifetime and the message. The laptop refuses a command that is
+- older than its lifetime, or than `command_ttl` in the laptop's own settings (10 minutes),
+- dated more than two minutes in the future, or
+- already seen.
+
+Each refusal is logged, and the phone is told. The relay also deletes a message when its lifetime ends.
+This kind of sealing has no forward secrecy: somebody who recorded the relay's traffic and later steals a device's private
+key can read those old messages. Direct connections do not have this weakness.
+
+How it runs: one Cloudflare Worker with one small database per laptop. The laptop holds a WebSocket and says `ping` once a
+minute, which the relay answers without waking up. The phone makes ordinary HTTPS requests. The laptop needs the relay key
+to open its room. Each phone has its own random password, given to it over an encrypted connection; the relay stores only
+its hash and gets the laptop's current list of phones on every connection, so a revoked phone is locked out there too.
+
+Push: when no request from the phone is open, the relay sends an empty Web Push through Google. It has high priority, so it
+arrives while the phone sleeps. Google learns that this phone got a push from this relay and when, nothing else.
 
 ## Finding each other
 The app tries the last address that worked, then looks for `LinkAgent-<id>` over mDNS. The id is the start of the laptop's
@@ -23,8 +45,9 @@ public key. Avahi adds the laptop's host name to its answers, as it does for eve
 | Attacker | Can | Cannot |
 |---|---|---|
 | On your Wi-Fi | see that the devices talk, when and how much; block it; see the laptop's id and host name over mDNS | read or change commands, replay them, pair without the code |
+| Runs the relay, or broke into it | see which devices talk, when, how much and from which address; delay or drop messages; send empty pushes | read, change or invent messages; make a command run twice or late |
 | Saw the pairing code within two minutes | pair their own phone, which shows on the desktop and in `devices` | use the code after you did |
-| Has your unlocked phone | send every command the app can | use it after `revoke`; run a shell |
+| Has your unlocked phone | send every command the app can | use it after `revoke`, from the laptop or another phone; run a shell |
 | Has a copy of the laptop's folder | pretend to be the laptop, read reminders and logs | control a laptop |
 | Other programs running as you on the laptop | everything the agent can, because they are you | |
 

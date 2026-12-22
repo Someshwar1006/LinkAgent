@@ -22,6 +22,16 @@
     <string name="remove_yes">Remove</string>
     <string name="this_phone">%1$s (this phone)</string>
     <string name="channel">Messages and late answers from the laptop</string>
+    <string name="reminders">Reminders</string>
+    <string name="no_reminders">No reminders. Try “remind me at 6pm to call home”.</string>
+    <string name="not_yet">%1$s\n(not on the laptop yet)</string>
+    <string name="cancel_q">Cancel this reminder on all devices?\n\n%1$s</string>
+    <string name="cancel_yes">Cancel reminder</string>
+    <string name="keep_it">Keep</string>
+    <string name="close">Close</string>
+    <string name="done">Done</string>
+    <string name="snooze">Snooze 10 min</string>
+    <string name="missed">Missed at %1$s</string>
     <string name="sending">Sending…</string>
     <string name="repair">Pair another laptop</string>
     <string name="forget">Forget this laptop</string>

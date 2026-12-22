@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.text.format.DateFormat
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -25,12 +26,17 @@ enum class Way { LOCAL, RELAY, OFFLINE, NO_RELAY, NO_NETWORK, REFUSED }
 class Laptop private constructor(private val context: Context) {
     private val store = Store.get(context)
     private val relay = Relay(store)
+    private val reminders = Reminders.get(context)
 
     /** Set by the screen while it is visible: told how the laptop was last reached. */
     @Volatile var reached: ((Way) -> Unit)? = null
 
     private fun hasRelay() = store.laptop?.optJSONObject("relay") != null
-    private fun said(w: Way) = w.also { reached?.invoke(it) }
+    private fun said(w: Way) = w.also {
+        reached?.invoke(it)
+        // A phone that was locked out, perhaps because it was lost, must not go on showing reminders.
+        if (w == Way.REFUSED) reminders.clear()
+    }
 
     /** Pairs from the text of a QR code. Returns an error message, or null when paired. */
     fun pair(code: String, phoneName: String): String? {
@@ -50,6 +56,7 @@ class Laptop private constructor(private val context: Context) {
                 c.remove("state")
                 store["id"] = r.getString("me")
                 store["ack"] = null
+                reminders.clear()
                 store.laptop = c
                 null
             }
@@ -65,11 +72,11 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** Straight to the laptop. "unreachable" means nothing was sent. [search] also looks for a new address. */
-    private fun direct(id: String, text: String?, search: Boolean): JSONObject {
+    private fun direct(id: String, text: String?, search: Boolean, msg: JSONObject? = null): JSONObject {
         val l = store.laptop ?: return JSONObject().put("state", "refused").put("msg", "No laptop is paired.")
         fun send(addrs: JSONArray, port: Int) = Native.ask(
             "ask", "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to addrs, "port" to port,
-            "id" to id, "at" to System.currentTimeMillis() / 1000, "text" to text,
+            "id" to id, "at" to System.currentTimeMillis() / 1000, "text" to text, "msg" to msg,
         )
         var r = send(l.getJSONArray("addrs"), l.getInt("port"))
         if (r.getString("state") == "unreachable" && search) {
@@ -77,7 +84,7 @@ class Laptop private constructor(private val context: Context) {
             r = send(JSONArray().put(addr), port)
             if (r.getString("state") == "done") store.laptop = l.put("addrs", JSONArray().put(addr)).put("port", port)
         }
-        if (r.getString("state") == "done" && text == null) {
+        if (r.getString("state") == "done" && r.has("name")) {
             store.laptop = l.put("relay", r.optJSONObject("relay")).put("name", r.getString("name"))
         }
         return r
@@ -89,14 +96,17 @@ class Laptop private constructor(private val context: Context) {
         if (local) {
             val r = direct("", null, !hasRelay())
             when (r.getString("state")) {
-                "done" -> return said(Way.LOCAL).also { runCatching { if (hasRelay()) collect(0, false) } }
+                "done" -> return said(Way.LOCAL).also {
+                    runCatching { if (hasRelay()) collect(0, false) }
+                    runCatching { sync(true) }
+                }
                 "refused" -> return said(Way.REFUSED)
             }
         }
         if (!hasRelay()) return said(Way.NO_RELAY)
         // On Wi-Fi also ask for the laptop's current address, so the direct way works again next time.
         return try {
-            said(if (collect(0, letter = if (local) seal("", null) else null)) Way.RELAY else Way.OFFLINE)
+            said(if (collect(0, letter = if (local) seal("", null) else null)) Way.RELAY else Way.OFFLINE).also { runCatching { sync() } }
         } catch (e: Relay.Refused) {
             said(Way.REFUSED)
         } catch (e: IOException) {
@@ -106,9 +116,47 @@ class Laptop private constructor(private val context: Context) {
 
     private fun ttl() = store.laptop?.optJSONObject("relay")?.optLong("ttl", 600) ?: 600
 
-    private fun seal(id: String, text: String?): String {
+    private val syncing = Any()
+
+    /**
+     * Brings changes to the reminders to the laptop, and fetches its list when [fetch] is set or the last one is old.
+     * Throws if the laptop and the relay are both out of reach.
+     */
+    fun sync(fetch: Boolean = false): Unit = synchronized(syncing) {
+        if (store.laptop == null) return
+        fun unsent() = reminders.unsent().map { c ->
+            c.getString("id") to JSONObject().put("t", "rem").put("id", c.getString("id")).put("change", c.getJSONObject("change"))
+        }
+        val todo = unsent()
+        val ask = JSONObject().put("t", "sync").put("id", "")
+        if (todo.isEmpty() && !fetch && !reminders.stale) return
+        if (onLocalNetwork()) {
+            // On this Wi-Fi the answer to each change comes back at once, and the new list right after.
+            for ((id, m) in todo + ("" to ask)) {
+                val r = direct(id, null, !hasRelay() && id == todo.firstOrNull()?.first, m)
+                when (r.getString("state")) {
+                    "done" -> r.optJSONObject("reminders")?.let(reminders::update) ?: reminders.settled(id, r.getBoolean("ok"))
+                    "refused" -> { said(Way.REFUSED); return }
+                    else -> break
+                }
+                if (m === ask) return
+            }
+        }
+        if (!hasRelay()) throw IOException("The laptop is not on this network.")
+        try {
+            for ((id, m) in unsent()) {
+                collect(0, letter = seal(id, null, m), ttl = SYNC_TTL)
+                reminders.sent(id)
+            }
+            if (fetch || reminders.stale) collect(5, letter = seal("", null, ask), ttl = SYNC_TTL)
+        } catch (e: Relay.Refused) {
+            said(Way.REFUSED)
+        }
+    }
+
+    private fun seal(id: String, text: String?, msg: JSONObject? = null): String {
         val r = Native.ask("seal", "key" to store.key(), "laptop" to store.laptop!!.getString("laptop"), "id" to id,
-            "at" to System.currentTimeMillis() / 1000, "ttl" to ttl(), "text" to text)
+            "at" to System.currentTimeMillis() / 1000, "ttl" to if (msg == null) ttl() else SYNC_TTL, "text" to text, "msg" to msg)
         if (r.getString("state") != "done") throw IOException(r.getString("msg"))
         return r.getString("sealed")
     }
@@ -116,6 +164,18 @@ class Laptop private constructor(private val context: Context) {
     /** Sends a command and settles its entry in the history, now or later. */
     fun send(text: String, then: ((Entry) -> Unit)? = null) {
         val now = System.currentTimeMillis()
+        // Reminders are understood here, so they can be made without a connection. The laptop gets them when it can.
+        val p = Native.ask("parse", "text" to text)
+        when (p.getString("state")) {
+            "remind" -> {
+                reminders.add(p.getJSONObject("r"))
+                store.add(Entry(UUID.randomUUID().toString(), text, p.getString("msg"), true, now))
+                SyncJob.schedule(context)
+                pool.execute { runCatching { sync() }.onFailure { Log.i("LinkAgent", "sync later: $it") } }
+                return
+            }
+            "ask" -> return store.add(Entry(UUID.randomUUID().toString(), text, p.getString("msg"), false, now))
+        }
         val e = Entry(UUID.randomUUID().toString(), text, context.getString(R.string.sending), true, now, now + ttl() * 1000)
         e.then = then
         store.add(e)
@@ -194,11 +254,13 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** Fetches mail, acts on it, and settles commands that ran out of time. Returns whether the laptop is online. */
-    fun collect(wait: Int, settle: Boolean = true, letter: String? = null): Boolean {
+    fun collect(wait: Int, settle: Boolean = true, letter: String? = null, ttl: Long = ttl()): Boolean {
         val asked = System.currentTimeMillis()
-        val mail = relay.exchange(letter, ttl(), wait)
+        val mail = relay.exchange(letter, ttl, wait)
         for (m in mail.messages) when (m.getString("t")) {
-            "result" -> {
+            "reminders" -> reminders.update(m)
+            "dismiss" -> reminders.dismissed(m.getString("rid"), m.getLong("due"))
+            "result" -> if (!reminders.settled(m.getString("id"), m.getBoolean("ok"))) {
                 // A repeated or very late answer finds nothing left to settle.
                 store.settle(m.getString("id"), m.getBoolean("ok"), m.getString("msg"))?.let {
                     if (store.changed == null) Notes.show(context, it.id, it.said, it.answer)
@@ -262,6 +324,8 @@ class Laptop private constructor(private val context: Context) {
     companion object {
         /** Leaves the laptop a moment to answer a command that arrived in its last second. */
         private const val AFTER = 10_000L
+        /** Changes to reminders may wait a day in the relay (seconds). */
+        private const val SYNC_TTL = 86_400L
         val pool: ExecutorService = Executors.newCachedThreadPool()
         @Volatile private var it: Laptop? = null
         fun get(c: Context): Laptop = it ?: synchronized(this) { it ?: Laptop(c.applicationContext).also { l -> it = l } }

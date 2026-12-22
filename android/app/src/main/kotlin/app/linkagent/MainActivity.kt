@@ -21,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.TextView
+import org.json.JSONArray
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -58,7 +59,7 @@ class MainActivity : Activity() {
         for ((label, command) in quick) {
             val b = Button(ContextThemeWrapper(this, R.style.Chip), null, 0, R.style.Chip)
             b.text = label
-            b.setOnClickListener { send(command) }
+            b.setOnClickListener { if (command == "reminders") reminders() else send(command) }
             val size = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, resources.getDimensionPixelSize(R.dimen.touch))
             size.marginEnd = resources.getDimensionPixelSize(R.dimen.gap)
             id<LinearLayout>(R.id.quick).addView(b, size)
@@ -127,7 +128,9 @@ class MainActivity : Activity() {
     private fun check() {
         status(R.string.looking, R.color.soft)
         Laptop.pool.execute {
+            Reminders.get(this).ring()
             laptop.check()
+            SyncJob.schedule(this)
             runCatching { PushReceiver.register(this) }.onFailure { Log.w("LinkAgent", "push: $it") }
         }
     }
@@ -142,7 +145,35 @@ class MainActivity : Activity() {
 
     private fun send(text: String) {
         val id = text.removePrefix("revoke ")
-        if (id != text && id.matches(Regex("[0-9a-f]{12}"))) revoke(id, id) else laptop.send(text)
+        when {
+            id != text && id.matches(Regex("[0-9a-f]{12}")) -> revoke(id, id)
+            Native.ask("parse", "text" to text).getString("state") == "list" -> reminders()
+            else -> laptop.send(text)
+        }
+    }
+
+    /** The reminders this phone knows. Works without a connection. */
+    private fun reminders() = later({
+        val r = Reminders.get(this)
+        val list = r.upcoming()
+        val lines = Native.ask("describe", "list" to JSONArray(list)).getJSONArray("lines")
+        list.mapIndexed { i, it ->
+            it.getString("id") to if (r.waiting(it.getString("id"))) getString(R.string.not_yet, lines.getString(i)) else lines.getString(i)
+        }
+    }) { list ->
+        val d = AlertDialog.Builder(this).setTitle(R.string.reminders).setPositiveButton(R.string.close, null)
+        if (list.isEmpty()) d.setMessage(R.string.no_reminders)
+        else d.setItems(list.map { it.second }.toTypedArray()) { _, i ->
+            AlertDialog.Builder(this).setMessage(getString(R.string.cancel_q, list[i].second))
+                .setPositiveButton(R.string.cancel_yes) { _, _ ->
+                    Laptop.pool.execute {
+                        Reminders.get(this).cancel(list[i].first)
+                        SyncJob.schedule(this)
+                        runCatching { laptop.sync() }.onFailure { Log.i("LinkAgent", "sync later: $it") }
+                    }
+                }.setNegativeButton(R.string.keep_it, null).show()
+        }
+        d.show()
     }
 
     /** Lists the phones the laptop trusts, so a lost one can be locked out from here. */
@@ -210,7 +241,7 @@ class MainActivity : Activity() {
 
     private fun forget() {
         AlertDialog.Builder(this).setMessage(getString(R.string.forget_q, store.laptop?.getString("name")))
-            .setPositiveButton(R.string.forget_yes) { _, _ -> store.laptop = null; show(true) }
+            .setPositiveButton(R.string.forget_yes) { _, _ -> store.laptop = null; Reminders.get(this).clear(); SyncJob.schedule(this); show(true) }
             .setNegativeButton(R.string.cancel, null).show()
     }
 

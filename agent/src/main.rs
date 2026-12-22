@@ -1,5 +1,6 @@
 mod agent;
 mod apps;
+mod autostart;
 mod daemon;
 mod devices;
 mod exec;
@@ -36,6 +37,8 @@ const HELP: &str = "LinkAgent
   linkagent revoke <id | name>        stop trusting a phone
   linkagent tell \"<text>\"             show a message on the phone, wherever it is
   linkagent logs [count]              recent actions
+  linkagent install-autostart         start at login. Shows what it writes and asks first
+  linkagent remove-autostart
 
 LINKAGENT_DRY_RUN=1 shows what would happen without doing it.";
 
@@ -209,6 +212,8 @@ fn main() -> ExitCode {
         ["devices" | "list-devices"] => go(&|p| command(p, Request::Devices)),
         ["revoke", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Revoke { which: rest.join(" ") })),
         ["tell", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Tell { text: rest.join(" ") })),
+        ["install-autostart"] => go(&autostart::install),
+        ["remove-autostart"] => autostart::remove(),
         ["logs"] => go(&|p| logs(&p, 20)),
         ["logs", n] if n.parse::<usize>().is_ok() => go(&|p| logs(&p, n.parse().unwrap())),
         [] | ["help" | "--help" | "-h"] => Ok(Reply { ok: true, msg: HELP.into() }),

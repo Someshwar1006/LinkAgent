@@ -5,9 +5,14 @@
 //! Noise XK with the stored keys. Both give fresh keys per connection, so recorded traffic cannot be replayed.
 pub mod client;
 mod code;
+pub mod fuzzy;
+pub mod intent;
 pub mod mail;
+pub mod remind;
+pub mod timeparse;
 
 pub use code::PairCode;
+use remind::{Change, Reminder};
 use serde::{Deserialize, Serialize};
 use snow::{Builder, HandshakeState, TransportState};
 
@@ -191,10 +196,14 @@ pub enum ToLaptop {
         #[serde(default)]
         id: String,
     },
+    /// A change to the reminders. Answered with a Result.
+    Rem { id: String, change: Change },
+    /// Asks for the reminders.
+    Sync { id: String },
 }
 
 /// Laptop to phone.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum ToPhone {
     Paired {
@@ -222,6 +231,20 @@ pub enum ToPhone {
     },
     Refused {
         why: String,
+    },
+    /// All reminders. `rev` only grows, so an older list never replaces a newer one.
+    Reminders {
+        rev: i64,
+        list: Vec<Reminder>,
+        /// Rung on the laptop in the last day and not dismissed yet. A phone that has not rung them does so.
+        rung: Vec<Reminder>,
+        /// The laptop's time zone, which repeating reminders follow on every device.
+        tz: String,
+    },
+    /// The time at `due` was dismissed on the laptop.
+    Dismiss {
+        rid: String,
+        due: i64,
     },
 }
 

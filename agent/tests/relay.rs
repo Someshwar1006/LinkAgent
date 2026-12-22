@@ -4,15 +4,12 @@ mod common;
 use common::*;
 use linkagent_core::client::Conn;
 use linkagent_core::mail::{open, seal, unpack, Letter};
+use linkagent_core::remind::{Change, Reminder};
 use linkagent_core::{device_id, hex, Key, Pair, RelayAccess, ToLaptop, ToPhone};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
-}
+use std::time::{Duration, Instant};
 
 fn relay() -> Option<String> {
     let u = std::env::var("LINKAGENT_TEST_RELAY").ok();
@@ -78,6 +75,27 @@ impl Phone {
         Answer { status: head[9..12].parse().unwrap(), online: head.contains("x-laptop: online"), body: all[cut..].to_vec() }
     }
 
+    fn sealed(&self, msg: ToLaptop, at: i64, ttl: i64) -> Vec<u8> {
+        seal(&self.key.private, &self.laptop, &Letter { at, ttl, msg }).unwrap()
+    }
+
+    /// Everything waiting for the phone, after waiting up to `wait` seconds for something.
+    fn mail(&mut self, wait: u32) -> Vec<ToPhone> {
+        let a = self.post("mail", wait, 600, &[]);
+        self.read(a)
+    }
+
+    /// Waits until a message that `want` accepts arrives, dropping others.
+    fn wait_for(&mut self, want: impl Fn(&ToPhone) -> bool) -> ToPhone {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(15) {
+            if let Some(m) = self.mail(5).into_iter().find(|m| want(m)) {
+                return m;
+            }
+        }
+        panic!("never arrived");
+    }
+
     fn letter(&self, id: &str, text: &str, at: i64, ttl: i64) -> Vec<u8> {
         let msg = ToLaptop::Do { id: id.into(), at, text: text.into() };
         seal(&self.key.private, &self.laptop, &Letter { at, ttl, msg }).unwrap()
@@ -94,12 +112,15 @@ impl Phone {
     fn ask(&mut self, sealed: &[u8]) -> (bool, String) {
         let a = self.post("mail", 20, 600, sealed);
         assert!(a.online, "the relay says the laptop is offline");
+        let results = |m: &Vec<ToPhone>| m.iter().any(|m| matches!(m, ToPhone::Result { .. }));
         let mut m = self.read(a);
         let t = Instant::now();
-        while m.is_empty() && t.elapsed() < Duration::from_secs(20) {
+        while !results(&m) && t.elapsed() < Duration::from_secs(20) {
             let a = self.post("mail", 10, 600, &[]);
-            m = self.read(a);
+            m.extend(self.read(a));
         }
+        // The reminders may come along when they changed.
+        m.retain(|m| !matches!(m, ToPhone::Reminders { .. }));
         match &m[..] {
             [ToPhone::Result { ok, msg, .. }] => (*ok, msg.clone()),
             m => panic!("{m:?}"),
@@ -256,4 +277,31 @@ fn reconnects() {
     until("back", || l.cli(&["status"]).contains("Relay: connected"));
     let m = p.letter("after", "volume 49", now(), 600);
     assert!(p.ask(&m).0);
+}
+
+/// Scenario 1 through the relay: made on the laptop, the phone gets it pushed; dismissed on the laptop,
+/// the phone is told; and a change from the phone may arrive late, unlike a command.
+#[test]
+fn reminders_both_ways() {
+    let Some(url) = relay() else { return };
+    let l = laptop("r-rem", &url);
+    let mut p = Phone::new(&l, "Phone");
+    l.cli(&["remind", "in 2 seconds", "food"]);
+    let list = |m: &ToPhone| matches!(m, ToPhone::Reminders { list, .. } if list.iter().any(|r| r.text == "food"));
+    let ToPhone::Reminders { list, .. } = p.wait_for(list) else { unreachable!() };
+    let due = list[0].due;
+    let n = l.rings("food");
+    if press(n, "done") {
+        let rid = list[0].id.clone();
+        assert_eq!(p.wait_for(|m| matches!(m, ToPhone::Dismiss { .. })), ToPhone::Dismiss { rid, due });
+    }
+
+    let r = Reminder { id: "late1".into(), text: "made offline".into(), due: now() + 7200, rule: None };
+    let late = p.sealed(ToLaptop::Rem { id: "m1".into(), change: Change::Add { r } }, now() - 20 * 3600, 86400);
+    let r = p.ask(&late);
+    assert!(r.0, "a reminder change keeps for a day: {r:?}");
+    let list = l.cli(&["reminders"]);
+    assert!(list.contains("made offline"), "{r:?} {list} {}", l.log());
+    let cmd = p.letter("m2", "volume 50", now() - 20 * 3600, 86400);
+    assert!(p.ask(&cmd).1.starts_with("Expired"), "a command does not");
 }

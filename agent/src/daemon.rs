@@ -4,12 +4,12 @@ use crate::devices::Device;
 use crate::lan::{Config, Lan, Msg};
 use crate::paths::Paths;
 use crate::relay::{Relay, Setup};
-use crate::reminders::{pretty, zoned};
+use crate::reminders::pretty;
 use crate::seen::Seen;
-use crate::timeparse::When;
 use futures_util::StreamExt;
-use jiff::{ToSpan, Zoned};
+use jiff::Zoned;
 use linkagent_core::mail::{self, Age, Letter};
+use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
 use linkagent_core::{unhex, ToLaptop, ToPhone};
 use std::collections::HashMap;
 use std::io;
@@ -66,6 +66,59 @@ impl Alarm {
     }
 }
 
+/// Tells when the time zone changes, by watching the file it comes from.
+struct TzWatch(Option<(AsyncFd<OwnedFd>, String)>);
+
+impl TzWatch {
+    fn new() -> TzWatch {
+        // TZ=/some/file is how tests use a zone of their own; normally it is /etc/localtime.
+        let file = std::env::var("TZ").ok().filter(|t| t.starts_with('/')).unwrap_or("/etc/localtime".into());
+        let file = std::path::Path::new(&file);
+        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return TzWatch(None) };
+        // SAFETY: a fresh descriptor, owned from here on; the path is a valid C string.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return TzWatch(None);
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return TzWatch(None) };
+        let mask = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_DELETE;
+        if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) } < 0 {
+            return TzWatch(None);
+        }
+        // SAFETY: as for the alarm, the descriptor stays inside the AsyncFd.
+        TzWatch(unsafe { AsyncFd::register(fd) }.ok().map(|f| (f, name.to_string_lossy().into_owned())))
+    }
+
+    /// Waits until the time zone file changes. Other files in its folder change too, and are skipped here.
+    async fn changed(&self) {
+        while !self.look().await {}
+    }
+
+    async fn look(&self) -> bool {
+        let Some((fd, name)) = &self.0 else { return std::future::pending().await };
+        let Ok(mut g) = fd.readable().await else { return std::future::pending().await };
+        let mut b = [0u8; 4096];
+        let mut hit = false;
+        loop {
+            // SAFETY: reads at most the buffer's size into it.
+            let n = unsafe { libc::read(fd.get_ref().as_raw_fd(), b.as_mut_ptr().cast(), b.len()) };
+            if n <= 0 {
+                break;
+            }
+            let mut at = 0;
+            while at + 16 <= n as usize {
+                let len = u32::from_ne_bytes(b[at + 12..at + 16].try_into().unwrap()) as usize;
+                let raw = &b[at + 16..(at + 16 + len).min(n as usize)];
+                hit |= raw.split(|c| *c == 0).next() == Some(name.as_bytes());
+                at += 16 + len;
+            }
+        }
+        g.clear_ready();
+        hit
+    }
+}
+
 async fn signals(c: &Connection) -> zbus::Result<MessageStream> {
     let rule = MatchRule::builder().msg_type(Type::Signal).interface(NOTIFY)?.build();
     MessageStream::for_match_rule(rule, c, None).await
@@ -73,7 +126,8 @@ async fn signals(c: &Connection) -> zbus::Result<MessageStream> {
 
 enum Press {
     Button(u32, String),
-    Closed(u32),
+    /// With the reason: 2 means the user closed it.
+    Closed(u32, u32),
 }
 
 async fn press(s: &mut Option<MessageStream>) -> Option<Press> {
@@ -86,7 +140,7 @@ async fn press(s: &mut Option<MessageStream>) -> Option<Press> {
     let h = msg.header();
     match h.member()?.as_str() {
         "ActionInvoked" => msg.body().deserialize::<(u32, String)>().ok().map(|(i, a)| Press::Button(i, a)),
-        "NotificationClosed" => msg.body().deserialize::<(u32, u32)>().ok().map(|(i, _)| Press::Closed(i)),
+        "NotificationClosed" => msg.body().deserialize::<(u32, u32)>().ok().map(|(i, r)| Press::Closed(i, r)),
         _ => None,
     }
 }
@@ -121,6 +175,32 @@ fn status(a: &Agent, lan: &Lan, relay: &str, since: Instant) -> String {
     )
 }
 
+/// What a phone asked for.
+enum Job {
+    Text(String),
+    Change(Change),
+}
+
+impl Job {
+    /// For the action log.
+    fn describe(&self) -> String {
+        match self {
+            Job::Text(t) => t.clone(),
+            Job::Change(Change::Add { r }) => format!("add reminder {}: {}", r.id, r.text),
+            Job::Change(Change::Cancel { rid }) => format!("cancel reminder {rid}"),
+            Job::Change(Change::Done { rid, .. }) => format!("dismiss reminder {rid}"),
+            Job::Change(Change::Snooze { rid, .. }) => format!("snooze reminder {rid}"),
+        }
+    }
+}
+
+/// A reminder notification on the desktop.
+struct Shown {
+    rid: String,
+    due: i64,
+    text: String,
+}
+
 /// The parts of the agent that deal with phones.
 struct Phones {
     agent: Agent,
@@ -129,6 +209,9 @@ struct Phones {
     setup: Option<Setup>,
     seen: Seen,
     ttl: i64,
+    shown: HashMap<u32, Shown>,
+    rung: Vec<Reminder>,
+    shared_rev: i64,
 }
 
 impl Phones {
@@ -151,24 +234,155 @@ impl Phones {
         }
     }
 
-    /// Runs a phone's command, at most once per id.
-    async fn command(&mut self, d: &Device, id: &str, text: String) -> Reply {
+    /// Does `job` for a phone, at most once per id: a repeat gets the first answer again.
+    async fn once(&mut self, d: &Device, id: &str, job: Job) -> Reply {
         let source = format!("phone:{}", d.name);
-        if id.is_empty() || id.len() > 64 || text.len() > MAX_TEXT {
-            return Reply { ok: false, msg: "That command is too long.".into() };
+        if id.is_empty() || id.len() > 64 {
+            return Reply { ok: false, msg: "That message has no valid id.".into() };
         }
         let key = format!("{}:{id}", d.id);
         match self.seen.check(&key, Zoned::now().timestamp().as_second()) {
             Ok(None) => {}
             Ok(Some(earlier)) => {
-                self.agent.log(&source, &text, false, "rejected: this command id was already used");
+                self.agent.log(&source, &job.describe(), false, "rejected: this id was already used");
                 return earlier;
             }
             Err(e) => return Reply { ok: false, msg: format!("Could not save: {e}") },
         }
-        let r = self.agent.handle(Request::Do { text }, &source).await;
+        let r = match job {
+            Job::Text(text) if text.len() > MAX_TEXT => Reply { ok: false, msg: "That command is too long.".into() },
+            Job::Text(text) => self.agent.handle(Request::Do { text }, &source).await,
+            Job::Change(c) => self.change(d, c).await,
+        };
         self.seen.answered(&key, &r);
         r
+    }
+
+    /// Answers one message from a phone. `letter` is (sent at, lifetime) when it came through the relay.
+    async fn handle(&mut self, d: &Device, msg: ToLaptop, letter: Option<(i64, i64)>) -> ToPhone {
+        let now = Zoned::now().timestamp().as_second();
+        let age = |max| letter.map_or(Age::Fresh, |(at, ttl)| Letter { at, ttl, msg: () }.age(now, max));
+        let (id, job, max) = match msg {
+            ToLaptop::Ping { id } => return self.lan.shared.pong(id, d),
+            ToLaptop::Sync { .. } => return self.snapshot(),
+            ToLaptop::Do { id, text, .. } => (id, Job::Text(text), self.ttl),
+            ToLaptop::Rem { id, change } => (id, Job::Change(change), SYNC_TTL),
+        };
+        let r = match age(max) {
+            Age::Fresh => self.once(d, &id, job).await,
+            age => {
+                let (why, msg) = match age {
+                    Age::Expired => ("expired", "Expired: the laptop got this too late, so it did not run."),
+                    _ => {
+                        ("sent in the future", "Not run: the phone's clock is ahead of the laptop's. Set both to automatic time.")
+                    }
+                };
+                self.agent.log(&format!("phone:{}", d.name), &job.describe(), false, &format!("rejected: {why}"));
+                Reply { ok: false, msg: msg.into() }
+            }
+        };
+        ToPhone::Result { id, ok: r.ok, msg: r.msg }
+    }
+
+    /// A change to the reminders made on a phone.
+    async fn change(&mut self, d: &Device, c: Change) -> Reply {
+        let now = Zoned::now();
+        let input = Job::Change(c.clone()).describe();
+        let (ok, msg) = match c {
+            Change::Add { r } if !r.valid() => (false, "That reminder is not valid.".to_string()),
+            Change::Add { r } => match self.agent.store.insert(r, &now) {
+                Ok(Some(r)) => (true, format!("Reminder set for {}", r.describe(&now))),
+                Ok(None) => (true, "Already known here.".into()),
+                Err(e) => (false, format!("Could not save: {e}")),
+            },
+            Change::Cancel { rid } => {
+                self.close(|s| s.rid == rid).await;
+                self.rung.retain(|r| r.id != rid);
+                match self.agent.store.list.iter().find(|r| r.id == rid).map(|r| r.text.clone()) {
+                    Some(text) => match self.agent.store.remove(&rid, "cancelled") {
+                        Ok(()) => (true, format!("Cancelled: {text}")),
+                        Err(e) => (false, format!("Could not save: {e}")),
+                    },
+                    None => (true, "Already gone.".into()),
+                }
+            }
+            Change::Done { rid, due } => self.dismissed(&rid, due, None, &now).await,
+            Change::Snooze { until, .. } if !(0..now.timestamp().as_second() + 366 * 86400).contains(&until) => {
+                (false, "That time is not valid.".into())
+            }
+            Change::Snooze { rid, due, until } => self.dismissed(&rid, due, Some(until), &now).await,
+        };
+        self.agent.log(&format!("phone:{}", d.name), &input, ok, &msg);
+        Reply { ok, msg }
+    }
+
+    /// A reminder was dismissed or snoozed on a phone: stop showing it here, and do not show it later.
+    async fn dismissed(&mut self, rid: &str, due: i64, snooze: Option<i64>, now: &Zoned) -> (bool, String) {
+        let mut text = self.close(|s| s.rid == rid && s.due == due).await;
+        self.settled(rid, due);
+        let store = &mut self.agent.store;
+        if let Some(r) = store.list.iter().find(|r| r.id == rid && r.due <= due) {
+            text.get_or_insert_with(|| r.text.clone());
+            if let Err(e) = store.done(rid, now) {
+                return (false, format!("Could not save: {e}"));
+            }
+        }
+        let Some(text) = text else { return (true, "Already gone.".into()) };
+        match snooze {
+            None => (true, format!("Dismissed: {text}")),
+            Some(until) => {
+                let r = Reminder { id: rid.into(), text, due, rule: None }.snoozed(due, until);
+                match store.insert(r, now) {
+                    Ok(_) => (true, format!("Snoozed until {}", pretty(until, now))),
+                    Err(e) => (false, format!("Could not save: {e}")),
+                }
+            }
+        }
+    }
+
+    /// Closes the notifications that match. Returns the text of one of them.
+    async fn close(&mut self, which: impl Fn(&Shown) -> bool) -> Option<String> {
+        let ids: Vec<u32> = self.shown.iter().filter(|(_, s)| which(s)).map(|(n, _)| *n).collect();
+        let mut text = None;
+        for n in ids {
+            if let Some(s) = self.shown.remove(&n) {
+                self.agent.exec.close(n).await;
+                text = Some(s.text);
+            }
+        }
+        text
+    }
+
+    /// A time was dismissed or snoozed somewhere: tells every phone to stop showing it.
+    fn settled(&mut self, rid: &str, due: i64) {
+        self.rung.retain(|r| r.id != rid || r.due > due);
+        self.to_all(ToPhone::Dismiss { rid: rid.into(), due });
+    }
+
+    fn snapshot(&self) -> ToPhone {
+        let tz = Zoned::now().time_zone().iana_name().unwrap_or_default().to_string();
+        ToPhone::Reminders { rev: self.agent.store.rev, list: self.agent.store.list.clone(), rung: self.rung.clone(), tz }
+    }
+
+    /// Sends the reminders to every phone through the relay when they changed. Phones on the local
+    /// network without a relay ask for them when the app opens.
+    fn share(&mut self) {
+        if self.relay.is_none() || self.agent.store.rev == self.shared_rev {
+            return;
+        }
+        self.shared_rev = self.agent.store.rev;
+        self.to_all(self.snapshot());
+    }
+
+    fn to_all(&self, m: ToPhone) {
+        if self.relay.is_none() {
+            return;
+        }
+        for d in self.agent.devices.borrow().list.iter() {
+            if let Err(e) = self.send(d, DAY, m.clone()) {
+                eprintln!("relay: {e}");
+            }
+        }
     }
 
     fn send(&self, d: &Device, ttl: u32, msg: ToPhone) -> Result<(), String> {
@@ -189,24 +403,11 @@ impl Phones {
             Ok(l) => l,
             Err(_) => return self.agent.log(&source, "", false, "rejected: not sealed by that phone"),
         };
-        let age = letter.age(Zoned::now().timestamp().as_second(), self.ttl);
-        let answer = match (letter.msg, age) {
-            (ToLaptop::Ping { id }, _) => self.lan.shared.pong(id, &d),
-            (ToLaptop::Do { id, text, .. }, Age::Fresh) => {
-                let r = self.command(&d, &id, text).await;
-                ToPhone::Result { id, ok: r.ok, msg: r.msg }
-            }
-            (ToLaptop::Do { id, text, .. }, age) => {
-                let (why, msg) = match age {
-                    Age::Expired => ("expired", "Expired: the laptop got this too late, so it did not run."),
-                    _ => {
-                        ("sent in the future", "Not run: the phone's clock is ahead of the laptop's. Set both to automatic time.")
-                    }
-                };
-                self.agent.log(&format!("phone:{}", d.name), &text, false, &format!("rejected: {why}"));
-                ToPhone::Result { id, ok: false, msg: msg.into() }
-            }
-        };
+        if matches!(letter.msg, ToLaptop::Rem { .. }) {
+            // The phone keeps its change until it has seen a list that takes it into account.
+            self.shared_rev = 0;
+        }
+        let answer = self.handle(&d, letter.msg, Some((letter.at, letter.ttl))).await;
         if let Err(e) = self.send(&d, DAY, answer) {
             eprintln!("relay: {e}");
         }
@@ -247,11 +448,21 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let seen = Seen::load(paths.root.join("data/seen.jsonl"), Zoned::now().timestamp().as_second())?;
     let agent = Agent::new(paths)?;
     let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
-    let mut p = Phones { agent, lan, relay: None, setup, seen, ttl: config.command_ttl };
+    let mut p = Phones {
+        agent,
+        lan,
+        relay: None,
+        setup,
+        seen,
+        ttl: config.command_ttl,
+        shown: HashMap::new(),
+        rung: Vec::new(),
+        shared_rev: 0,
+    };
+    let tz = TzWatch::new();
     let alarm = Alarm::new()?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let (tx, mut rx) = mpsc::channel::<Msg>(8);
-    let mut shown: HashMap<u32, String> = HashMap::new();
     let mut presses: Option<MessageStream> = None;
     let mut retry_at: Option<i64> = None;
     ready();
@@ -259,13 +470,14 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     loop {
         p.lan.sync().await;
         p.sync_relay(&tx);
-        let Phones { agent, lan, .. } = &mut p;
+        p.share();
+        let Phones { agent, lan, shown, rung, .. } = &mut p;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
         if retry_at.is_none_or(|t| secs >= t) {
             retry_at = None;
             for f in agent.store.due(secs) {
-                if presses.is_none() && !agent.exec.dry {
+                if presses.is_none() {
                     if let Ok(b) = agent.exec.bus().await {
                         presses = signals(&b).await.ok();
                     }
@@ -274,7 +486,9 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 let buttons = ["done", "Done", "snooze", "Snooze 10 min"];
                 match agent.exec.notify(&title, &f.text, &buttons, true).await {
                     Ok(n) => {
-                        shown.insert(n, f.text.clone());
+                        shown.insert(n, Shown { rid: f.id.clone(), due: f.due, text: f.text.clone() });
+                        rung.retain(|r| r.due > secs - DAY as i64 && r.id != f.id);
+                        rung.push(Reminder { id: f.id.clone(), text: f.text.clone(), due: f.due, rule: None });
                         agent.log("timer", &f.text, true, if f.missed { "missed, shown late" } else { "fired" });
                         if let Err(e) = agent.store.done(&f.id, &now) {
                             eprintln!("reminders: {e}");
@@ -314,8 +528,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         continue;
                     }
                     Msg::Call(r, s, b) => (r, s, b),
-                    Msg::Remote(d, id, text, back) => {
-                        let _ = back.send(p.command(&d, &id, text).await);
+                    Msg::Remote(d, m, back) => {
+                        let _ = back.send(p.handle(&d, m, None).await);
                         continue;
                     }
                     Msg::Mail(seq, from, sealed) => {
@@ -356,23 +570,36 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     break;
                 }
             }
-            b = press(&mut presses) => match b {
-                Some(Press::Button(n, a)) => {
-                    if let Some(text) = shown.remove(&n) {
-                        if a == "snooze" {
-                            let at = Zoned::now().checked_add(10.minutes()).unwrap_or_else(|_| zoned(secs + 600));
-                            let r = agent.store.add(When::At(at), text.clone(), &now);
-                            agent.log("notification", &text, r.is_ok(), "snoozed 10 min");
-                        } else {
-                            agent.log("notification", &text, true, "dismissed");
-                        }
+            b = press(&mut presses) => {
+                // Done, Snooze, or closed with its X: the phones stop showing it too.
+                let (n, snooze) = match b {
+                    Some(Press::Button(n, a)) => (n, a == "snooze"),
+                    Some(Press::Closed(n, 2)) => (n, false),
+                    Some(Press::Closed(n, _)) => {
+                        p.shown.remove(&n);
+                        continue;
                     }
+                    None => continue,
+                };
+                let Some(s) = p.shown.remove(&n) else { continue };
+                let now = Zoned::now();
+                if snooze {
+                    let at = now.timestamp().as_second() + SNOOZE;
+                    let r = Reminder { id: s.rid.clone(), text: s.text.clone(), due: s.due, rule: None }.snoozed(s.due, at);
+                    let r = p.agent.store.insert(r, &now);
+                    p.agent.log("notification", &s.text, r.is_ok(), "snoozed 10 min");
+                } else {
+                    p.agent.log("notification", &s.text, true, "dismissed");
                 }
-                Some(Press::Closed(n)) => {
-                    shown.remove(&n);
-                }
-                None => {}
-            },
+                p.settled(&s.rid, s.due);
+            }
+            _ = tz.changed() => {
+                jiff::tz::reset_system_time_zone_cache();
+                let now = Zoned::now();
+                let r = p.agent.store.retime(&now);
+                let msg = format!("now {}, {} repeating reminders moved", now.time_zone().iana_name().unwrap_or("?"), r.as_ref().unwrap_or(&0));
+                p.agent.log("system", "time zone changed", r.is_ok(), &msg);
+            }
             _ = term.recv() => break,
             _ = int.recv() => break,
         }

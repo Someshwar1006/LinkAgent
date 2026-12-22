@@ -12,6 +12,7 @@ pub const WAIT: Duration = Duration::from_secs(2);
 
 pub struct Laptop {
     pub home: PathBuf,
+    env: Vec<(String, String)>,
 }
 
 impl Laptop {
@@ -19,23 +20,27 @@ impl Laptop {
         Laptop::with(name, &[("config.json", r#"{"lan_port":0}"#)])
     }
     pub fn with(name: &str, files: &[(&str, &str)]) -> Laptop {
+        Laptop::with_env(name, files, &[])
+    }
+    pub fn with_env(name: &str, files: &[(&str, &str)], env: &[(&str, &str)]) -> Laptop {
         let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("data")).unwrap();
         for (f, text) in files {
             std::fs::write(home.join("data").join(f), text).unwrap();
         }
-        let l = Laptop { home };
+        let l = Laptop { home, env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
         assert!(l.cli(&["start"]).contains("Started"));
         l
     }
     pub fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_linkagent"));
-        c.args(args).env("LINKAGENT_HOME", &self.home).env("LINKAGENT_DRY_RUN", "1");
+        c.args(args).env("LINKAGENT_HOME", &self.home).env("LINKAGENT_DRY_RUN", "1").envs(self.env.clone());
         c
     }
     pub fn cli(&self, args: &[&str]) -> String {
-        String::from_utf8(self.cmd(args).output().unwrap().stdout).unwrap()
+        let o = self.cmd(args).output().unwrap();
+        String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap()
     }
     pub fn show_code(&self) -> (PairCode, Child, BufReader<std::process::ChildStdout>) {
         let mut c = self.cmd(&["pair", "--text"]).stdout(Stdio::piped()).spawn().unwrap();
@@ -54,6 +59,22 @@ impl Laptop {
         assert!(child.wait().unwrap().success());
         (key, code)
     }
+    /// What the agent printed, including its pretend notifications.
+    pub fn output(&self) -> String {
+        std::fs::read_to_string(self.home.join("logs/agent.log")).unwrap_or_default()
+    }
+
+    /// Waits for a pretend reminder notification and returns its number.
+    pub fn rings(&self, text: &str) -> u32 {
+        let want = format!(": Reminder: {text}\n");
+        let mut n = None;
+        until(&format!("reminder {text}"), || {
+            n = self.output().lines().find(|l| format!("{l}\n").ends_with(&want)).map(String::from);
+            n.is_some()
+        });
+        n.unwrap().split_whitespace().nth(3).unwrap().trim_end_matches(':').parse().unwrap()
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.home.join("logs/actions.jsonl")).unwrap_or_default()
     }
@@ -89,10 +110,27 @@ pub fn result(r: Result<ToPhone, Error>) -> (bool, String) {
 }
 
 /// Waits for something that happens shortly after the call that caused it.
-pub fn until(what: &str, f: impl Fn() -> bool) {
+pub fn until(what: &str, mut f: impl FnMut() -> bool) {
     let t = Instant::now();
     while !f() {
-        assert!(t.elapsed() < Duration::from_secs(5), "never happened: {what}");
+        assert!(t.elapsed() < Duration::from_secs(15), "never happened: {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// Presses a button on a notification, as the desktop would. Needs the session bus.
+pub fn press(n: u32, button: &str) -> bool {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        eprintln!("skipped: no session bus");
+        return false;
+    }
+    let n = n.to_string();
+    let args =
+        ["--user", "emit", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", "us", &n, button];
+    assert!(Command::new("busctl").args(args).status().unwrap().success());
+    true
 }

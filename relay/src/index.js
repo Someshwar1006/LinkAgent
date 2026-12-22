@@ -4,7 +4,7 @@ import { DurableObject } from "cloudflare:workers";
 
 const MAX_BODY = 64 * 1024;
 const MAX_WAITING = 200; // stored messages per recipient
-const MAX_TTL_TO_LAPTOP = 3600;
+const MAX_TTL_TO_LAPTOP = 86400; // reminder changes; commands carry their own shorter limit inside
 const MAX_TTL_TO_PHONE = 7 * 86400;
 const MAX_WAIT = 25;
 const PUSH = "https://fcm.googleapis.com/fcm/send/";

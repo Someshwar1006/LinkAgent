@@ -58,8 +58,8 @@ impl Config {
 
 pub enum Msg {
     Call(Request, String, oneshot::Sender<Reply>),
-    /// A command from a phone, with the id the phone gave it.
-    Remote(Device, String, String, oneshot::Sender<Reply>),
+    /// A message from a phone on the local network.
+    Remote(Device, ToLaptop, oneshot::Sender<ToPhone>),
     Paired(Device),
     /// A sealed message from the relay: its number there, the claimed sender, the content.
     Mail(u64, String, Vec<u8>),
@@ -352,11 +352,10 @@ impl Shared {
     async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> ToPhone {
         match m {
             ToLaptop::Ping { id } => self.pong(id, d),
-            ToLaptop::Do { id, text, .. } => {
+            m => {
                 let (otx, orx) = oneshot::channel();
-                let _ = tx.send(Msg::Remote(d.clone(), id.clone(), text, otx)).await;
-                let r = orx.await.unwrap_or(Reply { ok: false, msg: "The agent is stopping.".into() });
-                ToPhone::Result { id, ok: r.ok, msg: r.msg }
+                let _ = tx.send(Msg::Remote(d.clone(), m, otx)).await;
+                orx.await.unwrap_or(ToPhone::Refused { why: "The agent is stopping.".into() })
             }
         }
     }

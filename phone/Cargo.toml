@@ -13,5 +13,6 @@ crate-type = ["cdylib", "rlib"]
 linkagent-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # The Java-to-Rust bridge.
 jni = { version = "0.22", default-features = false }

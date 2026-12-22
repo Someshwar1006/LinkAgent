@@ -1,9 +1,12 @@
 //! One native function for the app: JSON in, JSON out. The network and crypto code is linkagent-core's,
 //! the same code the simulated-phone tests use.
+use jiff::{tz::TimeZone, Zoned};
 use jni::objects::{JClass, JString};
 use jni::EnvUnowned;
 use linkagent_core::client::{dial, pair, Conn};
+use linkagent_core::intent::{self, Action, Intent};
 use linkagent_core::mail::{self, Age, Letter};
+use linkagent_core::remind::Reminder;
 use linkagent_core::{device_id, generate, hex, public, unhex, Error, PairCode, ToLaptop, ToPhone};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -36,6 +39,8 @@ enum Op {
         id: Option<String>,
         at: Option<i64>,
         text: Option<String>,
+        /// Any other message, instead of `text`.
+        msg: Option<ToLaptop>,
     },
     /// Wraps a message for the relay. No text means "are you there?".
     Seal {
@@ -45,6 +50,21 @@ enum Op {
         at: i64,
         ttl: i64,
         text: Option<String>,
+        msg: Option<ToLaptop>,
+    },
+    /// Understands "remind me ..." without the laptop.
+    Parse {
+        text: String,
+    },
+    /// When a repeating reminder is next, after the time at `due`.
+    Next {
+        r: Reminder,
+        due: i64,
+        tz: String,
+    },
+    /// One line of text for each reminder.
+    Describe {
+        list: Vec<Reminder>,
     },
     /// Reads what the relay had for us.
     Open {
@@ -67,7 +87,10 @@ fn bytes(hex: &str) -> Result<Vec<u8>, Error> {
     hex.as_bytes().chunks(2).map(pair).collect()
 }
 
-fn command(id: String, at: i64, text: Option<String>) -> ToLaptop {
+fn command(id: String, at: i64, text: Option<String>, msg: Option<ToLaptop>) -> ToLaptop {
+    if let Some(m) = msg {
+        return m;
+    }
     match text {
         Some(text) => ToLaptop::Do { id, at, text },
         None => ToLaptop::Ping { id },
@@ -107,7 +130,7 @@ fn run(op: Op) -> Result<Value, Error> {
                 Err(_) => state("refused", "The laptop did not accept this code. Show a new one and scan again."),
             }
         }
-        Op::Ask { key, laptop, addrs, port, id, at, text } => {
+        Op::Ask { key, laptop, addrs, port, id, at, text, msg } => {
             let (key, laptop) = (unhex(&key)?, unhex(&laptop)?);
             let s = match dial(&addrs, port, DIAL) {
                 Ok(s) => s,
@@ -119,20 +142,47 @@ fn run(op: Op) -> Result<Value, Error> {
                 Ok(c) => c,
                 Err(e) => return Ok(state("unreachable", e)),
             };
-            let m = command(id.unwrap_or_default(), at.unwrap_or_default(), text);
+            let m = command(id.unwrap_or_default(), at.unwrap_or_default(), text, msg);
             match c.ask(&m) {
                 Ok(ToPhone::Result { ok, msg, .. }) => json!({"state": "done", "ok": ok, "msg": msg, "addr": addr}),
                 Ok(ToPhone::Pong { name, relay, .. }) => {
                     json!({"state": "done", "ok": true, "name": name, "relay": relay, "addr": addr})
                 }
+                Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
                 Err(Error::Refused(why)) => state("refused", why),
                 Err(_) => state("unsure", "Sent, but the connection dropped before the laptop answered. It may have run."),
             }
         }
-        Op::Seal { key, laptop, id, at, ttl, text } => {
-            let sealed = mail::seal(&unhex(&key)?, &unhex(&laptop)?, &Letter { at, ttl, msg: command(id, at, text) })?;
+        Op::Seal { key, laptop, id, at, ttl, text, msg } => {
+            let sealed = mail::seal(&unhex(&key)?, &unhex(&laptop)?, &Letter { at, ttl, msg: command(id, at, text, msg) })?;
             json!({"state": "done", "sealed": hex(&sealed)})
+        }
+        Op::Parse { text } => {
+            let now = Zoned::now();
+            match intent::parse(&text, &now) {
+                Intent::Do(Action::Remind { when, text }) => {
+                    let mut id = hex(&linkagent_core::random());
+                    id.truncate(32);
+                    let r = Reminder::new(id, text, when, &now);
+                    if !r.valid() {
+                        return Ok(state("ask", "That reminder is too long or too far away."));
+                    }
+                    json!({"state": "remind", "msg": format!("Reminder set for {}", r.describe(&now)), "r": r})
+                }
+                Intent::Do(Action::ListReminders) => state("list", ""),
+                // Only reminders are the phone's business; the laptop answers for the rest.
+                Intent::Ask(q) if text.to_lowercase().contains("remind") => state("ask", q),
+                _ => state("other", ""),
+            }
+        }
+        Op::Next { r, due, tz } => {
+            let tz = TimeZone::get(&tz).unwrap_or_else(|_| TimeZone::system());
+            json!({"state": "done", "next": r.after(due, &Zoned::now().with_time_zone(tz))})
+        }
+        Op::Describe { list } => {
+            let now = Zoned::now();
+            json!({"state": "done", "lines": list.iter().map(|r| r.describe(&now)).collect::<Vec<_>>()})
         }
         Op::Open { key, laptop, mail: all, now } => {
             let (key, laptop, all) = (unhex(&key)?, unhex(&laptop)?, bytes(&all)?);
@@ -176,6 +226,30 @@ mod tests {
         let k = hex(&linkagent_core::random());
         let ask = json!({"op": "ask", "key": k, "laptop": k, "addrs": ["127.0.0.1"], "port": 1, "text": "lock"});
         assert_eq!(v(&ask.to_string())["state"], "unreachable");
+    }
+
+    #[test]
+    fn reminders_without_the_laptop() {
+        let v = |q: Value| serde_json::from_str::<Value>(&call(&q.to_string())).unwrap();
+        let a = v(json!({"op": "parse", "text": "remind me in an hour to take the food out"}));
+        assert_eq!((&a["state"], &a["r"]["text"]), (&json!("remind"), &json!("take the food out")));
+        let in_an_hour = Zoned::now().timestamp().as_second() + 3600;
+        assert!((a["r"]["due"].as_i64().unwrap() - in_an_hour).abs() < 5);
+        assert!(v(json!({"op": "describe", "list": [a["r"]]}))["lines"][0].as_str().unwrap().ends_with("take the food out"));
+        assert_eq!(v(json!({"op": "next", "r": a["r"], "due": a["r"]["due"], "tz": ""}))["next"], Value::Null);
+        assert_eq!(v(json!({"op": "parse", "text": "remind me to"}))["state"], "ask");
+        assert_eq!(v(json!({"op": "parse", "text": "reminders"}))["state"], "list");
+        assert_eq!(v(json!({"op": "parse", "text": "open firefox"}))["state"], "other");
+
+        let daily = v(json!({"op": "parse", "text": "remind me every day at 8am to walk"}));
+        let due = daily["r"]["due"].as_i64().unwrap();
+        let next = v(json!({"op": "next", "r": daily["r"], "due": due, "tz": "Asia/Kolkata"}))["next"].as_i64().unwrap();
+        assert!(next > due && next <= due + 2 * 86400);
+        // What the app sends and what the laptop reads are the same thing.
+        let msg = json!({"t": "rem", "id": "x", "change": {"op": "add", "r": daily["r"]}});
+        assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Rem { .. }));
+        let msg = json!({"t": "rem", "id": "x", "change": {"op": "snooze", "rid": "a", "due": 1, "until": 2}});
+        assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Rem { .. }));
     }
 
     #[test]

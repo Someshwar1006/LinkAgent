@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 
-/// Longer than any command can stay valid (one hour plus clock differences).
-const KEEP: i64 = 2 * 3600;
+/// Longer than anything can stay valid (a day for reminder changes, plus clock differences).
+const KEEP: i64 = 26 * 3600;
 
 #[derive(Serialize, Deserialize)]
 struct Line {

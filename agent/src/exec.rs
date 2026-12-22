@@ -10,6 +10,7 @@ pub struct Exec {
     /// Report what would happen without doing it. Used by the automated checks.
     pub dry: bool,
     bus: Option<Connection>,
+    shown: u32,
 }
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -50,7 +51,7 @@ fn user_env(cmd: &mut std::process::Command) {
 
 impl Exec {
     pub fn new(dry: bool) -> Exec {
-        Exec { dry, bus: None }
+        Exec { dry, bus: None, shown: 1_000_000 }
     }
 
     /// The session bus, connected on first use and again after it drops.
@@ -156,8 +157,10 @@ impl Exec {
 
     pub async fn notify(&mut self, title: &str, body: &str, buttons: &[&str], sticky: bool) -> Res<u32> {
         if self.dry {
-            println!("[dry run] notify: {title}: {body}");
-            return Ok(0);
+            // Numbered like real ones, so tests can press their buttons with a D-Bus signal.
+            self.shown += 1;
+            println!("[dry run] notification {}: {title}: {body}", self.shown);
+            return Ok(self.shown);
         }
         // KDE renders a little HTML in the body, so reminder text must not be read as markup.
         let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -181,5 +184,23 @@ impl Exec {
                 Err(format!("Could not show a notification: {e}"))
             }
         }
+    }
+
+    pub async fn close(&mut self, id: u32) {
+        if self.dry {
+            println!("[dry run] close notification {id}");
+            return;
+        }
+        let Ok(bus) = self.bus().await else { return };
+        let path = "/org/freedesktop/Notifications";
+        let _ = bus
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                path,
+                Some("org.freedesktop.Notifications"),
+                "CloseNotification",
+                &(id,),
+            )
+            .await;
     }
 }

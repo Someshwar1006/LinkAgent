@@ -762,6 +762,7 @@ dependencies = [
 name = "linkagent-core"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "serde",
  "serde_json",
  "snow",
@@ -771,6 +772,7 @@ dependencies = [
 name = "linkagent-phone"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "jni",
  "linkagent-core",
  "serde",

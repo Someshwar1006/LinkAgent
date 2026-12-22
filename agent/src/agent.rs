@@ -138,7 +138,7 @@ impl Agent {
             Action::Remind { when, text } => {
                 let r = self.store.add(when, text, now).map_err(io)?;
                 let repeat = r.rule.as_ref().map(|x| format!(" ({})", x.describe())).unwrap_or_default();
-                Ok(format!("Reminder set for {}{repeat}: {}  [{}]", pretty(r.due, now), r.text, &r.id[..6]))
+                Ok(format!("Reminder set for {}{repeat}: {}  [{}]", pretty(r.due, now), r.text, r.short()))
             }
             Action::ListReminders => {
                 let mut l = self.store.list.clone();
@@ -149,7 +149,7 @@ impl Agent {
                 Ok(l.iter()
                     .map(|r| {
                         let repeat = r.rule.as_ref().map(|x| format!(" ({})", x.describe())).unwrap_or_default();
-                        format!("{}  {}{repeat}: {}", &r.id[..6], pretty(r.due, now), r.text)
+                        format!("{}  {}{repeat}: {}", r.short(), pretty(r.due, now), r.text)
                     })
                     .collect::<Vec<_>>()
                     .join("\n"))

@@ -3,16 +3,14 @@ mod apps;
 mod daemon;
 mod devices;
 mod exec;
-mod fuzzy;
-mod intent;
 mod lan;
 mod paths;
 mod relay;
 mod reminders;
 mod seen;
-mod timeparse;
 
 use agent::{Agent, Reply, Request};
+use linkagent_core::{fuzzy, intent, timeparse};
 use paths::Paths;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};

@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use jiff::Zoned;
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
-use linkagent_core::{unhex, PhoneAct, ToLaptop, ToPhone};
+use linkagent_core::{unhex, Kind, PhoneAct, ToLaptop, ToPhone};
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -210,6 +210,8 @@ struct Shown {
 struct Ring {
     device: Device,
     id: String,
+    kind: Kind,
+    name: String,
     snooze: bool,
     /// Its desktop notification.
     note: u32,
@@ -222,6 +224,36 @@ struct Ring {
 
 /// A phone that never says it stopped, perhaps because its battery ran out.
 const RING_FOR: i64 = 1200;
+/// Calls can be long.
+const TALK_FOR: i64 = 6 * 3600;
+
+impl Ring {
+    fn over(&self, now: i64) -> bool {
+        self.at < now - if self.kind == Kind::Talking { TALK_FOR } else { RING_FOR }
+    }
+
+    fn can(&self, what: PhoneAct) -> bool {
+        match what {
+            PhoneAct::Stop => self.kind == Kind::Alarm,
+            PhoneAct::Snooze => self.kind == Kind::Alarm && self.snooze,
+            PhoneAct::Answer | PhoneAct::Hush => self.kind == Kind::Call,
+            PhoneAct::Reject => self.kind != Kind::Alarm,
+            _ => false,
+        }
+    }
+}
+
+/// The names of the buttons on a Ring's notification.
+fn pressed(button: &str) -> PhoneAct {
+    match button {
+        "snooze" => PhoneAct::Snooze,
+        "answer" => PhoneAct::Answer,
+        "reject" => PhoneAct::Reject,
+        "hush" => PhoneAct::Hush,
+        _ => PhoneAct::Stop,
+    }
+}
+
 /// Late news about ringing helps nobody.
 const RING_TTL: i64 = 120;
 
@@ -261,20 +293,44 @@ impl Phones {
     /// News from a phone about ringing. `back` is there when the phone waits for a decision.
     async fn news(&mut self, d: &Device, m: ToLaptop, back: Option<oneshot::Sender<ToPhone>>) {
         let now = Zoned::now().timestamp().as_second();
-        self.rings.retain(|r| r.at > now - RING_FOR);
+        self.rings.retain(|r| !r.over(now));
         let source = format!("phone:{}", d.name);
         let short = |s: &str| s.chars().filter(|c| !c.is_control()).take(200).collect::<String>();
         match m {
-            ToLaptop::Ringing { id, name, snooze } => {
+            ToLaptop::Ringing { id, name, kind, snooze } => {
                 let mut i = self.rings.iter().position(|r| r.device.id == d.id && r.id == id);
                 if i.is_none() && self.rings.len() < 10 && self.first(d, &id) {
                     let name = short(&name);
-                    let buttons: &[&str] = if snooze { &["stop", "Stop", "snooze", "Snooze"] } else { &["stop", "Stop"] };
-                    let shown = self.agent.exec.notify(&format!("Ringing on {}", d.name), &name, buttons, true).await;
+                    let buttons: &[&str] = match kind {
+                        Kind::Alarm if snooze => &["stop", "Stop", "snooze", "Snooze"],
+                        Kind::Alarm => &["stop", "Stop"],
+                        Kind::Call => &["answer", "Answer", "reject", "Reject", "hush", "Mute"],
+                        Kind::Talking => &["reject", "Hang up"],
+                    };
+                    let title = match kind {
+                        Kind::Alarm => format!("Ringing on {}", d.name),
+                        Kind::Call => format!("Call on {}", d.name),
+                        Kind::Talking => format!("On a call, on {}", d.name),
+                    };
+                    let mut text = name.clone();
+                    if kind == Kind::Talking {
+                        text += &format!(", since {}\n{}", Zoned::now().strftime("%H:%M"), self.agent.exec.call_sound().await);
+                    }
+                    let shown = self.agent.exec.notify(&title, &text, buttons, true).await;
                     self.agent.log(&source, "ringing", shown.is_ok(), shown.as_ref().map_or_else(|e| e.as_str(), |_| &name));
                     let note = shown.unwrap_or(0);
                     i = Some(self.rings.len());
-                    self.rings.push(Ring { device: d.clone(), id: id.clone(), snooze, note, hold: None, todo: None, at: now });
+                    self.rings.push(Ring {
+                        device: d.clone(),
+                        id: id.clone(),
+                        kind,
+                        name,
+                        snooze,
+                        note,
+                        hold: None,
+                        todo: None,
+                        at: now,
+                    });
                 }
                 let Some(back) = back else { return };
                 match i.map(|i| &mut self.rings[i]) {
@@ -290,7 +346,11 @@ impl Phones {
                 if let Some(i) = self.rings.iter().position(|r| r.device.id == d.id && r.id == id) {
                     let r = self.rings.remove(i);
                     self.agent.exec.close(r.note).await;
-                    self.agent.log(&source, "ringing", true, "stopped");
+                    let how = match r.kind {
+                        Kind::Talking => format!("call with {} ended after {} min", r.name, (now - r.at) / 60),
+                        _ => format!("{} stopped", r.name),
+                    };
+                    self.agent.log(&source, "ringing", true, &how);
                 }
                 if let Some(b) = back {
                     let _ = b.send(ToPhone::Result { id, ok: true, msg: String::new(), ask: None });
@@ -340,15 +400,24 @@ impl Phones {
         if list.is_empty() {
             return fail("No phone is paired. Pair one with: ./linkagent pair");
         }
-        if matches!(what, PhoneAct::Stop | PhoneAct::Snooze) {
+        if !matches!(what, PhoneAct::Find | PhoneAct::Mute | PhoneAct::Unmute) {
             let now = Zoned::now().timestamp().as_second();
-            self.rings.retain(|r| r.at > now - RING_FOR);
-            let hits: Vec<usize> = (0..self.rings.len()).filter(|i| what == PhoneAct::Stop || self.rings[*i].snooze).collect();
+            self.rings.retain(|r| !r.over(now));
+            let hits: Vec<usize> = (0..self.rings.len()).filter(|i| self.rings[*i].can(what)).collect();
             if !hits.is_empty() {
                 hits.iter().for_each(|i| self.decide(*i, what));
-                let done = if what == PhoneAct::Stop { "stop" } else { "snooze" };
+                let done = match what {
+                    PhoneAct::Stop => "stop",
+                    PhoneAct::Snooze => "snooze",
+                    PhoneAct::Answer => "answer",
+                    PhoneAct::Hush => "stop ringing",
+                    _ => "end the call",
+                };
                 return Reply { ask: None, ok: true, msg: format!("Told the phone to {done}.") };
             }
+        }
+        if matches!(what, PhoneAct::Answer | PhoneAct::Reject | PhoneAct::Hush) {
+            return fail("No phone has reported a call.");
         }
         if self.relay.is_none() {
             return fail(match what {
@@ -840,7 +909,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             b = press(&mut presses) => {
                 if let Some(Press::Button(n, a)) = &b {
                     if let Some(i) = p.rings.iter().position(|r| r.note == *n) {
-                        p.decide(i, if a == "snooze" { PhoneAct::Snooze } else { PhoneAct::Stop });
+                        p.decide(i, pressed(a));
                         continue;
                     }
                 }

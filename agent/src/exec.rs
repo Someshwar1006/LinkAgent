@@ -3,6 +3,7 @@ use crate::apps::App;
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::process::Command;
 use zbus::{zvariant::Value, Connection};
 
@@ -183,6 +184,35 @@ impl Exec {
                 self.drop_bus();
                 Err(format!("Could not show a notification: {e}"))
             }
+        }
+    }
+
+    /// Where the sound of a phone call is. PipeWire lists phones for which this laptop is the hands-free set.
+    pub async fn call_sound(&mut self) -> &'static str {
+        const HERE: &str = "You can talk through this laptop.";
+        const THERE: &str = "The sound stays on the phone.";
+        if self.dry {
+            return THERE;
+        }
+        let Ok(bus) = self.bus().await else { return THERE };
+        let name = Some("org.pipewire.Telephony");
+        let r = bus.call_method(
+            name,
+            "/org/pipewire/Telephony",
+            Some("org.freedesktop.DBus.ObjectManager"),
+            "GetManagedObjects",
+            &(),
+        );
+        let Ok(Ok(m)) = tokio::time::timeout(Duration::from_secs(1), r).await else { return THERE };
+        type Objects<'a> = HashMap<zbus::zvariant::ObjectPath<'a>, HashMap<String, HashMap<String, Value<'a>>>>;
+        let body = m.body();
+        let phones = body
+            .deserialize::<Objects>()
+            .is_ok_and(|o| o.values().any(|i| i.contains_key("org.pipewire.Telephony.AudioGateway1")));
+        if phones {
+            HERE
+        } else {
+            THERE
         }
     }
 

@@ -318,7 +318,11 @@ fn find_my_phone() {
         m => panic!("{m:?}"),
     };
     assert_eq!(act(p.wait_for(|m| matches!(m, ToPhone::Act { .. }))), (PhoneAct::Find, String::new()));
-    let ringing = p.sealed(ToLaptop::Ringing { id: "f1".into(), name: "Find my phone".into(), snooze: false }, now(), 60);
+    let ringing = p.sealed(
+        ToLaptop::Ringing { id: "f1".into(), name: "Find my phone".into(), kind: Default::default(), snooze: false },
+        now(),
+        60,
+    );
     // Sent twice, as a dishonest relay could: one notification.
     p.post("mail", 0, 60, &ringing);
     p.post("mail", 0, 60, &ringing);

@@ -2,11 +2,11 @@
 mod common;
 use common::*;
 use linkagent_core::client::Conn;
-use linkagent_core::{Error, PhoneAct, ToLaptop, ToPhone};
+use linkagent_core::{Error, Kind, PhoneAct, ToLaptop, ToPhone};
 use std::time::Instant;
 
 fn ringing(id: &str, name: &str) -> ToLaptop {
-    ToLaptop::Ringing { id: id.into(), name: name.into(), snooze: true }
+    ToLaptop::Ringing { id: id.into(), name: name.into(), kind: Kind::Alarm, snooze: true }
 }
 
 fn note(l: &Laptop, text: &str) -> u32 {
@@ -64,4 +64,32 @@ fn stop_and_snooze_from_the_laptop() {
         l.cli(&["stop"]);
         assert!(matches!(held.join().unwrap(), Err(Error::Io(_))));
     });
+}
+
+/// Scenario 11, the laptop's side.
+#[test]
+fn calls() {
+    let l = Laptop::start("calls");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let call = |id: &str, kind| ToLaptop::Ringing { id: id.into(), name: "Mum".into(), kind, snooze: false };
+    assert!(l.cli(&["do", "answer"]).contains("No phone has reported a call"));
+    std::thread::scope(|s| {
+        let held = s.spawn(|| c.ask(&call("c1", Kind::Call)));
+        until("call shown", || l.output().contains(": Call on Note: Mum"));
+        assert!(l.cli(&["do", "stop alarm"]).contains("No phone has reported"), "a call is not an alarm");
+        assert!(l.cli(&["do", "answer the call"]).contains("Told the phone to answer"));
+        assert!(matches!(held.join().unwrap(), Ok(ToPhone::Act { act: PhoneAct::Answer, .. })));
+    });
+    c.ask(&ToLaptop::Quiet { id: "c1".into() }).unwrap();
+    std::thread::scope(|s| {
+        let held = s.spawn(|| c.ask(&call("c1-on", Kind::Talking)));
+        until("talking", || l.output().contains(": On a call, on Note: Mum, since "));
+        assert!(l.output().contains("The sound stays on the phone."));
+        assert!(l.cli(&["do", "answer"]).contains("No phone has reported a call"));
+        assert!(l.cli(&["do", "hang up"]).contains("Told the phone to end the call"));
+        assert!(matches!(held.join().unwrap(), Ok(ToPhone::Act { act: PhoneAct::Reject, .. })));
+    });
+    c.ask(&ToLaptop::Quiet { id: "c1-on".into() }).unwrap();
+    until("logged", || l.log().contains("call with Mum ended after 0 min"));
 }

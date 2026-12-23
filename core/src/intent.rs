@@ -211,6 +211,8 @@ fn whole(t: &[&str]) -> Option<Action> {
         | ["turn", "off", "alarm"]
         | ["turn", "alarm", "off"] => return Some(Action::Phone(PhoneAct::Stop)),
         ["snooze"] | ["snooze", "alarm"] => return Some(Action::Phone(PhoneAct::Snooze)),
+        ["answer"] | ["answer", "call" | "phone"] | ["pick", "up"] => return Some(Action::Phone(PhoneAct::Answer)),
+        ["reject" | "decline" | "end", "call"] | ["hang", "up"] => return Some(Action::Phone(PhoneAct::Reject)),
         ["mute" | "silence", "phone"] => return Some(Action::Phone(PhoneAct::Mute)),
         ["unmute", "phone"] => return Some(Action::Phone(PhoneAct::Unmute)),
         _ => {}
@@ -422,6 +424,8 @@ mod tests {
             ("stop the alarm", "Phone(Stop)"),
             ("snooze", "Phone(Snooze)"),
             ("mute my phone", "Phone(Mute)"),
+            ("answer the call", "Phone(Answer)"),
+            ("hang up", "Phone(Reject)"),
             ("forget chrome", r#"Forget("chrome")"#),
         ] {
             assert_eq!(p(s), want, "{s}");

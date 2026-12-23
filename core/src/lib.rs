@@ -243,7 +243,13 @@ pub enum ToLaptop {
     Get { id: String, at: u64 },
     /// An alarm rings on the phone, or the phone rings to be found. Over the local network the answer is held back
     /// until somebody decides, for a short while, and the phone then asks again.
-    Ringing { id: String, name: String, snooze: bool },
+    Ringing {
+        id: String,
+        name: String,
+        #[serde(default)]
+        kind: Kind,
+        snooze: bool,
+    },
     /// That ringing has ended.
     Quiet { id: String },
     /// Something to show on the laptop, such as how an Act went.
@@ -262,6 +268,18 @@ pub struct Ask {
     pub until: i64,
 }
 
+/// What a Ringing is about.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Alarm,
+    /// An incoming call.
+    Call,
+    /// A call that was answered.
+    Talking,
+}
+
 /// What a phone can be told to do.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -273,6 +291,11 @@ pub enum PhoneAct {
     Find,
     Mute,
     Unmute,
+    Answer,
+    /// Rejects a call, or hangs up.
+    Reject,
+    /// Silences the ringer for this call only.
+    Hush,
 }
 
 /// A file the laptop has for a phone.

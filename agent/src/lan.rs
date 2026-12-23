@@ -3,10 +3,11 @@ use crate::agent::{Reply, Request};
 use crate::devices::{Device, Devices};
 use crate::paths::{append, Paths};
 use crate::relay;
+use crate::sound::Player;
 use jiff::Zoned;
 use linkagent_core::{
     device_id, random, Channel, Handshake, Hello, Key, PairCode, PhoneAct, RelayAccess, ToLaptop, ToPhone, MODE_PAIR,
-    MODE_SESSION, SERVICE,
+    MODE_SESSION, SERVICE, SOUND,
 };
 use serde::Deserialize;
 use std::cell::{Cell, RefCell};
@@ -18,7 +19,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::time::timeout;
 use zbus::{zvariant::OwnedObjectPath, Connection};
 
@@ -27,6 +28,8 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(60);
 /// How long an answer about a ringing alarm is held back. Shorter than the phone's patience of 20 seconds.
 const HOLD: Duration = Duration::from_secs(15);
+/// Live sound that stays away this long is over.
+const SOUND_GAP: Duration = Duration::from_secs(5);
 const MAX_OPEN: usize = 8;
 /// Failed attempts one address may make per minute before it is ignored.
 const MAX_FAILS: u32 = 10;
@@ -65,6 +68,9 @@ pub enum Msg {
     /// A message from a phone on the local network.
     Remote(Device, ToLaptop, oneshot::Sender<ToPhone>),
     Paired(Device),
+    /// A phone wants to play live sound: its id, what it is. The answer is how to tell that it was stopped here.
+    Sound(Device, String, String, oneshot::Sender<Result<Rc<Notify>, String>>),
+    SoundOver(Device, String, String),
     /// A sealed message from the relay: its number there, the claimed sender, the content.
     Mail(u64, String, Vec<u8>),
     /// The relay knows that no phone is left.
@@ -88,6 +94,7 @@ pub struct Shared {
     relay: Option<relay::Setup>,
     port: Cell<u16>,
     ttl: i64,
+    dry: bool,
 }
 
 pub struct Lan {
@@ -145,6 +152,7 @@ impl Lan {
             relay,
             port: Cell::new(config.lan_port),
             ttl: config.command_ttl,
+            dry: std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1"),
         };
         Ok(Lan { shared: Rc::new(shared), listener: None, port: config.lan_port, announced: None, complained: false })
     }
@@ -327,6 +335,21 @@ impl Shared {
                 Ok(m) => m,
                 Err(e) => return self.failed(ip, &e.to_string()),
             };
+            if let (ToLaptop::Sound { id, name, channels }, Some(d)) = (&m, self.device(&key)) {
+                let (otx, orx) = oneshot::channel();
+                let _ = tx.send(Msg::Sound(d.clone(), id.clone(), name.clone(), otx)).await;
+                let Ok(go) = orx.await else { return };
+                let (ok, msg) = go.as_ref().map_or_else(|e| (false, e.clone()), |_| (true, String::new()));
+                let told = tell(&mut s, &mut ch, &ToPhone::Result { id: id.clone(), ok, msg, ask: None }).await;
+                if let Ok(stop) = go {
+                    let why = match told {
+                        Ok(()) => self.sound(&mut s, &mut ch, &key, *channels, &stop).await,
+                        Err(e) => e,
+                    };
+                    let _ = tx.send(Msg::SoundOver(d, id.clone(), why)).await;
+                }
+                return;
+            }
             // Looked up for every message: a phone revoked mid-connection is out at once.
             let answer = match self.device(&key) {
                 None => ToPhone::Refused { why: "This phone was removed from the laptop.".into() },
@@ -340,6 +363,34 @@ impl Shared {
             let refused = matches!(answer, ToPhone::Refused { .. });
             if !matches!(timeout(HANDSHAKE, tell(&mut s, &mut ch, &answer)).await, Ok(Ok(()))) || refused {
                 return;
+            }
+        }
+    }
+
+    /// Plays live sound until either side stops it. Returns how it ended.
+    async fn sound(&self, s: &mut TcpStream, ch: &mut Channel, key: &Key, channels: u8, stop: &Notify) -> String {
+        let player = match Player::start(channels, self.dry) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = tell(s, ch, &ToPhone::Result { id: String::new(), ok: false, msg: e.clone(), ask: None }).await;
+                return e;
+            }
+        };
+        loop {
+            let frame = tokio::select! {
+                f = timeout(SOUND_GAP, recv(s)) => f,
+                _ = stop.notified() => {
+                    let msg = "Stopped on the laptop.".to_string();
+                    let _ = timeout(HANDSHAKE, tell(s, ch, &ToPhone::Result { id: String::new(), ok: true, msg: msg.clone(), ask: None })).await;
+                    return msg;
+                }
+            };
+            let Ok(Ok(frame)) = frame else { return "The connection to the phone was lost.".into() };
+            let Ok(plain) = ch.open_raw(&frame) else { return "The connection to the phone was damaged.".into() };
+            match plain.split_first() {
+                Some((&SOUND, packet)) if self.device(key).is_some() => player.play(packet.to_vec()),
+                Some((&SOUND, _)) => return "This phone was removed.".into(),
+                _ => return "Stopped on the phone.".into(),
             }
         }
     }

@@ -211,6 +211,12 @@ fn whole(t: &[&str]) -> Option<Action> {
         | ["turn", "off", "alarm"]
         | ["turn", "alarm", "off"] => return Some(Action::Phone(PhoneAct::Stop)),
         ["snooze"] | ["snooze", "alarm"] => return Some(Action::Phone(PhoneAct::Snooze)),
+        ["listen", "phone"]
+        | ["listen", "phone", "microphone" | "mic"]
+        | ["stream", "phone", "microphone" | "mic" | "audio" | "sound"] => {
+            return Some(Action::Phone(PhoneAct::Listen));
+        }
+        ["stop", "listening" | "streaming" | "stream"] => return Some(Action::Phone(PhoneAct::Unlisten)),
         ["answer"] | ["answer", "call" | "phone"] | ["pick", "up"] => return Some(Action::Phone(PhoneAct::Answer)),
         ["reject" | "decline" | "end", "call"] | ["hang", "up"] => return Some(Action::Phone(PhoneAct::Reject)),
         ["mute" | "silence", "phone"] => return Some(Action::Phone(PhoneAct::Mute)),
@@ -426,6 +432,8 @@ mod tests {
             ("mute my phone", "Phone(Mute)"),
             ("answer the call", "Phone(Answer)"),
             ("hang up", "Phone(Reject)"),
+            ("listen to my phone", "Phone(Listen)"),
+            ("stop listening", "Phone(Unlisten)"),
             ("forget chrome", r#"Forget("chrome")"#),
         ] {
             assert_eq!(p(s), want, "{s}");

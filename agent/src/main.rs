@@ -13,6 +13,7 @@ mod paths;
 mod relay;
 mod reminders;
 mod seen;
+mod sound;
 mod transfer;
 
 use agent::{Agent, Reply, Request};

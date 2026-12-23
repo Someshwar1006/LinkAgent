@@ -62,6 +62,17 @@ enum Op {
         name: String,
         path: String,
     },
+    /// Sends live sound from a pipe, whose reading end now belongs to this call. Returns when either side ends it.
+    Stream {
+        key: String,
+        laptop: String,
+        addrs: Vec<String>,
+        port: u16,
+        id: String,
+        name: String,
+        channels: u8,
+        fd: i32,
+    },
     /// Wraps a message for the relay. No text means "are you there?".
     Seal {
         key: String,
@@ -187,6 +198,16 @@ fn run(op: Op) -> Result<Value, Error> {
             let size = f.metadata()?.len();
             let mut c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
             state("done", c.upload(&id, &name, size, &mut f)?)
+        }
+        Op::Stream { key, laptop, addrs, port, id, name, channels, fd } => {
+            use std::os::fd::FromRawFd;
+            if fd < 3 {
+                return Err(Error::Format("Bad pipe.".into()));
+            }
+            // SAFETY: the app detached this descriptor and gave it to us; nothing else closes it.
+            let mut from = unsafe { std::fs::File::from_raw_fd(fd) };
+            let c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+            state("done", c.stream(&id, &name, channels, &mut from)?.unwrap_or_default())
         }
         Op::Seal { key, laptop, id, at, ttl, text, msg } => {
             let sealed = mail::seal(&unhex(&key)?, &unhex(&laptop)?, &Letter { at, ttl, msg: command(id, at, text, msg) })?;

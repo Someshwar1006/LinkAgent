@@ -118,4 +118,42 @@ impl Conn {
             }
         }
     }
+
+    /// Sends live sound until `from` ends or the laptop has enough. `from` has a length (two bytes) before each Opus
+    /// packet. Returns what the laptop said if it was the one to stop.
+    pub fn stream(mut self, id: &str, name: &str, channels: u8, from: &mut impl Read) -> Result<Option<String>, Error> {
+        match self.ask(&ToLaptop::Sound { id: id.into(), name: name.into(), channels })? {
+            ToPhone::Result { ok: true, .. } => {}
+            ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
+            _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+        }
+        // Sound that is seconds late is worthless.
+        self.s.set_write_timeout(Some(Duration::from_secs(3)))?;
+        let mut n = [0u8; 2];
+        while from.read_exact(&mut n).is_ok() {
+            let mut frame = vec![SOUND; 1 + u16::from_be_bytes(n) as usize];
+            if from.read_exact(&mut frame[1..]).is_err() {
+                break;
+            }
+            // The laptop only speaks to say stop.
+            self.s.set_nonblocking(true)?;
+            let word = self.s.peek(&mut [0]);
+            self.s.set_nonblocking(false)?;
+            match word {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Ok(0) => return Err(Error::Format("The laptop ended the connection.".into())),
+                _ => {
+                    return Ok(match self.read()? {
+                        ToPhone::Result { msg, .. } | ToPhone::Refused { why: msg } => Some(msg),
+                        _ => None,
+                    })
+                }
+            }
+            let sealed = self.ch.seal_raw(&frame)?;
+            send(&mut self.s, &sealed)?;
+        }
+        let end = self.ch.seal_raw(&[SOUND + 1])?;
+        send(&mut self.s, &end)?;
+        Ok(None)
+    }
 }

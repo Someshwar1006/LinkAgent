@@ -29,3 +29,5 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tz-syste
 libc = "0.2"
 # Draws the pairing QR code in the terminal. No dependencies of its own.
 qrcodegen = "1.8"
+# Sound from the phone arrives as Opus. Pure Rust without unsafe code, so no C library has to be built in.
+opus-decoder = "0.1"

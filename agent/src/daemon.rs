@@ -16,12 +16,13 @@ use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::rc::Rc;
 use std::time::Instant;
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{signal, SignalKind};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use zbus::{message::Type, Connection, MatchRule, MessageStream};
 
 const NOTIFY: &str = "org.freedesktop.Notifications";
@@ -219,6 +220,8 @@ struct Ring {
     hold: Option<oneshot::Sender<ToPhone>>,
     /// A decision the phone has not picked up over the local network.
     todo: Option<ToPhone>,
+    /// Ends live sound.
+    stop: Option<Rc<Notify>>,
     at: i64,
 }
 
@@ -229,7 +232,7 @@ const TALK_FOR: i64 = 6 * 3600;
 
 impl Ring {
     fn over(&self, now: i64) -> bool {
-        self.at < now - if self.kind == Kind::Talking { TALK_FOR } else { RING_FOR }
+        self.at < now - if matches!(self.kind, Kind::Talking | Kind::Sound) { TALK_FOR } else { RING_FOR }
     }
 
     fn can(&self, what: PhoneAct) -> bool {
@@ -237,7 +240,8 @@ impl Ring {
             PhoneAct::Stop => self.kind == Kind::Alarm,
             PhoneAct::Snooze => self.kind == Kind::Alarm && self.snooze,
             PhoneAct::Answer | PhoneAct::Hush => self.kind == Kind::Call,
-            PhoneAct::Reject => self.kind != Kind::Alarm,
+            PhoneAct::Reject => matches!(self.kind, Kind::Call | Kind::Talking),
+            PhoneAct::Unlisten => self.kind == Kind::Sound,
             _ => false,
         }
     }
@@ -250,6 +254,7 @@ fn pressed(button: &str) -> PhoneAct {
         "answer" => PhoneAct::Answer,
         "reject" => PhoneAct::Reject,
         "hush" => PhoneAct::Hush,
+        "unlisten" => PhoneAct::Unlisten,
         _ => PhoneAct::Stop,
     }
 }
@@ -306,11 +311,14 @@ impl Phones {
                         Kind::Alarm => &["stop", "Stop"],
                         Kind::Call => &["answer", "Answer", "reject", "Reject", "hush", "Mute"],
                         Kind::Talking => &["reject", "Hang up"],
+                        // Comes as its own message, not as news.
+                        Kind::Sound => &[],
                     };
                     let title = match kind {
                         Kind::Alarm => format!("Ringing on {}", d.name),
                         Kind::Call => format!("Call on {}", d.name),
                         Kind::Talking => format!("On a call, on {}", d.name),
+                        Kind::Sound => String::new(),
                     };
                     let mut text = name.clone();
                     if kind == Kind::Talking {
@@ -329,6 +337,7 @@ impl Phones {
                         note,
                         hold: None,
                         todo: None,
+                        stop: None,
                         at: now,
                     });
                 }
@@ -372,9 +381,51 @@ impl Phones {
         }
     }
 
+    /// A phone wants to play live sound here. The notification stays as long as it does.
+    async fn sound(&mut self, d: Device, id: String, name: String) -> Result<Rc<Notify>, String> {
+        if self.rings.iter().any(|r| r.kind == Kind::Sound) {
+            return Err("The laptop already plays sound from a phone.".into());
+        }
+        let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
+        let title = format!("Playing sound from {}", d.name);
+        let note = self.agent.exec.notify(&title, &name, &["unlisten", "Stop"], true).await?;
+        self.agent.log(&format!("phone:{}", d.name), "live sound", true, &format!("started: {name}"));
+        let stop = Rc::new(Notify::new());
+        let at = Zoned::now().timestamp().as_second();
+        self.rings.push(Ring {
+            device: d,
+            id,
+            kind: Kind::Sound,
+            name,
+            snooze: false,
+            note,
+            hold: None,
+            todo: None,
+            stop: Some(stop.clone()),
+            at,
+        });
+        Ok(stop)
+    }
+
+    async fn sound_over(&mut self, d: Device, id: String, why: String) {
+        if let Some(i) = self.rings.iter().position(|r| r.device.id == d.id && r.id == id) {
+            let note = self.rings.remove(i).note;
+            self.agent.exec.close(note).await;
+        }
+        self.agent.log(&format!("phone:{}", d.name), "live sound", true, &why);
+        if !why.starts_with("Stopped") {
+            if let Err(e) = self.agent.exec.notify(&format!("Sound from {} ended", d.name), &why, &[], false).await {
+                eprintln!("{e}");
+            }
+        }
+    }
+
     /// Stop or Snooze was chosen for a ringing.
     fn decide(&mut self, i: usize, what: PhoneAct) {
         let r = &mut self.rings[i];
+        if let Some(s) = &r.stop {
+            return s.notify_one();
+        }
         let m = act(what, &r.id);
         if let Some(h) = r.hold.take() {
             if h.send(m.clone()).is_ok() {
@@ -400,12 +451,15 @@ impl Phones {
         if list.is_empty() {
             return fail("No phone is paired. Pair one with: ./linkagent pair");
         }
-        if !matches!(what, PhoneAct::Find | PhoneAct::Mute | PhoneAct::Unmute) {
+        if !matches!(what, PhoneAct::Find | PhoneAct::Mute | PhoneAct::Unmute | PhoneAct::Listen) {
             let now = Zoned::now().timestamp().as_second();
             self.rings.retain(|r| !r.over(now));
             let hits: Vec<usize> = (0..self.rings.len()).filter(|i| self.rings[*i].can(what)).collect();
             if !hits.is_empty() {
                 hits.iter().for_each(|i| self.decide(*i, what));
+                if what == PhoneAct::Unlisten {
+                    return Reply { ask: None, ok: true, msg: "Stopped.".into() };
+                }
                 let done = match what {
                     PhoneAct::Stop => "stop",
                     PhoneAct::Snooze => "snooze",
@@ -418,6 +472,9 @@ impl Phones {
         }
         if matches!(what, PhoneAct::Answer | PhoneAct::Reject | PhoneAct::Hush) {
             return fail("No phone has reported a call.");
+        }
+        if what == PhoneAct::Unlisten {
+            return fail("No sound from a phone is playing.");
         }
         if self.relay.is_none() {
             return fail(match what {
@@ -435,6 +492,9 @@ impl Phones {
                 format!("The relay cannot be reached now. {names} gets this if it is back within two minutes.")
             }
             PhoneAct::Find => format!("Asked {names} to ring. A notification appears here once it does."),
+            PhoneAct::Listen => {
+                format!("Asked {names}. Somebody has to allow it there each time, on the same network as the laptop.")
+            }
             PhoneAct::Mute | PhoneAct::Unmute => format!("Asked {names}. A notification appears here once it is done."),
             _ => format!("No alarm was reported, but asked {names} anyway."),
         };
@@ -565,6 +625,8 @@ impl Phones {
                 return self.lan.shared.pong(id, d, status, self.files.offers(&d.id, now));
             }
             ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. } => unreachable!("goes to news()"),
+            // Only means something at the start of a direct connection.
+            ToLaptop::Sound { .. } => return ToPhone::Refused { why: "Sound only goes over the local network.".into() },
             m @ (ToLaptop::Put { .. } | ToLaptop::Get { .. } | ToLaptop::Drop { .. }) => {
                 return match letter {
                     None => self.transfer(d, m, now).await,
@@ -865,6 +927,14 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         if let Some(r) = &p.relay {
                             r.done(seq);
                         }
+                        continue;
+                    }
+                    Msg::Sound(d, id, name, back) => {
+                        let _ = back.send(p.sound(d, id, name).await);
+                        continue;
+                    }
+                    Msg::SoundOver(d, id, why) => {
+                        p.sound_over(d, id, why).await;
                         continue;
                     }
                     Msg::Paired(d) => {

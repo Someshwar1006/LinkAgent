@@ -192,6 +192,9 @@ impl Handshake {
     }
 }
 
+/// First byte of a frame of live sound: an Opus packet follows. Any other byte means the phone ended it.
+pub const SOUND: u8 = 0;
+
 pub struct Channel(TransportState);
 
 impl Channel {
@@ -202,6 +205,20 @@ impl Channel {
         }
         let mut out = vec![0; plain.len() + 16];
         let n = self.0.write_message(&plain, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    pub fn seal_raw(&mut self, plain: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0; plain.len() + 16];
+        let n = self.0.write_message(plain, &mut out)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    pub fn open_raw(&mut self, frame: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0; frame.len()];
+        let n = self.0.read_message(frame, &mut out)?;
         out.truncate(n);
         Ok(out)
     }
@@ -250,6 +267,9 @@ pub enum ToLaptop {
         kind: Kind,
         snooze: bool,
     },
+    /// Starts live sound on this connection. After "ok" the phone only sends sound frames, see `SOUND`.
+    /// Only over the local network.
+    Sound { id: String, name: String, channels: u8 },
     /// That ringing has ended.
     Quiet { id: String },
     /// Something to show on the laptop, such as how an Act went.
@@ -278,6 +298,8 @@ pub enum Kind {
     Call,
     /// A call that was answered.
     Talking,
+    /// Sound from the phone plays on the laptop.
+    Sound,
 }
 
 /// What a phone can be told to do.
@@ -296,6 +318,10 @@ pub enum PhoneAct {
     Reject,
     /// Silences the ringer for this call only.
     Hush,
+    /// Asks the person at the phone to share its microphone.
+    Listen,
+    /// Ends the live sound.
+    Unlisten,
 }
 
 /// A file the laptop has for a phone.

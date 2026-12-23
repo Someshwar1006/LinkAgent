@@ -90,12 +90,12 @@ fn asks_which_and_remembers() {
 fn shutdown_needs_a_yes_from_the_same_phone() {
     let (l, _) = laptop("cmd-power");
     let mut p = Phone::new(&l, "Phone");
-    let mut other = Phone::new(&l, "Other");
+    let mut other = Phone::new(&l, "Phone");
     let (_, msg, ask) = p.say("shut down the laptop");
     let ask = ask.unwrap();
     assert!(msg.starts_with("Shut down the laptop?") && ask.options.len() == 1, "{msg}");
     assert!(!l.log().contains("PowerOff"));
-    assert!(!other.pick(&ask, Some(0)).0, "another phone cannot answer");
+    assert!(!other.pick(&ask, Some(0)).0, "another phone cannot answer, not even one with the same name");
     assert_eq!(p.pick(&ask, Some(0)), (true, "[dry run] PowerOff".into()));
 }
 
@@ -188,6 +188,11 @@ fn ai_plan_needs_a_yes() {
     assert!(!ok && ask.is_none() && msg.contains("not able or allowed"), "{msg}");
     let usage = p.say("ai usage").1;
     assert!(usage.contains("Today: 2 of 200 requests, 642 tokens, 1 failed, 1 answered from memory"), "{usage}");
+    let file = l.home.join(".env.local");
+    for (mode, warns) in [(0o644, true), (0o600, false)] {
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        assert_eq!(p.say("ai usage").1.contains("chmod 600 .env.local"), warns);
+    }
 }
 
 /// Scenario 7.

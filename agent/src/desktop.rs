@@ -171,7 +171,7 @@ impl Exec {
         if self.dry {
             return Ok(format!("[dry run] {method}"));
         }
-        let sys = Connection::system().await.map_err(|e| format!("No system bus: {e}"))?;
+        let sys = crate::exec::connect(true).await.map_err(|e| format!("No system bus: {e}"))?;
         let (path, manager) = ("/org/freedesktop/login1", "org.freedesktop.login1.Manager");
         let can = sys.call_method(Some(LOGIN), path, Some(manager), format!("Can{method}").as_str(), &()).await;
         let can: String = can.map_err(|e| e.to_string())?.body().deserialize().map_err(|e| e.to_string())?;

@@ -21,7 +21,7 @@ fn pair_and_command() {
     assert!(!result(c.ask(&say(&"x".repeat(5000)))).0);
     assert!(l.cli(&["reminders"]).contains("take the food out"));
     assert!(l.cli(&["devices"]).contains("Note10"));
-    assert!(l.log().contains("\"source\":\"phone:Note10\""));
+    assert!(l.log().contains("\"source\":\"phone:Note10 ("));
 }
 
 #[test]

@@ -299,7 +299,7 @@ impl Phones {
     async fn news(&mut self, d: &Device, m: ToLaptop, back: Option<oneshot::Sender<ToPhone>>) {
         let now = Zoned::now().timestamp().as_second();
         self.rings.retain(|r| !r.over(now));
-        let source = format!("phone:{}", d.name);
+        let source = d.source();
         let short = |s: &str| s.chars().filter(|c| !c.is_control()).take(200).collect::<String>();
         match m {
             ToLaptop::Ringing { id, name, kind, snooze } => {
@@ -389,7 +389,7 @@ impl Phones {
         let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
         let title = format!("Playing sound from {}", d.name);
         let note = self.agent.exec.notify(&title, &name, &["unlisten", "Stop"], true).await?;
-        self.agent.log(&format!("phone:{}", d.name), "live sound", true, &format!("started: {name}"));
+        self.agent.log(&d.source(), "live sound", true, &format!("started: {name}"));
         let stop = Rc::new(Notify::new());
         let at = Zoned::now().timestamp().as_second();
         self.rings.push(Ring {
@@ -412,7 +412,7 @@ impl Phones {
             let note = self.rings.remove(i).note;
             self.agent.exec.close(note).await;
         }
-        self.agent.log(&format!("phone:{}", d.name), "live sound", true, &why);
+        self.agent.log(&d.source(), "live sound", true, &why);
         if !why.starts_with("Stopped") {
             if let Err(e) = self.agent.exec.notify(&format!("Sound from {} ended", d.name), &why, &[], false).await {
                 eprintln!("{e}");
@@ -522,7 +522,7 @@ impl Phones {
 
     /// Does `job` for a phone, at most once per id: a repeat gets the first answer again.
     async fn once(&mut self, d: &Device, id: &str, job: Job) -> Reply {
-        let source = format!("phone:{}", d.name);
+        let source = d.source();
         if id.is_empty() || id.len() > 64 {
             return Reply { ask: None, ok: false, msg: "That message has no valid id.".into() };
         }
@@ -557,7 +557,7 @@ impl Phones {
 
     /// Parts of files. Only over the local network, where the encrypted connection already rules out repeats.
     async fn transfer(&mut self, d: &Device, m: ToLaptop, now: i64) -> ToPhone {
-        let source = format!("phone:{}", d.name);
+        let source = d.source();
         let (id, ok, msg) = match m {
             ToLaptop::Get { id, at } => match self.files.get(&d.id, &id, at, now) {
                 Ok(data) => return ToPhone::Part { id, data },
@@ -648,7 +648,7 @@ impl Phones {
                         ("sent in the future", "Not run: the phone's clock is ahead of the laptop's. Set both to automatic time.")
                     }
                 };
-                self.agent.log(&format!("phone:{}", d.name), &job.describe(), false, &format!("rejected: {why}"));
+                self.agent.log(&d.source(), &job.describe(), false, &format!("rejected: {why}"));
                 Reply { ask: None, ok: false, msg: msg.into() }
             }
         };
@@ -683,7 +683,7 @@ impl Phones {
             }
             Change::Snooze { rid, due, until } => self.dismissed(&rid, due, Some(until), &now).await,
         };
-        self.agent.log(&format!("phone:{}", d.name), &input, ok, &msg);
+        self.agent.log(&d.source(), &input, ok, &msg);
         Reply { ask: None, ok, msg }
     }
 

@@ -33,6 +33,8 @@ const SOUND_GAP: Duration = Duration::from_secs(5);
 const MAX_OPEN: usize = 8;
 /// Failed attempts one address may make per minute before it is ignored.
 const MAX_FAILS: u32 = 10;
+/// Failed attempts logged per minute, from all addresses together, so nobody on the Wi-Fi can fill the disk.
+const MAX_LINES: u32 = 60;
 
 #[derive(Deserialize)]
 #[serde(default)]
@@ -88,6 +90,7 @@ pub struct Shared {
     pub devices: Rc<RefCell<Devices>>,
     pairing: RefCell<Option<Pairing>>,
     fails: RefCell<HashMap<IpAddr, (u32, Instant)>>,
+    logged: Cell<(u32, Instant)>,
     open: RefCell<usize>,
     log: PathBuf,
     name: String,
@@ -146,6 +149,7 @@ impl Lan {
             devices,
             pairing: RefCell::new(None),
             fails: RefCell::new(HashMap::new()),
+            logged: Cell::new((0, Instant::now())),
             open: RefCell::new(0),
             log: paths.actions(),
             name: host_name(),
@@ -248,7 +252,7 @@ fn end(p: Option<Pairing>, ok: bool, msg: &str) {
 async fn announce(id: &str, port: u16) -> zbus::Result<Connection> {
     const AVAHI: &str = "org.freedesktop.Avahi";
     const GROUP: &str = "org.freedesktop.Avahi.EntryGroup";
-    let c = Connection::system().await?;
+    let c = crate::exec::connect(true).await?;
     let m = c.call_method(Some(AVAHI), "/", Some("org.freedesktop.Avahi.Server"), "EntryGroupNew", &()).await?;
     let g: OwnedObjectPath = m.body().deserialize()?;
     // Any interface, IPv4. The name is the public id, not the computer's name.
@@ -289,9 +293,18 @@ impl Shared {
         let e = f.entry(ip).or_insert((0, Instant::now()));
         e.0 += 1;
         e.1 = Instant::now();
+        let (n, since) = match self.logged.get() {
+            (_, t) if t.elapsed() >= Duration::from_secs(60) => (1, Instant::now()),
+            (n, t) => (n.saturating_add(1), t),
+        };
+        self.logged.set((n, since));
+        if n > MAX_LINES {
+            return;
+        }
+        let more = if n == MAX_LINES { ". Further failures are not logged for a while" } else { "" };
         let line = serde_json::json!({
             "at": Zoned::now().timestamp().to_string(), "source": format!("lan:{ip}"), "input": "", "ok": false,
-            "result": format!("rejected: {why}"),
+            "result": format!("rejected: {why}{more}"),
         });
         if let Err(e) = append(&self.log, &line.to_string()) {
             eprintln!("action log: {e}");
@@ -491,5 +504,28 @@ impl Shared {
                 Err(why)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_cannot_fill_the_disk() {
+        let root = std::env::temp_dir().join(format!("linkagent-test-{}-fails", std::process::id()));
+        for d in ["data", "logs"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let paths = Paths { root: root.clone() };
+        let devices = Rc::new(RefCell::new(Devices::load(&root.join("data")).unwrap()));
+        let lan = Lan::new(&paths, &Config::load(&paths).unwrap(), devices, None).unwrap();
+        for i in 0..2000u32 {
+            lan.shared.failed(IpAddr::from((0x0a00_0000 + i).to_be_bytes()), "test");
+        }
+        let log = std::fs::read_to_string(paths.actions()).unwrap();
+        assert_eq!(log.lines().count(), MAX_LINES as usize);
+        assert!(log.lines().last().unwrap().contains("not logged for a while"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

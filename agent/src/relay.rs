@@ -16,7 +16,7 @@ use tokio::time::{sleep, sleep_until, timeout, Instant};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
-use zbus::{message::Type, Connection, MatchRule, MessageStream};
+use zbus::{message::Type, MatchRule, MessageStream};
 
 /// Often enough that home routers keep the connection, rare enough to cost nothing. The relay answers without waking.
 const PING: Duration = Duration::from_secs(60);
@@ -282,7 +282,7 @@ fn webpki_roots() -> Vec<rustls::pki_types::TrustAnchor<'static>> {
 }
 
 async fn watch_network(poke: &Notify) -> zbus::Result<()> {
-    let c = Connection::system().await?;
+    let c = crate::exec::connect(true).await?;
     let rule = |i: &'static str, m: &'static str| -> zbus::Result<MatchRule<'static>> {
         Ok(MatchRule::builder().msg_type(Type::Signal).interface(i)?.member(m)?.build())
     };

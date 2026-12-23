@@ -5,7 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
-use zbus::{zvariant::Value, Connection};
+use zbus::{connection::Builder, zvariant::Value, Connection};
 
 pub struct Exec {
     /// Report what would happen without doing it. Used by the automated checks.
@@ -15,8 +15,19 @@ pub struct Exec {
 }
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+/// A frozen desktop service must not hold up reminders and phones for longer than this.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 pub type Res<T> = Result<T, String>;
+
+/// A connection to the desktop's bus or to the system's, on which no call waits forever.
+pub async fn connect(system: bool) -> zbus::Result<Connection> {
+    let b = if system { Builder::system()? } else { Builder::session()? };
+    match tokio::time::timeout(PATIENCE, b.method_timeout(PATIENCE).build()).await {
+        Ok(c) => c,
+        Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
+    }
+}
 
 /// env.sh redirects these for building. Programs we start must see the user's own values.
 pub fn user_env(cmd: &mut std::process::Command) {
@@ -60,7 +71,7 @@ impl Exec {
         if let Some(b) = &self.bus {
             return Ok(b.clone());
         }
-        let b = Connection::session().await.map_err(|e| format!("No desktop session bus: {e}"))?;
+        let b = connect(false).await.map_err(|e| format!("No desktop session bus: {e}"))?;
         self.bus = Some(b.clone());
         Ok(b)
     }
@@ -73,7 +84,8 @@ impl Exec {
         let mut c = std::process::Command::new("wpctl");
         c.args(args).stdin(Stdio::null());
         user_env(&mut c);
-        let out = Command::from(c).output().await.map_err(|e| format!("Could not run wpctl: {e}"))?;
+        let run = tokio::time::timeout(PATIENCE, Command::from(c).kill_on_drop(true).output()).await;
+        let out = run.map_err(|_| "The sound system does not answer.")?.map_err(|e| format!("Could not run wpctl: {e}"))?;
         if !out.status.success() {
             return Err(format!("wpctl failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
@@ -118,7 +130,7 @@ impl Exec {
         if self.dry {
             return Ok("[dry run] lock".into());
         }
-        let sys = Connection::system().await.map_err(|e| format!("No system bus: {e}"))?;
+        let sys = connect(true).await.map_err(|e| format!("No system bus: {e}"))?;
         sys.call_method(
             Some("org.freedesktop.login1"),
             "/org/freedesktop/login1/session/auto",

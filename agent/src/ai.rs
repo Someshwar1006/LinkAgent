@@ -8,6 +8,7 @@ use jiff::Zoned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -201,6 +202,11 @@ impl Ai {
             (false, _) => "off in data/config.json".to_string(),
             (_, None) => "off, because there is no GEMINI_API_KEY in .env.local".to_string(),
             _ => format!("on, {}", self.settings.model),
+        };
+        let mode = std::fs::metadata(self.paths.root.join(".env.local")).map_or(0, |m| m.permissions().mode());
+        let state = match mode & 0o077 {
+            0 => state,
+            _ => format!("{state}\nOther users of this laptop can read your key. Fix it with: chmod 600 .env.local"),
         };
         let all: u64 = days.values().map(|d| d.requests).sum();
         format!(

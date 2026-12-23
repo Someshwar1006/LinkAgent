@@ -17,6 +17,14 @@ pub struct Device {
     pub relay_token: String,
 }
 
+impl Device {
+    /// How this phone appears in the log. Two phones may have the same name, so the name alone could let one answer
+    /// a question that was put to the other.
+    pub fn source(&self) -> String {
+        format!("phone:{} ({})", self.name, self.id)
+    }
+}
+
 pub struct Devices {
     file: PathBuf,
     pub own: Pair,

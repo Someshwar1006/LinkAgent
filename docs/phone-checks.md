@@ -1,6 +1,6 @@
 # Checks for the real phone
 
-Everything here still has to be seen on the Note10. The tags m2 to m6 wait for it.
+Everything here still has to be seen on the Note10. The tags m2 to m7 wait for it.
 
 ## Before
 1. USB debugging on, connected: `tools/adb.sh install -r bin/linkagent.apk`
@@ -43,3 +43,10 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] "Upcoming alarm" and "Alarm snoozed" notes do not appear on the laptop as ringing.
 - [ ] `./linkagent do "find my phone"`: phone on silent, screen off, app closed. Stops from both sides, and the alarm volume is back to what it was.
 - [ ] `./linkagent do "mute my phone"` and "unmute my phone".
+
+## M7
+- [ ] Permissions given in the app. An incoming call shows name and number on the laptop within about 2 seconds.
+- [ ] Answer, Reject, Mute (the ringer is back afterwards) and Hang up, on Wi-Fi and through the relay.
+- [ ] Answered from the laptop without Bluetooth: is the phone's speaker on?
+- [ ] Bluetooth: `docs/calls.md`, all steps. Write down what works.
+- [ ] A call from a hidden number, a missed call, and a second call while talking.

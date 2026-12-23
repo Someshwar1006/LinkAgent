@@ -351,6 +351,7 @@ class MainActivity : Activity() {
             true
         }
         menu.add(R.string.alarms).setOnMenuItemClickListener { alarms(); true }
+        menu.add(R.string.calls).setOnMenuItemClickListener { calls(); true }
         menu.add(R.string.ai_usage).setOnMenuItemClickListener { laptop.send("ai usage"); true }
         menu.add(R.string.repair).setOnMenuItemClickListener { show(true); true }
         menu.add(R.string.clear).setOnMenuItemClickListener {
@@ -365,6 +366,13 @@ class MainActivity : Activity() {
     private fun alarms() {
         AlertDialog.Builder(this).setTitle(R.string.alarms).setMessage(R.string.alarms_text)
             .setPositiveButton(R.string.open_settings) { _, _ -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun calls() {
+        if (CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }) return Toast.makeText(this, R.string.calls_on, Toast.LENGTH_LONG).show()
+        AlertDialog.Builder(this).setTitle(R.string.calls).setMessage(R.string.calls_text)
+            .setPositiveButton(R.string.next) { _, _ -> requestPermissions(CallReceiver.NEEDED, 5) }
             .setNegativeButton(R.string.cancel, null).show()
     }
 

@@ -5,9 +5,9 @@ Everything lives in this folder.
 
 ## Status
 
-Milestone 6: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
+Milestone 7: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
 anywhere through a small relay that you host for free. Reminders ring on both. It opens apps and installed games,
-and can ask an AI about sentences it does not know. The laptop can stop the phone's alarms and ring the phone to find it. Calls and audio come in later milestones.
+and can ask an AI about sentences it does not know. The laptop can stop the phone's alarms ring the phone to find it, and answer its calls. Audio streaming comes in later milestones.
 
 ## Build and run
 
@@ -165,6 +165,22 @@ the same Wi-Fi without it.
 
 If a clock app offers no such button, Android lets nobody else stop its alarm. The app then turns the alarm volume down
 as far as Android allows and tells you that you still have to stop it on the phone.
+
+## Phone calls
+
+Turn on "Show calls on the laptop" in the app's menu once. The laptop then shows who is calling, with "Answer",
+"Reject" and "Mute" (this call only), and "Hang up" while you talk. `./linkagent do "answer"` and `"hang up"` work too.
+
+**The sound** cannot go through the app: Android gives the sound of a call to no ordinary app. There are two ways:
+
+1. **Bluetooth, to talk through the laptop.** Pair phone and laptop in both devices' Bluetooth settings, and leave
+   "Calls" switched on for the laptop on the phone. The laptop then acts as the phone's hands-free set.
+2. **Without Bluetooth** the app tries to turn on the phone's speaker when you answer from the laptop. Some phones do not
+   allow that, and it then says so.
+
+Neither has been tried with a real phone yet. Details are in `docs/calls.md`. Calls you make on the phone do not show.
+On the same Wi-Fi without the relay, also turn on "Control alarms from the laptop": otherwise Android may freeze the app
+during a call and "Hang up" arrives late.
 
 ## Start at login (optional)
 

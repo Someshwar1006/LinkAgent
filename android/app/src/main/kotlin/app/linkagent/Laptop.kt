@@ -284,8 +284,8 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** Tells the laptop that something rings here, as long as [active] says so, and acts on its answers. */
-    fun ringing(id: String, name: String, snooze: Boolean, active: () -> Boolean) {
-        val m = JSONObject().put("t", "ringing").put("id", id).put("name", name).put("snooze", snooze)
+    fun ringing(id: String, name: String, kind: String, snooze: Boolean, active: () -> Boolean) {
+        val m = JSONObject().put("t", "ringing").put("id", id).put("name", name).put("kind", kind).put("snooze", snooze)
         var told = false
         while (active()) {
             val start = System.currentTimeMillis()

@@ -19,19 +19,21 @@ import java.util.UUID
 
 /** What rings on this phone right now, and how to stop it. The laptop is told, and may answer with "stop" or "snooze". */
 object Ringing {
-    private class Ring(val name: String, val stop: () -> Unit, val snooze: (() -> Unit)?)
-    private val rings = LinkedHashMap<String, Ring>()
+    /** For each ringing, what can be done about it: "stop", "snooze", "answer", "reject" or "hush". */
+    private val rings = LinkedHashMap<String, Map<String, () -> Unit>>()
     /** Nothing sensible rings longer. */
     private const val LONGEST = 20 * 60_000L
+    private const val LONGEST_CALL = 6 * 3_600_000L
 
     @Synchronized private fun active(id: String) = id in rings
 
-    fun started(c: Context, id: String, name: String, stop: () -> Unit, snooze: (() -> Unit)?) {
-        synchronized(this) { if (rings.put(id, Ring(name, stop, snooze)) != null) return }
+    /** [kind] is "alarm", "call" for an incoming one, or "talking" once it was answered. */
+    fun started(c: Context, id: String, name: String, kind: String, acts: Map<String, () -> Unit>) {
+        synchronized(this) { if (rings.put(id, acts) != null) return }
         if (Store.get(c).laptop == null) return
-        val end = System.currentTimeMillis() + LONGEST
+        val end = System.currentTimeMillis() + if (kind == "talking") LONGEST_CALL else LONGEST
         Laptop.pool.execute {
-            runCatching { Laptop.get(c).ringing(id, name, snooze != null) { active(id) && System.currentTimeMillis() < end } }
+            runCatching { Laptop.get(c).ringing(id, name, kind, "snooze" in acts) { active(id) && System.currentTimeMillis() < end } }
                 .onFailure { Log.w("LinkAgent", "ringing: $it") }
         }
     }
@@ -69,10 +71,15 @@ object Ringing {
                 false to c.getString(R.string.dnd)
             }
             else -> {
-                val hit = synchronized(this) { rings.filterKeys { ring.isEmpty() || it == ring }.values.toList() }
-                val jobs = hit.mapNotNull { if (what == "snooze") it.snooze else it.stop }
-                jobs.forEach { it() }
-                if (jobs.isEmpty()) false to c.getString(R.string.no_alarm) else true to c.getString(if (what == "snooze") R.string.snoozed else R.string.stopped)
+                val jobs = synchronized(this) { rings.filterKeys { ring.isEmpty() || it == ring }.values.mapNotNull { it[what] } }
+                val call = what == "answer" || what == "reject" || what == "hush"
+                try {
+                    jobs.forEach { it() }
+                    if (jobs.isEmpty()) false to c.getString(if (call) R.string.no_call else R.string.no_alarm)
+                    else true to c.getString(if (call) R.string.done else if (what == "snooze") R.string.snoozed else R.string.stopped)
+                } catch (e: SecurityException) {
+                    false to c.getString(R.string.calls_missing)
+                }
             }
         }
     }
@@ -116,7 +123,7 @@ object Finder {
         notes.notify(NOTE, n)
         c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + LONGEST, stop)
         val app = c.applicationContext
-        Ringing.started(app, store["find_id"] ?: UUID.randomUUID().toString().also { store["find_id"] = it }, c.getString(R.string.find), { stop(app) }, null)
+        Ringing.started(app, store["find_id"] ?: UUID.randomUUID().toString().also { store["find_id"] = it }, c.getString(R.string.find), "alarm", mapOf("stop" to { stop(app) }))
         return true
     }
 
@@ -175,7 +182,10 @@ class AlarmListener : NotificationListenerService() {
             .joinToString(" · ").ifEmpty { getString(R.string.alarm) }
         val snooze = button(n, SNOOZE)
         val stop = button(n, STOP)
-        Ringing.started(applicationContext, id, name, { press(id, stop) }, snooze?.let { { press(id, it) } })
+        val acts = HashMap<String, () -> Unit>()
+        acts["stop"] = { press(id, stop) }
+        if (snooze != null) acts["snooze"] = { press(id, snooze) }
+        Ringing.started(applicationContext, id, name, "alarm", acts)
     }
 
     private fun press(id: String, p: PendingIntent?) {

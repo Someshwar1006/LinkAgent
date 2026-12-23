@@ -57,6 +57,16 @@
     <string name="alarms">Control alarms from the laptop</string>
     <string name="alarms_text">To see that an alarm rings and to stop it, LinkAgent needs Android\'s \"notification access\". Android gives access to all notifications or none. LinkAgent only looks at alarms, and sends the laptop nothing but the alarm\'s name.\n\nTurn on LinkAgent in the list that opens next.</string>
     <string name="open_settings">Open settings</string>
+    <string name="calls">Show calls on the laptop</string>
+    <string name="calls_text">When somebody calls, the laptop shows who it is and can answer, reject or silence the call. Android will ask for access to phone calls, the call log (for the number) and contacts (for the name).\n\nOnly the caller\'s name and number go to your laptop, encrypted. The sound of the call stays on the phone, unless the laptop is connected to it by Bluetooth.</string>
+    <string name="calls_on">Calls already show on the laptop. You can change this in Android\'s settings for LinkAgent.</string>
+    <string name="calls_missing">LinkAgent is not allowed to control calls. Turn on \"Show calls on the laptop\" in the app.</string>
+    <string name="next">Next</string>
+    <string name="unknown_caller">Unknown caller</string>
+    <string name="no_call">No call is ringing on the phone.</string>
+    <string name="call_stays">The phone did not end the call. Android does not allow it for emergency calls.</string>
+    <string name="speaker_on">Answered. The phone\'s speaker is on.</string>
+    <string name="speaker_off">Answered, but this phone does not let LinkAgent turn on the speaker. Pick it up, or tap the speaker button there.</string>
     <string name="ai_usage">AI usage</string>
     <string name="reminders">Reminders</string>
     <string name="no_reminders">No reminders. Try “remind me at 6pm to call home”.</string>

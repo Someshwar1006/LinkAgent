@@ -80,3 +80,5 @@ The phone's private key is encrypted with a key held in Android's keystore and i
   relay the decision comes as an `act` message, which wakes the phone. An `act` counts once per id and lasts two minutes.
 - `act` can say stop, snooze, find, mute or unmute, and nothing else.
 - News from the phone (`ringing`, `quiet`, `said`) is never answered through the relay, so it causes no extra pushes.
+- A `ringing` has a kind: `alarm`, `call` for an incoming call, or `talking` once it was answered. For calls, `act` can
+  also say answer, reject (or hang up) and hush. The laptop only sends these for a call that the phone has reported.

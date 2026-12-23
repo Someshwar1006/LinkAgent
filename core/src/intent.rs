@@ -19,6 +19,46 @@ pub enum Action {
     /// None toggles.
     Mute(Option<bool>),
     Lock,
+    BrightnessGet,
+    BrightnessSet(u8),
+    BrightnessStep(i8),
+    Media(Media),
+    Battery,
+    Running,
+    Screenshot,
+    ClipboardGet,
+    Power(Power),
+    /// Ask again which app is meant by this name.
+    Forget(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Media {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Now,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Power {
+    Sleep,
+    Shutdown,
+    Restart,
+}
+
+impl Action {
+    /// What to ask before doing it, for actions that can lose work or cut the connection.
+    pub fn confirm(&self) -> Option<&'static str> {
+        match self {
+            Action::Power(Power::Sleep) => Some("Put the laptop to sleep? It cannot be reached until someone wakes it."),
+            Action::Power(Power::Shutdown) => Some("Shut down the laptop? Unsaved work is lost."),
+            Action::Power(Power::Restart) => Some("Restart the laptop? Unsaved work is lost."),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +156,20 @@ fn simple(t: &[&str]) -> Intent {
         | ["what", "are", "reminders"] => return Intent::Do(Action::ListReminders),
         _ => {}
     }
+    if let Some(a) = whole(&core) {
+        return Intent::Do(a);
+    }
+    if core.contains(&"brightness") {
+        // The same sentences as for the volume.
+        let t: Vec<&str> = core.iter().map(|w| if *w == "brightness" { "volume" } else { *w }).collect();
+        return match volume(&t) {
+            Intent::Do(Action::VolumeGet) => Intent::Do(Action::BrightnessGet),
+            Intent::Do(Action::VolumeSet(n)) => Intent::Do(Action::BrightnessSet(n)),
+            Intent::Do(Action::VolumeStep(n)) => Intent::Do(Action::BrightnessStep(n)),
+            Intent::Ask(q) => Intent::Ask(q.replace("volume", "brightness").replace("Volume", "Brightness")),
+            _ => Intent::Unknown,
+        };
+    }
     if matches!(core.first(), Some(&"cancel" | &"delete" | &"remove")) {
         let has = core.iter().any(|w| matches!(*w, "reminder" | "reminders"));
         if has {
@@ -129,6 +183,44 @@ fn simple(t: &[&str]) -> Intent {
         return Intent::Unknown;
     }
     volume(&core)
+}
+
+fn whole(t: &[&str]) -> Option<Action> {
+    let device = |w: &str| matches!(w, "laptop" | "computer" | "pc");
+    let track = |w: &str| matches!(w, "song" | "track" | "music" | "video" | "one");
+    // "sleep" and "sleep laptop", "shut down" and "shut down computer now", "shut laptop down"
+    let bare: Vec<&str> = t.iter().copied().filter(|w| !device(w) && *w != "now").collect();
+    let named = t.iter().any(|w| device(w));
+    // "send clipboard to laptop" means the phone's clipboard, which the app handles before it gets here.
+    if t.contains(&"clipboard") && t.last().is_some_and(|w| device(w)) {
+        return None;
+    }
+    Some(match bare.as_slice() {
+        ["sleep" | "suspend"] | ["go", "sleep"] => Action::Power(Power::Sleep),
+        ["put", "sleep"] if named => Action::Power(Power::Sleep),
+        ["shutdown"] | ["shut", "down"] | ["power", "off"] => Action::Power(Power::Shutdown),
+        ["turn", "off"] | ["switch", "off"] if named => Action::Power(Power::Shutdown),
+        ["reboot" | "restart"] => Action::Power(Power::Restart),
+        ["battery"] | ["battery", "status" | "level"] | ["how", "much", "battery"] => Action::Battery,
+        ["screenshot"] | ["take", "screenshot"] => Action::Screenshot,
+        ["what's" | "whats", "running"] | ["what", "is", "running"] => Action::Running,
+        ["clipboard"] | ["send" | "show" | "get" | "copy", "clipboard"] => Action::ClipboardGet,
+        ["send", "clipboard", "phone"] | ["send", "clipboard", "me"] => Action::ClipboardGet,
+        ["brighter"] => Action::BrightnessStep(10),
+        ["dimmer" | "darker"] => Action::BrightnessStep(-10),
+        ["play" | "resume" | "unpause"] => Action::Media(Media::Play),
+        ["play" | "resume", w] if track(w) => Action::Media(Media::Play),
+        ["pause"] => Action::Media(Media::Pause),
+        ["pause" | "stop", w] if track(w) => Action::Media(Media::Pause),
+        ["play", "pause"] => Action::Media(Media::Toggle),
+        ["next" | "skip"] => Action::Media(Media::Next),
+        ["next" | "skip", w] if track(w) => Action::Media(Media::Next),
+        ["previous"] => Action::Media(Media::Previous),
+        ["previous" | "last", w] if track(w) => Action::Media(Media::Previous),
+        ["what's" | "whats", "playing"] | ["what", "is", "playing"] => Action::Media(Media::Now),
+        ["forget", rest @ ..] if !rest.is_empty() => Action::Forget(rest.join(" ")),
+        _ => return None,
+    })
 }
 
 fn volume(t: &[&str]) -> Intent {
@@ -274,6 +366,29 @@ mod tests {
             ("show my reminders", "ListReminders"),
             ("cancel the food reminder", r#"CancelReminder("food")"#),
             ("cancel all reminders", r#"CancelReminder("all")"#),
+            ("brightness", "BrightnessGet"),
+            ("brightness 30", "BrightnessSet(30)"),
+            ("turn down the brightness", "BrightnessStep(-10)"),
+            ("increase brightness by 20%", "BrightnessStep(20)"),
+            ("brightness 300", "ask: Brightness goes from 0 to 100."),
+            ("dimmer", "BrightnessStep(-10)"),
+            ("pause", "Media(Pause)"),
+            ("pause the music", "Media(Pause)"),
+            ("next song", "Media(Next)"),
+            ("skip this", "unknown"),
+            ("what's playing?", "Media(Now)"),
+            ("battery", "Battery"),
+            ("how much battery", "Battery"),
+            ("take a screenshot", "Screenshot"),
+            ("what's running", "Running"),
+            ("send my clipboard to my phone", "ClipboardGet"),
+            ("shut down", "Power(Shutdown)"),
+            ("shut down the laptop now", "Power(Shutdown)"),
+            ("turn the laptop off", "Power(Shutdown)"),
+            ("restart", "Power(Restart)"),
+            ("go to sleep", "Power(Sleep)"),
+            ("put the laptop to sleep", "Power(Sleep)"),
+            ("forget chrome", r#"Forget("chrome")"#),
         ] {
             assert_eq!(p(s), want, "{s}");
         }
@@ -288,6 +403,12 @@ mod tests {
             "clock",
             "organise my downloads folder by file type",
             "cancel my flight",
+            "turn off",
+            "turn off the lights",
+            "shut down the project",
+            "restart firefox",
+            "play chess",
+            "send my clipboard to the laptop",
             "volume of a sphere",
             "",
             "?!",

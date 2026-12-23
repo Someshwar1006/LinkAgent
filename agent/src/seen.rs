@@ -43,7 +43,7 @@ impl Seen {
     /// crash in the middle of a command cannot make it run twice.
     pub fn check(&mut self, id: &str, now: i64) -> io::Result<Option<Reply>> {
         if let Some((_, r)) = self.ids.get(id) {
-            let lost = Reply { ok: false, msg: "This command was already handled.".into() };
+            let lost = Reply { ask: None, ok: false, msg: "This command was already handled.".into() };
             return Ok(Some(r.clone().unwrap_or(lost)));
         }
         if self.ids.len() >= 2000 {
@@ -72,7 +72,7 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         let mut s = Seen::load(p.clone(), 0).unwrap();
         assert!(s.check("a", 0).unwrap().is_none());
-        s.answered("a", &Reply { ok: true, msg: "done".into() });
+        s.answered("a", &Reply { ask: None, ok: true, msg: "done".into() });
         assert_eq!(s.check("a", 5).unwrap().unwrap().msg, "done");
         let mut s = Seen::load(p.clone(), 10).unwrap();
         assert!(s.check("a", 10).unwrap().is_some());

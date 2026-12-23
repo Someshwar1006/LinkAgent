@@ -1,13 +1,17 @@
 //! Commands in, results out. The daemon and the stand-alone CLI share this.
 use crate::apps::{self, Found};
+use crate::desktop::{self, MAX_CLIP};
 use crate::devices::Devices;
 use crate::exec::Exec;
 use crate::intent::{self, Action, Intent};
 use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
 use jiff::Zoned;
+use linkagent_core::Ask;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::Rc;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -18,6 +22,14 @@ pub enum Request {
     },
     Remind {
         when: String,
+        text: String,
+    },
+    /// The answer to a question the agent asked: the option's number from 0, or none for "no".
+    Pick {
+        ask: String,
+        n: Option<usize>,
+    },
+    Clip {
         text: String,
     },
     Devices,
@@ -38,6 +50,9 @@ pub enum Request {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reply {
+    /// The agent needs an answer before it does anything.
+    #[serde(default)]
+    pub ask: Option<Ask>,
     pub ok: bool,
     pub msg: String,
 }
@@ -47,6 +62,29 @@ pub struct Agent {
     pub store: Store,
     pub exec: Exec,
     pub devices: Rc<RefCell<Devices>>,
+    waiting: Vec<Waiting>,
+}
+
+/// Something that happens only after an answer.
+struct Waiting {
+    ask: Ask,
+    source: String,
+    then: Then,
+}
+
+enum Then {
+    /// Open the chosen one, and remember that this is what `query` means.
+    Open(String),
+    Do(Action),
+}
+
+/// How long a question stays open.
+const PATIENCE: i64 = 300;
+
+/// How a command ended, short of an error.
+enum Outcome {
+    Done(String),
+    Ask(String, Vec<String>, Then),
 }
 
 /// What the app's "Paired phones" screen sends, so a lost phone can be locked out from another one.
@@ -64,7 +102,7 @@ impl Agent {
         let store = Store::load(paths.reminders())?;
         let devices = Rc::new(RefCell::new(Devices::load(&paths.root.join("data"))?));
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
-        Ok(Agent { paths, store, exec: Exec::new(dry), devices })
+        Ok(Agent { paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
     }
 
     fn device_list(&self) -> String {
@@ -105,7 +143,18 @@ impl Agent {
                 };
                 (input, i)
             }
-            Request::Devices => return Reply { ok: true, msg: self.device_list() },
+            Request::Pick { ask, n } => return self.pick(&ask, n, source, &now).await,
+            Request::Clip { text } => {
+                let r = if text.is_empty() || text.len() > MAX_CLIP {
+                    Err("That text is empty or too long.".to_string())
+                } else {
+                    self.exec.set_clipboard(&text).await
+                };
+                let (ok, msg) = r.map_or_else(|e| (false, e), |m| (true, m));
+                self.log(source, "set the clipboard", ok, &msg);
+                return Reply { ask: None, ok, msg };
+            }
+            Request::Devices => return Reply { ask: None, ok: true, msg: self.device_list() },
             Request::Revoke { which } => {
                 let (ok, msg) = match self.devices.borrow_mut().revoke(&which) {
                     Ok(Ok(d)) => (true, format!("Removed {} [{}]. It can no longer control this laptop.", d.name, d.id)),
@@ -113,26 +162,118 @@ impl Agent {
                     Err(e) => (false, format!("Could not save: {e}")),
                 };
                 self.log(source, &format!("revoke {which}"), ok, &msg);
-                return Reply { ok, msg };
+                return Reply { ask: None, ok, msg };
             }
             Request::Tell { .. } | Request::Pair | Request::PairWait | Request::Status | Request::Stop => {
-                return Reply { ok: false, msg: "The agent is not running. Start it with: ./linkagent start".into() }
+                return Reply { ask: None, ok: false, msg: "The agent is not running. Start it with: ./linkagent start".into() }
             }
         };
+        // The clipboard often holds passwords, so its text stays out of the log.
+        let private = matches!(intent, Intent::Do(Action::ClipboardGet));
         let res = match intent {
-            Intent::Do(a) => self.run(a, &now).await,
+            Intent::Do(a) => match a.confirm() {
+                Some(q) => Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a))),
+                None => self.run(a, source, &now).await,
+            },
             Intent::Ask(q) => Err(q),
             Intent::Unknown => Err("I don't know how to do that.".into()),
         };
-        let (ok, msg) = match res {
-            Ok(m) => (true, m),
-            Err(m) => (false, m),
-        };
-        self.log(source, &input, ok, &msg);
-        Reply { ok, msg }
+        let r = self.reply(res, source, &now);
+        let shown = if private && r.ok { "clipboard sent" } else { &r.msg };
+        self.log(source, &input, r.ok, shown);
+        r
     }
 
-    async fn run(&mut self, a: Action, now: &Zoned) -> Result<String, String> {
+    fn reply(&mut self, res: Result<Outcome, String>, source: &str, now: &Zoned) -> Reply {
+        match res {
+            Ok(Outcome::Done(msg)) => Reply { ask: None, ok: true, msg },
+            Ok(Outcome::Ask(msg, options, then)) => {
+                let mut id = linkagent_core::hex(&linkagent_core::random());
+                id.truncate(16);
+                let now = now.timestamp().as_second();
+                let ask = Ask { id, options, until: now + PATIENCE };
+                self.waiting.retain(|w| w.ask.until > now);
+                if self.waiting.len() >= 20 {
+                    self.waiting.remove(0);
+                }
+                self.waiting.push(Waiting { ask: ask.clone(), source: source.into(), then });
+                Reply { ask: Some(ask), ok: true, msg }
+            }
+            Err(msg) => Reply { ask: None, ok: false, msg },
+        }
+    }
+
+    /// Each question can be answered once, by whoever was asked or at the laptop itself.
+    async fn pick(&mut self, ask: &str, n: Option<usize>, source: &str, now: &Zoned) -> Reply {
+        let found = self.waiting.iter().position(|w| w.ask.id == ask && (w.source == source || source == "cli"));
+        let w = found.map(|i| self.waiting.remove(i)).filter(|w| w.ask.until > now.timestamp().as_second());
+        let input = format!("answer to question {ask}: {}", n.map_or("no".into(), |n| (n + 1).to_string()));
+        let res = match (w, n) {
+            (None, _) => Err("That question is no longer open. Nothing was done.".to_string()),
+            (Some(_), None) => Ok(Outcome::Done("OK, nothing was done.".into())),
+            (Some(w), Some(n)) => match (w.ask.options.get(n), w.then) {
+                (None, _) => Err("That was not one of the options. Nothing was done.".into()),
+                (Some(_), Then::Do(a)) => self.run(a, source, now).await,
+                (Some(name), Then::Open(query)) => match apps::named(name).await {
+                    None => Err(format!("{name} is no longer installed.")),
+                    Some(app) => {
+                        let r = self.exec.open(&app);
+                        if r.is_ok() {
+                            if let Err(e) = self.remember(&query, Some(name)) {
+                                eprintln!("choices: {e}");
+                            }
+                        }
+                        r.map(Outcome::Done)
+                    }
+                },
+            },
+        };
+        let r = self.reply(res, source, now);
+        self.log(source, &input, r.ok, &r.msg);
+        r
+    }
+
+    /// What each ambiguous name turned out to mean: {"chrome": "Google Chrome"}.
+    fn choices(&self) -> BTreeMap<String, String> {
+        let text = std::fs::read_to_string(self.paths.root.join("data/choices.json")).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    /// Remembers a choice, or forgets it. Says whether there was one before.
+    fn remember(&self, query: &str, name: Option<&str>) -> std::io::Result<bool> {
+        let mut all = self.choices();
+        let key = query.to_lowercase();
+        let before = match name {
+            Some(n) => all.insert(key, n.into()),
+            None => all.remove(&key),
+        };
+        let p = self.paths.root.join("data/choices.json");
+        std::fs::write(p.with_extension("tmp"), serde_json::to_string_pretty(&all)?)?;
+        std::fs::rename(p.with_extension("tmp"), p)?;
+        Ok(before.is_some())
+    }
+
+    async fn open(&mut self, name: String) -> Result<Outcome, String> {
+        if let Some(chosen) = self.choices().get(&name.to_lowercase()) {
+            if let Some(app) = apps::named(chosen).await {
+                return self.exec.open(&app).map(Outcome::Done);
+            }
+        }
+        match apps::look_up(&name).await {
+            Found::One(app) => self.exec.open(&app).map(Outcome::Done),
+            Found::Many(l) => Ok(Outcome::Ask(format!("Which one do you mean by \"{name}\"?"), l, Then::Open(name))),
+            Found::None => Err(format!("No installed app or game matches \"{name}\".")),
+        }
+    }
+
+    async fn run(&mut self, a: Action, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        if let Action::Open(name) = a {
+            return self.open(name).await;
+        }
+        self.act(a, source, now).await.map(Outcome::Done)
+    }
+
+    async fn act(&mut self, a: Action, source: &str, now: &Zoned) -> Result<String, String> {
         let io = |e: std::io::Error| format!("Could not save: {e}");
         match a {
             Action::Remind { when, text } => {
@@ -161,11 +302,7 @@ impl Agent {
                     l => format!("Cancelled {} reminders", l.len()),
                 })
             }
-            Action::Open(name) => match apps::look_up(&name).await {
-                Found::One(app) => self.exec.open(&app),
-                Found::Many(l) => Err(format!("Which one? {}", l.join(", "))),
-                Found::None => Err(format!("No installed app matches \"{name}\".")),
-            },
+            Action::Open(_) => unreachable!("handled in run"),
             Action::VolumeGet => self.exec.volume(None).await,
             Action::VolumeSet(n) => self.exec.volume(Some(&format!("{:.2}", n as f64 / 100.0))).await,
             Action::VolumeStep(n) => {
@@ -174,6 +311,19 @@ impl Agent {
             }
             Action::Mute(on) => self.exec.mute(on).await,
             Action::Lock => self.exec.lock().await,
+            Action::BrightnessGet => self.exec.brightness(None).await,
+            Action::BrightnessSet(n) => self.exec.brightness(Some((n.into(), false))).await,
+            Action::BrightnessStep(n) => self.exec.brightness(Some((n.into(), true))).await,
+            Action::Media(m) => self.exec.media(m).await,
+            Action::Battery => desktop::battery(Path::new("/sys/class/power_supply")),
+            Action::Running => desktop::running(),
+            Action::Screenshot => self.exec.screenshot(&self.paths.root, &now.strftime("%Y-%m-%d_%H-%M-%S").to_string()).await,
+            Action::ClipboardGet => self.exec.clipboard().await,
+            Action::Power(p) => self.exec.power(p, source != "cli").await,
+            Action::Forget(name) => match self.remember(&name, None).map_err(io)? {
+                true => Ok(format!("Forgotten. Next time I ask what \"{name}\" means.")),
+                false => Err(format!("I had no remembered choice for \"{name}\".")),
+            },
         }
     }
 }

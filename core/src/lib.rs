@@ -200,6 +200,20 @@ pub enum ToLaptop {
     Rem { id: String, change: Change },
     /// Asks for the reminders.
     Sync { id: String },
+    /// The answer to a question: `n` is the chosen option, or none for "no".
+    Pick { id: String, ask: String, n: Option<usize> },
+    /// Text for the laptop's clipboard.
+    Clip { id: String, text: String },
+}
+
+/// The laptop needs an answer before it does something.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    pub id: String,
+    /// One option means "really do this?".
+    pub options: Vec<String>,
+    /// Unix seconds. Later answers do nothing.
+    pub until: i64,
 }
 
 /// Laptop to phone.
@@ -214,6 +228,8 @@ pub enum ToPhone {
         id: String,
         ok: bool,
         msg: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<Ask>,
     },
     /// Also brings the phone up to date on how to reach the laptop.
     Pong {

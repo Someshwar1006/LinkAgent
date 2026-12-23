@@ -15,10 +15,10 @@ pub struct Exec {
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 
-type Res<T> = Result<T, String>;
+pub type Res<T> = Result<T, String>;
 
 /// env.sh redirects these for building. Programs we start must see the user's own values.
-fn user_env(cmd: &mut std::process::Command) {
+pub fn user_env(cmd: &mut std::process::Command) {
     if std::env::var_os("LINKAGENT_ENV").is_none() {
         return;
     }

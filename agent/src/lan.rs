@@ -222,14 +222,14 @@ impl Lan {
     pub fn wait_pairing(&self, back: oneshot::Sender<Reply>) {
         match self.shared.pairing.borrow_mut().as_mut() {
             Some(p) => p.waiter = Some(back),
-            None => drop(back.send(Reply { ok: false, msg: "No pairing is in progress.".into() })),
+            None => drop(back.send(Reply { ask: None, ok: false, msg: "No pairing is in progress.".into() })),
         }
     }
 }
 
 fn end(p: Option<Pairing>, ok: bool, msg: &str) {
     if let Some(w) = p.and_then(|p| p.waiter) {
-        let _ = w.send(Reply { ok, msg: msg.into() });
+        let _ = w.send(Reply { ask: None, ok, msg: msg.into() });
     }
 }
 

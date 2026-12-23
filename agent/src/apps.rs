@@ -143,6 +143,15 @@ pub async fn look_up(query: &str) -> Found {
     }
 }
 
+/// The installed app or game with exactly this name.
+pub async fn named(name: &str) -> Option<App> {
+    let same = |l: Vec<App>| l.into_iter().find(|a| a.name == name);
+    match same(installed()) {
+        None => same(crate::games::lutris().await),
+        a => a,
+    }
+}
+
 pub fn find(query: &str, apps: &[App]) -> Found {
     let mut hits: Vec<(f64, &App)> = apps
         .iter()

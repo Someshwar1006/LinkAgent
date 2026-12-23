@@ -2,6 +2,7 @@ mod agent;
 mod apps;
 mod autostart;
 mod daemon;
+mod desktop;
 mod devices;
 mod exec;
 mod games;
@@ -73,13 +74,46 @@ fn ask_daemon(paths: &Paths, req: &Request) -> io::Result<Reply> {
     Ok(serde_json::from_str(&line)?)
 }
 
+/// Puts the agent's question to whoever sits at the terminal. In a script it stays unanswered, so nothing happens.
+fn settle(mut r: Reply, mut send: impl FnMut(Request) -> io::Result<Reply>) -> io::Result<Reply> {
+    use std::io::IsTerminal;
+    while let Some(ask) = r.ask.take() {
+        if !io::stdin().is_terminal() {
+            let options = if ask.options.len() > 1 { format!("\n  {}", ask.options.join("\n  ")) } else { String::new() };
+            return Ok(Reply {
+                ask: None,
+                ok: false,
+                msg: format!("{}{options}\nNothing was done. Run this in a terminal to answer.", r.msg),
+            });
+        }
+        println!("{}", r.msg);
+        let one = ask.options.len() == 1;
+        if !one {
+            ask.options.iter().enumerate().for_each(|(i, o)| println!("  {}  {o}", i + 1));
+        }
+        print!("{} ", if one { "[y/N]" } else { "Number, or nothing to cancel:" });
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        let line = line.trim().to_lowercase();
+        let n = if one {
+            matches!(line.as_str(), "y" | "yes").then_some(0)
+        } else {
+            line.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
+        };
+        r = send(Request::Pick { ask: ask.id, n })?;
+    }
+    Ok(r)
+}
+
 /// Uses the running agent, or does the job here when none is running.
 fn command(paths: Paths, req: Request) -> io::Result<Reply> {
-    let Some(_lock) = paths.lock()? else { return ask_daemon(&paths, &req) };
+    let Some(_lock) = paths.lock()? else { return settle(ask_daemon(&paths, &req)?, |r| ask_daemon(&paths, &r)) };
     let reminder = matches!(req, Request::Remind { .. });
     let mut a = Agent::new(paths)?;
     let before = a.store.list.len();
-    let mut r = block_on(a.handle(req, "cli"))?;
+    let r = block_on(a.handle(req, "cli"))?;
+    let mut r = settle(r, |req| block_on(a.handle(req, "cli")))?;
     if r.ok && (reminder || a.store.list.len() > before) {
         r.msg.push_str("\nThe agent is not running, so nothing will ring. Start it with: ./linkagent start");
     }
@@ -88,7 +122,7 @@ fn command(paths: Paths, req: Request) -> io::Result<Reply> {
 
 fn start(paths: Paths) -> io::Result<Reply> {
     if paths.lock()?.is_none() {
-        return Ok(Reply { ok: true, msg: "Already running".into() });
+        return Ok(Reply { ask: None, ok: true, msg: "Already running".into() });
     }
     let log = OpenOptions::new().create(true).append(true).mode(0o600).open(paths.agent_log())?;
     let mut c = Command::new(std::env::current_exe()?);
@@ -105,14 +139,14 @@ fn start(paths: Paths) -> io::Result<Reply> {
     let mut b = [0u8; 1];
     // One byte when the agent accepts commands, end of file if it died first.
     if child.stdout.take().unwrap().read(&mut b)? == 1 {
-        return Ok(Reply { ok: true, msg: format!("Started, pid {}", child.id()) });
+        return Ok(Reply { ask: None, ok: true, msg: format!("Started, pid {}", child.id()) });
     }
-    Ok(Reply { ok: false, msg: format!("The agent did not start. See {}", paths.agent_log().display()) })
+    Ok(Reply { ask: None, ok: false, msg: format!("The agent did not start. See {}", paths.agent_log().display()) })
 }
 
 fn run(paths: Paths, detached: bool) -> io::Result<Reply> {
     let Some(_lock) = paths.lock()? else {
-        return Ok(Reply { ok: false, msg: "Already running".into() });
+        return Ok(Reply { ask: None, ok: false, msg: "Already running".into() });
     };
     let log = paths.agent_log();
     block_on(daemon::run(paths, move || {
@@ -127,7 +161,7 @@ fn run(paths: Paths, detached: bool) -> io::Result<Reply> {
             println!("Running. Press Ctrl+C to stop.");
         }
     }))??;
-    Ok(Reply { ok: true, msg: String::new() })
+    Ok(Reply { ask: None, ok: true, msg: String::new() })
 }
 
 /// Black on white whatever the terminal theme, two rows of the code per line of text.
@@ -173,7 +207,7 @@ fn pair(paths: Paths, text: bool) -> io::Result<Reply> {
 fn logs(paths: &Paths, count: usize) -> io::Result<Reply> {
     let text = std::fs::read_to_string(paths.actions()).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
-    Ok(Reply { ok: true, msg: lines[lines.len().saturating_sub(count)..].join("\n") })
+    Ok(Reply { ask: None, ok: true, msg: lines[lines.len().saturating_sub(count)..].join("\n") })
 }
 
 fn main() -> ExitCode {
@@ -187,7 +221,7 @@ fn main() -> ExitCode {
         ["run", "--ready"] => go(&|p| run(p, true)),
         [c @ ("stop" | "status")] => go(&|p| {
             if p.lock()?.is_some() {
-                return Ok(Reply { ok: *c == "stop", msg: "Not running".into() });
+                return Ok(Reply { ask: None, ok: *c == "stop", msg: "Not running".into() });
             }
             if *c == "status" {
                 return ask_daemon(&p, &Request::Status);
@@ -217,8 +251,8 @@ fn main() -> ExitCode {
         ["remove-autostart"] => autostart::remove(),
         ["logs"] => go(&|p| logs(&p, 20)),
         ["logs", n] if n.parse::<usize>().is_ok() => go(&|p| logs(&p, n.parse().unwrap())),
-        [] | ["help" | "--help" | "-h"] => Ok(Reply { ok: true, msg: HELP.into() }),
-        _ => Ok(Reply { ok: false, msg: HELP.into() }),
+        [] | ["help" | "--help" | "-h"] => Ok(Reply { ask: None, ok: true, msg: HELP.into() }),
+        _ => Ok(Reply { ask: None, ok: false, msg: HELP.into() }),
     };
     match res {
         Ok(r) => {

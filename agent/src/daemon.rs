@@ -153,9 +153,9 @@ async fn serve(stream: UnixStream, tx: mpsc::Sender<Msg>) -> io::Result<()> {
         Ok(req) => {
             let (otx, orx) = oneshot::channel();
             let _ = tx.send(Msg::Call(req, "cli".into(), otx)).await;
-            orx.await.unwrap_or(Reply { ok: false, msg: "The agent is stopping.".into() })
+            orx.await.unwrap_or(Reply { ask: None, ok: false, msg: "The agent is stopping.".into() })
         }
-        Err(e) => Reply { ok: false, msg: format!("Bad request: {e}") },
+        Err(e) => Reply { ask: None, ok: false, msg: format!("Bad request: {e}") },
     };
     w.write_all(format!("{}\n", serde_json::to_string(&reply)?).as_bytes()).await
 }
@@ -179,6 +179,8 @@ fn status(a: &Agent, lan: &Lan, relay: &str, since: Instant) -> String {
 enum Job {
     Text(String),
     Change(Change),
+    Pick(String, Option<usize>),
+    Clip(String),
 }
 
 impl Job {
@@ -186,6 +188,8 @@ impl Job {
     fn describe(&self) -> String {
         match self {
             Job::Text(t) => t.clone(),
+            Job::Pick(ask, _) => format!("answer to question {ask}"),
+            Job::Clip(_) => "set the clipboard".into(),
             Job::Change(Change::Add { r }) => format!("add reminder {}: {}", r.id, r.text),
             Job::Change(Change::Cancel { rid }) => format!("cancel reminder {rid}"),
             Job::Change(Change::Done { rid, .. }) => format!("dismiss reminder {rid}"),
@@ -238,7 +242,7 @@ impl Phones {
     async fn once(&mut self, d: &Device, id: &str, job: Job) -> Reply {
         let source = format!("phone:{}", d.name);
         if id.is_empty() || id.len() > 64 {
-            return Reply { ok: false, msg: "That message has no valid id.".into() };
+            return Reply { ask: None, ok: false, msg: "That message has no valid id.".into() };
         }
         let key = format!("{}:{id}", d.id);
         match self.seen.check(&key, Zoned::now().timestamp().as_second()) {
@@ -247,12 +251,14 @@ impl Phones {
                 self.agent.log(&source, &job.describe(), false, "rejected: this id was already used");
                 return earlier;
             }
-            Err(e) => return Reply { ok: false, msg: format!("Could not save: {e}") },
+            Err(e) => return Reply { ask: None, ok: false, msg: format!("Could not save: {e}") },
         }
         let r = match job {
-            Job::Text(text) if text.len() > MAX_TEXT => Reply { ok: false, msg: "That command is too long.".into() },
+            Job::Text(text) if text.len() > MAX_TEXT => Reply { ask: None, ok: false, msg: "That command is too long.".into() },
             Job::Text(text) => self.agent.handle(Request::Do { text }, &source).await,
             Job::Change(c) => self.change(d, c).await,
+            Job::Pick(ask, n) => self.agent.handle(Request::Pick { ask, n }, &source).await,
+            Job::Clip(text) => self.agent.handle(Request::Clip { text }, &source).await,
         };
         self.seen.answered(&key, &r);
         r
@@ -266,6 +272,8 @@ impl Phones {
             ToLaptop::Ping { id } => return self.lan.shared.pong(id, d),
             ToLaptop::Sync { .. } => return self.snapshot(),
             ToLaptop::Do { id, text, .. } => (id, Job::Text(text), self.ttl),
+            ToLaptop::Pick { id, ask, n } => (id, Job::Pick(ask, n), self.ttl),
+            ToLaptop::Clip { id, text } => (id, Job::Clip(text), self.ttl),
             ToLaptop::Rem { id, change } => (id, Job::Change(change), SYNC_TTL),
         };
         let r = match age(max) {
@@ -278,10 +286,10 @@ impl Phones {
                     }
                 };
                 self.agent.log(&format!("phone:{}", d.name), &job.describe(), false, &format!("rejected: {why}"));
-                Reply { ok: false, msg: msg.into() }
+                Reply { ask: None, ok: false, msg: msg.into() }
             }
         };
-        ToPhone::Result { id, ok: r.ok, msg: r.msg }
+        ToPhone::Result { id, ok: r.ok, msg: r.msg, ask: r.ask }
     }
 
     /// A change to the reminders made on a phone.
@@ -313,7 +321,7 @@ impl Phones {
             Change::Snooze { rid, due, until } => self.dismissed(&rid, due, Some(until), &now).await,
         };
         self.agent.log(&format!("phone:{}", d.name), &input, ok, &msg);
-        Reply { ok, msg }
+        Reply { ask: None, ok, msg }
     }
 
     /// A reminder was dismissed or snoozed on a phone: stop showing it here, and do not show it later.
@@ -416,14 +424,14 @@ impl Phones {
     fn tell(&self, text: &str) -> Reply {
         let list = self.agent.devices.borrow().list.clone();
         if list.is_empty() {
-            return Reply { ok: false, msg: "No phone is paired. Pair one with: ./linkagent pair".into() };
+            return Reply { ask: None, ok: false, msg: "No phone is paired. Pair one with: ./linkagent pair".into() };
         }
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(32);
         for d in &list {
             let m = ToPhone::Notice { id: id.clone(), title: "Message from your laptop".into(), text: text.into() };
             if let Err(msg) = self.send(d, DAY, m) {
-                return Reply { ok: false, msg };
+                return Reply { ask: None, ok: false, msg };
             }
         }
         let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
@@ -432,7 +440,7 @@ impl Phones {
             _ => format!("Will be sent to {} when the relay is reachable", names.join(", ")),
         };
         self.agent.log("cli", "tell", true, &msg);
-        Reply { ok: true, msg }
+        Reply { ask: None, ok: true, msg }
     }
 }
 
@@ -551,12 +559,12 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 };
                 let stop = matches!(req, Request::Stop);
                 let reply = match req {
-                    Request::Status => Reply { ok: true, msg: status(&p.agent, &p.lan, p.relay_state(), since) },
-                    Request::Stop => Reply { ok: true, msg: "Stopped".into() },
+                    Request::Status => Reply { ask: None, ok: true, msg: status(&p.agent, &p.lan, p.relay_state(), since) },
+                    Request::Stop => Reply { ask: None, ok: true, msg: "Stopped".into() },
                     Request::Tell { text } => p.tell(&text),
                     Request::Pair => match lan.start_pairing().await {
-                        Ok(msg) => Reply { ok: true, msg },
-                        Err(msg) => Reply { ok: false, msg },
+                        Ok(msg) => Reply { ask: None, ok: true, msg },
+                        Err(msg) => Reply { ask: None, ok: false, msg },
                     },
                     Request::PairWait => {
                         lan.wait_pairing(back);

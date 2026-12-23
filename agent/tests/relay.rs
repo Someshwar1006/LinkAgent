@@ -186,7 +186,7 @@ fn while_the_laptop_is_off() {
     std::thread::sleep(Duration::from_millis(2500));
     assert!(l.cli(&["start"]).contains("Started"));
     let a = p.post("mail", 20, 600, &[]);
-    assert_eq!(p.read(a), [ToPhone::Result { id: "kept".into(), ok: true, msg: "[dry run] volume 0.45".into() }]);
+    assert_eq!(p.read(a), [ToPhone::Result { id: "kept".into(), ok: true, msg: "[dry run] volume 0.45".into(), ask: None }]);
     assert!(!l.log().contains("volume 0.44") && !l.log().contains("volume 44"), "the relay dropped it, the laptop never saw it");
 }
 

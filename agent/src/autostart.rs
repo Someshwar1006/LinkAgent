@@ -34,10 +34,10 @@ pub fn install(paths: Paths) -> io::Result<Reply> {
     let f = file()?;
     let text = match entry(&paths.root) {
         Ok(t) => t,
-        Err(msg) => return Ok(Reply { ok: false, msg }),
+        Err(msg) => return Ok(Reply { ask: None, ok: false, msg }),
     };
     if std::fs::read_to_string(&f).is_ok_and(|old| old == text) {
-        return Ok(Reply { ok: true, msg: format!("Already installed: {}", f.display()) });
+        return Ok(Reply { ask: None, ok: true, msg: format!("Already installed: {}", f.display()) });
     }
     println!("This writes one file outside the LinkAgent folder:\n\n  {}\n", f.display());
     for l in text.lines() {
@@ -45,19 +45,21 @@ pub fn install(paths: Paths) -> io::Result<Reply> {
     }
     println!("\nIt starts LinkAgent when you log in. Undo it with: ./linkagent remove-autostart\n");
     if !yes("Write it?")? {
-        return Ok(Reply { ok: false, msg: "Nothing was written.".into() });
+        return Ok(Reply { ask: None, ok: false, msg: "Nothing was written.".into() });
     }
     std::fs::create_dir_all(f.parent().unwrap())?;
     std::fs::write(&f, text)?;
-    Ok(Reply { ok: true, msg: format!("Written: {}", f.display()) })
+    Ok(Reply { ask: None, ok: true, msg: format!("Written: {}", f.display()) })
 }
 
 /// Deletes only that one file, so it needs no question.
 pub fn remove() -> io::Result<Reply> {
     let f = file()?;
     match std::fs::remove_file(&f) {
-        Ok(()) => Ok(Reply { ok: true, msg: format!("Deleted: {}", f.display()) }),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Reply { ok: true, msg: "Autostart is not installed.".into() }),
+        Ok(()) => Ok(Reply { ask: None, ok: true, msg: format!("Deleted: {}", f.display()) }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Ok(Reply { ask: None, ok: true, msg: "Autostart is not installed.".into() })
+        }
         Err(e) => Err(e),
     }
 }

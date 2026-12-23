@@ -1,0 +1,263 @@
+//! Brightness, media players, power, clipboard, screenshots and what is running. All through the desktop's own
+//! D-Bus interfaces, except screenshots, which KDE only lets its own tool take.
+use crate::exec::{user_env, Exec, Res};
+use linkagent_core::intent::{Media, Power};
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+use zbus::zvariant::{DynamicType, OwnedValue, Value};
+use zbus::{Connection, Message};
+
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+const LOGIN: &str = "org.freedesktop.login1";
+/// What fits in one sealed message, with room to spare.
+pub const MAX_CLIP: usize = 30_000;
+
+async fn brightness<B: serde::Serialize + DynamicType>(bus: &Connection, method: &str, body: &B) -> Res<Message> {
+    let path = "/org/kde/Solid/PowerManagement/Actions/BrightnessControl";
+    let interface = "org.kde.Solid.PowerManagement.Actions.BrightnessControl";
+    bus.call_method(Some("org.kde.Solid.PowerManagement"), path, Some(interface), method, body)
+        .await
+        .map_err(|e| format!("Could not reach the brightness control: {e}"))
+}
+
+async fn klipper<B: serde::Serialize + DynamicType>(bus: &Connection, method: &str, body: &B) -> Res<Message> {
+    bus.call_method(Some("org.kde.klipper"), "/klipper", Some("org.kde.klipper.klipper"), method, body)
+        .await
+        .map_err(|e| format!("Could not reach the clipboard: {e}"))
+}
+
+async fn player_property(bus: &Connection, player: &str, name: &str) -> Option<OwnedValue> {
+    let path = "/org/mpris/MediaPlayer2";
+    let m = bus.call_method(Some(player), path, Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER, name)).await.ok()?;
+    m.body().deserialize().ok()
+}
+
+/// Title and artist of what a player shows.
+async fn track(bus: &Connection, player: &str) -> String {
+    let Some(v) = player_property(bus, player, "Metadata").await else { return String::new() };
+    let Ok(m) = HashMap::<String, OwnedValue>::try_from(v) else { return String::new() };
+    let title = m.get("xesam:title").and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
+    let artist = match m.get("xesam:artist").map(|v| &**v) {
+        Some(Value::Array(a)) => a.iter().filter_map(|v| v.downcast_ref::<String>().ok()).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    };
+    if artist.is_empty() {
+        title
+    } else {
+        format!("{title} by {artist}")
+    }
+}
+
+pub fn battery(sys: &Path) -> Res<String> {
+    let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+    let all = std::fs::read_dir(sys).map_err(|e| e.to_string())?.flatten().map(|e| e.path());
+    // Mice and headsets report batteries too; the laptop's own has no "Device" scope.
+    let own = all.filter(|d| read(d, "type") == "Battery" && read(d, "scope") != "Device");
+    let mut lines: Vec<String> = own
+        .map(|d| {
+            let state = match read(&d, "status").as_str() {
+                "Full" | "Not charging" => "plugged in".to_string(),
+                s => s.to_lowercase(),
+            };
+            format!("Battery {}%, {state}", read(&d, "capacity"))
+        })
+        .collect();
+    lines.sort();
+    if lines.is_empty() {
+        return Err("This computer has no battery.".into());
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The user's programs that use the most memory.
+pub fn running() -> Res<String> {
+    // SAFETY: neither call can fail.
+    let (me, page) = unsafe { (libc::getuid(), libc::sysconf(libc::_SC_PAGESIZE) as u64) };
+    let mut sum: HashMap<String, u64> = HashMap::new();
+    for p in std::fs::read_dir("/proc").map_err(|e| e.to_string())?.flatten() {
+        use std::os::unix::fs::MetadataExt;
+        let pid = p.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit());
+        if !pid || p.metadata().map_or(true, |m| m.uid() != me) {
+            continue;
+        }
+        let read = |f: &str| std::fs::read_to_string(p.path().join(f)).unwrap_or_default();
+        // Shared pages counted once per process would make browsers look several times bigger than they are.
+        let mem: Vec<u64> = read("statm").split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        let [_, all, shared, ..] = mem[..] else { continue };
+        *sum.entry(read("comm").trim().to_string()).or_default() += all.saturating_sub(shared) * page;
+    }
+    let mut l: Vec<_> = sum.into_iter().collect();
+    l.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let line = |(name, bytes): &(String, u64)| format!("{name}: {} MB", bytes / 1_000_000);
+    Ok(format!("Using the most memory:\n{}", l.iter().take(8).map(line).collect::<Vec<_>>().join("\n")))
+}
+
+impl Exec {
+    /// `change` is a percentage, relative or not.
+    pub async fn brightness(&mut self, change: Option<(i32, bool)>) -> Res<String> {
+        if let (true, Some((n, relative))) = (self.dry, change) {
+            return Ok(format!("[dry run] brightness {}{n}%", if relative { "by " } else { "" }));
+        }
+        let bus = self.bus().await?;
+        let number = |m: Message| m.body().deserialize::<i32>().map_err(|e| e.to_string());
+        let max = number(brightness(&bus, "brightnessMax", &()).await?)?;
+        if max <= 0 {
+            return Err("This screen's brightness cannot be changed.".into());
+        }
+        let mut now = number(brightness(&bus, "brightness", &()).await?)?;
+        if let Some((n, relative)) = change {
+            let part = (max as i64 * n as i64 / 100) as i32;
+            // Never fully dark: from the sofa that looks like a broken laptop.
+            now = (if relative { now + part } else { part }).clamp((max / 50).max(1), max);
+            brightness(&bus, "setBrightness", &(now,)).await?;
+        }
+        Ok(format!("Brightness {}%", (now as i64 * 100 + max as i64 / 2) / max as i64))
+    }
+
+    pub async fn media(&mut self, what: Media) -> Res<String> {
+        if self.dry {
+            return Ok(format!("[dry run] media {what:?}"));
+        }
+        let bus = self.bus().await?;
+        let m = bus
+            .call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ListNames", &())
+            .await
+            .map_err(|e| e.to_string())?;
+        let names: Vec<String> = m.body().deserialize().map_err(|e| e.to_string())?;
+        let mut players = Vec::new();
+        for n in names.into_iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
+            let s = player_property(&bus, &n, "PlaybackStatus").await;
+            let rank = match s.and_then(|v| String::try_from(v).ok()).as_deref() {
+                Some("Playing") => 0,
+                Some("Paused") => 1,
+                _ => 2,
+            };
+            players.push((rank, n));
+        }
+        players.sort();
+        let Some((rank, player)) = players.first() else { return Err("Nothing is playing.".into()) };
+        let method = match what {
+            Media::Now if *rank == 0 => return Ok(format!("Playing: {}", track(&bus, player).await)),
+            Media::Now => return Ok("Nothing is playing.".into()),
+            Media::Pause if *rank != 0 => return Ok("Nothing is playing.".into()),
+            Media::Play if *rank == 0 => return Ok(format!("Already playing: {}", track(&bus, player).await)),
+            Media::Pause => "Pause",
+            Media::Play => "Play",
+            Media::Toggle => "PlayPause",
+            Media::Next => "Next",
+            Media::Previous => "Previous",
+        };
+        bus.call_method(Some(player.as_str()), "/org/mpris/MediaPlayer2", Some(PLAYER), method, &())
+            .await
+            .map_err(|e| format!("The player did not react: {e}"))?;
+        if matches!(what, Media::Pause) {
+            return Ok("Paused".into());
+        }
+        // Players need a moment before they name the new track.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok(format!("{method}: {}", track(&bus, player).await).trim_end_matches([':', ' ']).to_string())
+    }
+
+    /// `later` leaves time for the answer to reach the phone first.
+    pub async fn power(&mut self, what: Power, later: bool) -> Res<String> {
+        let (method, doing) = match what {
+            Power::Sleep => ("Suspend", "Going to sleep"),
+            Power::Shutdown => ("PowerOff", "Shutting down"),
+            Power::Restart => ("Reboot", "Restarting"),
+        };
+        if self.dry {
+            return Ok(format!("[dry run] {method}"));
+        }
+        let sys = Connection::system().await.map_err(|e| format!("No system bus: {e}"))?;
+        let (path, manager) = ("/org/freedesktop/login1", "org.freedesktop.login1.Manager");
+        let can = sys.call_method(Some(LOGIN), path, Some(manager), format!("Can{method}").as_str(), &()).await;
+        let can: String = can.map_err(|e| e.to_string())?.body().deserialize().map_err(|e| e.to_string())?;
+        if can != "yes" {
+            return Err(format!("The system does not allow this right now ({can})."));
+        }
+        let go = async move { sys.call_method(Some(LOGIN), path, Some(manager), method, &(false,)).await };
+        if later {
+            tokio::task::spawn_local(async move {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                if let Err(e) = go.await {
+                    eprintln!("{method}: {e}");
+                }
+            });
+        } else {
+            go.await.map_err(|e| format!("That did not work: {e}"))?;
+        }
+        Ok(doing.into())
+    }
+
+    pub async fn clipboard(&mut self) -> Res<String> {
+        if self.dry {
+            return Ok("[dry run] clipboard text".into());
+        }
+        let m = klipper(&self.bus().await?, "getClipboardContents", &()).await?;
+        let text: String = m.body().deserialize().map_err(|e| e.to_string())?;
+        match text.len() {
+            0 => Err("The laptop's clipboard has no text.".into()),
+            n if n > MAX_CLIP => Err("The laptop's clipboard holds too much text to send.".into()),
+            _ => Ok(text),
+        }
+    }
+
+    pub async fn set_clipboard(&mut self, text: &str) -> Res<String> {
+        if self.dry {
+            return Ok(format!("[dry run] clipboard set, {} characters", text.chars().count()));
+        }
+        klipper(&self.bus().await?, "setClipboardContents", &(text,)).await?;
+        Ok("Copied to the laptop's clipboard".into())
+    }
+
+    pub async fn screenshot(&self, root: &Path, name: &str) -> Res<String> {
+        let file = root.join("data/screenshots").join(format!("{name}.png"));
+        if self.dry {
+            return Ok(format!("[dry run] screenshot {}", file.display()));
+        }
+        std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+        let mut c = std::process::Command::new("spectacle");
+        c.args(["--background", "--nonotify", "--fullscreen", "--output"]).arg(&file);
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        user_env(&mut c);
+        // It would save its window settings in the user's home folder otherwise.
+        for k in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
+            c.env(k, root.join("run/spectacle"));
+        }
+        let mut c = Command::from(c);
+        c.kill_on_drop(true);
+        let r = tokio::time::timeout(Duration::from_secs(15), c.status()).await;
+        if file.is_file() {
+            return Ok(format!("Saved {}", file.display()));
+        }
+        Err(match r {
+            Ok(Err(e)) => format!("Could not run spectacle: {e}"),
+            Err(_) => "The screenshot took too long.".into(),
+            _ => "Spectacle did not make a screenshot.".into(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batteries() {
+        let d = std::env::temp_dir().join(format!("linkagent-test-{}-battery", std::process::id()));
+        let put = |name: &str, all: &[(&str, &str)]| {
+            std::fs::create_dir_all(d.join(name)).unwrap();
+            all.iter().for_each(|(f, v)| std::fs::write(d.join(name).join(f), format!("{v}\n")).unwrap());
+        };
+        put("AC", &[("type", "Mains")]);
+        assert!(battery(&d).is_err());
+        put("mouse", &[("type", "Battery"), ("scope", "Device"), ("capacity", "5")]);
+        put("BAT0", &[("type", "Battery"), ("capacity", "83"), ("status", "Discharging")]);
+        assert_eq!(battery(&d).unwrap(), "Battery 83%, discharging");
+        std::fs::remove_dir_all(d).unwrap();
+        assert!(running().unwrap().lines().count() > 1);
+    }
+}

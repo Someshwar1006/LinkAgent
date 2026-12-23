@@ -12,11 +12,17 @@
 | M6, the same | 3.95 MB | 3 ms | 4.1 MB | 0 ms | 5 |
 | M7, the same (*) | 3.97 MB | 5 ms | 1.6 MB | 10 ms | 30 |
 | M8, the same, no sound playing | 4.17 MB | 3 ms | 3.9 MB | 0 ms | 5 |
+| M9, the same, over one hour | 4.16 MB | 44 ms | 3.9 MB at most | 0.2 ms | 4 |
 
 (*) Taken while another program filled the memory and the laptop was swapping, so memory, CPU and wake-ups are not
 comparable. Repeated at M8.
 
-The Android app is 1.80 MB at M8 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
+**One hour idle** (scenario 19, 24 December 2026, one phone paired, connected to a relay on the same machine): 10 ms of CPU
+and 250 wake-ups in 3600 seconds. The M9 row shows this per minute. At the end 1.4 MB was in memory and 0.4 MB swapped out;
+it never used more than 3.9 MB. The laptop was swapping for part of that hour, which lowers the first figure, so the highest
+one is the fair one to compare. The 24 hours on the phone are not measured yet: `phone-checks.md` says how.
+
+The Android app is 1.80 MB at M9 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
 
 M1 and M2 timed the very first start, which also creates the keys and files. From M3 on that is listed apart: it took
 88 to 414 ms in four runs, because it waits for the disk. Every later start takes a few milliseconds. The M3 memory figure is
@@ -24,3 +30,5 @@ for a local relay without TLS, and varied between 3.1 and 5.4 MB. Not measured y
 
 The idle figure is for an agent that has not shown a notification yet. Disk at M1: 970 MB toolchain, 992 MB build output, 2.5 MB everything else.
 The Android toolchain for M2 adds about 5 GB, and the virtual phone 4 to 5 GB more while it is installed.
+Disk at M9, without the virtual phone: 5.9 GB toolchain, 4.1 GB build output, 0.3 GB everything else. The first two are only
+for building.

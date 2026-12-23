@@ -19,15 +19,21 @@ COPY="$V/copy/a-folder-with a space/and-a-path-longer-than-a-unix-socket-address
 mkdir -p "$COPY/bin"; cp bin/linkagent "$COPY/bin/"; cp -P linkagent "$COPY/"
 
 dirs=("$HOME" /tmp /var/tmp /dev/shm)
+# The kernel puts no layer over a folder in which other programs have mounted something. Such a folder is shown empty
+# instead, which catches a write just as well.
+mkdir "$V/empty"; declare -A src
+for d in "${dirs[@]}"; do
+  if findmnt -rno TARGET | grep -q "^$d/"; then src[$d]="$V/empty"; echo "Note: other programs have mounts in $d, so the agent sees it empty"; else src[$d]=$d; fi
+done
 boxed() { # layer-name, command...
-  local layer="$V/$1" args=(--ro-bind / / --dev-bind /dev /dev --proc /proc) d n; shift
+  local layer="$V/layer-$1" args=(--ro-bind / / --dev-bind /dev /dev --proc /proc) d n; shift
   for d in "${dirs[@]}"; do
     n=${d//\//_}; mkdir -p "$layer/up/$n" "$layer/work/$n"
-    args+=(--overlay-src "$d" --overlay "$layer/up/$n" "$layer/work/$n" "$d")
+    args+=(--overlay-src "${src[$d]}" --overlay "$layer/up/$n" "$layer/work/$n" "$d")
   done
   bwrap "${args[@]}" --bind "$ROOT" "$ROOT" --die-with-parent --chdir "$ROOT" "$@"
 }
-written() { find "$V/$1/up" -mindepth 2 -printf '%P\n'; }
+written() { find "$V/layer-$1/up" -mindepth 2 -printf '%P\n'; }
 
 echo "Control: a deliberate write must be caught"
 boxed control sh -c 'echo x > "$HOME/.linkagent-canary"; echo x > /tmp/linkagent-canary' || { echo "  FAIL  sandbox did not start"; exit 1; }

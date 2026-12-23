@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . ./env.sh
-[ -x relay/node_modules/.bin/wrangler ] || tools/relay-setup.sh
+[ -x relay/node_modules/.bin/wrangler ] && [ -x .toolchain/node/bin/node ] || tools/relay-setup.sh
 w="$PWD/relay/node_modules/.bin/wrangler"
 cd relay
 if "$w" whoami 2>&1 | grep -qi 'not authenticated'; then "$w" login; fi

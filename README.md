@@ -261,7 +261,8 @@ under "Away from home". Then delete this folder. Nothing else was written on the
 What you added yourself also goes by hand: the firewall rule (see "The phone app"), the app on the phone, the Bluetooth
 pairing, and the Gemini key at https://aistudio.google.com/api-keys.
 
-To only free the space used for building, delete `.toolchain/` and `target/`; the agent keeps running.
+To only free the space used for building, delete `.toolchain/` and `target/`; the agent keeps running. The scripts in
+`tools/` download what they need again.
 
 ## Checks
 

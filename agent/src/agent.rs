@@ -335,8 +335,7 @@ impl Agent {
             None => all.remove(&key),
         };
         let p = self.paths.root.join("data/choices.json");
-        std::fs::write(p.with_extension("tmp"), serde_json::to_string_pretty(&all)?)?;
-        std::fs::rename(p.with_extension("tmp"), p)?;
+        crate::devices::replace(&p, &serde_json::to_vec_pretty(&all)?)?;
         Ok(before.is_some())
     }
 

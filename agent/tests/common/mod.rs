@@ -12,6 +12,7 @@ pub const WAIT: Duration = Duration::from_secs(2);
 
 pub struct Laptop {
     pub home: PathBuf,
+    exe: PathBuf,
     env: Vec<(String, String)>,
 }
 
@@ -29,13 +30,42 @@ impl Laptop {
         for (f, text) in files {
             std::fs::write(home.join("data").join(f), text).unwrap();
         }
-        let l = Laptop { home, env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let exe = env!("CARGO_BIN_EXE_linkagent").into();
+        let l = Laptop { home, exe, env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
         assert!(l.cli(&["start"]).contains("Started"));
         l
     }
+    /// Laid out like the real folder, so the agent has to find its data by itself. Not started.
+    pub fn folder(name: &str) -> Laptop {
+        let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("data")).unwrap();
+        // A link, because starting a program fails while any test still has it open for writing.
+        std::fs::hard_link(env!("CARGO_BIN_EXE_linkagent"), home.join("bin/linkagent")).unwrap();
+        std::os::unix::fs::symlink("bin/linkagent", home.join("linkagent")).unwrap();
+        std::fs::write(home.join("data/config.json"), r#"{"lan_port":0}"#).unwrap();
+        Laptop { exe: home.join("linkagent"), home, env: Vec::new() }
+    }
+    /// The same folder in another place, copied while the agent is stopped.
+    pub fn copy(&self, name: &str) -> Laptop {
+        let home = self.home.with_file_name(name);
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(Command::new("cp").arg("-a").arg(&self.home).arg(&home).status().unwrap().success());
+        Laptop { exe: home.join("linkagent"), home, env: self.env.clone() }
+    }
+    /// The port for phones, as the agent reports it.
+    pub fn port(&self) -> u16 {
+        let s = self.cli(&["status"]);
+        let (_, rest) = s.split_once("listening on port ").unwrap_or_else(|| panic!("{s}"));
+        rest.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
+    }
     pub fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_linkagent"));
-        c.args(args).env("LINKAGENT_HOME", &self.home).env("LINKAGENT_DRY_RUN", "1").envs(self.env.clone());
+        let mut c = Command::new(&self.exe);
+        c.args(args).env_remove("LINKAGENT_HOME").env("LINKAGENT_DRY_RUN", "1").envs(self.env.clone());
+        if !self.exe.starts_with(&self.home) {
+            c.env("LINKAGENT_HOME", &self.home);
+        }
         c
     }
     pub fn cli(&self, args: &[&str]) -> String {

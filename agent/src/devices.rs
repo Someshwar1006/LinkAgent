@@ -32,7 +32,7 @@ pub struct Devices {
 }
 
 /// Written beside the target and renamed, so a power cut leaves the old or the new file, never half of one.
-fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
+pub fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("new");
     let mut f = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
     f.write_all(data)?;

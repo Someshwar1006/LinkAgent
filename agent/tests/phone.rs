@@ -156,3 +156,63 @@ fn garbage_does_not_crash_it() {
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     assert!(result(c.ask(&say("volume 5"))).0);
 }
+
+/// Every file below `dir` with its content.
+fn files(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+    for f in std::fs::read_dir(dir).unwrap() {
+        let p = f.unwrap().path();
+        match p.is_dir() {
+            true => files(&p, out),
+            false => out.push((p.clone(), std::fs::read(&p).unwrap())),
+        }
+    }
+    out.sort();
+}
+
+/// Scenario 18: a copy somewhere else knows the same phones and reminders, and leaves the original alone.
+#[test]
+fn copied_folder() {
+    let old = Laptop::folder("copy-old");
+    assert!(old.cli(&["start"]).contains("Started"));
+    let (key, code) = old.paired("Note");
+    let ask = |port, text| result(Conn::open(connect(port), &key.private, &code.laptop).unwrap().ask(&say(text)));
+    assert!(ask(code.port, "remind me tomorrow at 9 to water the plants").0);
+    assert!(old.cli(&["stop"]).contains("Stopped"));
+    let mut before = Vec::new();
+    files(&old.home, &mut before);
+
+    // Copies often lose the folder's own protection, so each file has to be private by itself.
+    for (f, _) in &before {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions());
+        let ours = f.starts_with(old.home.join("data")) || f.starts_with(old.home.join("logs"));
+        assert!(!ours || f.ends_with("config.json") || mode & 0o077 == 0, "{} can be read by others", f.display());
+    }
+
+    let new = old.copy("copy new, with spaces");
+    assert!(new.cli(&["start"]).contains("Started"));
+    assert!(ask(new.port(), "reminders").1.contains("water the plants"));
+    assert!(ask(new.port(), "remind me tomorrow at 10 to feed the cat").0);
+    assert!(new.cli(&["reminders"]).contains("feed the cat"));
+    assert!(new.cli(&["stop"]).contains("Stopped"));
+    let mut after = Vec::new();
+    files(&old.home, &mut after);
+    assert!(before == after, "the copy changed the original");
+}
+
+/// As with two copies running at once.
+#[test]
+fn port_in_use() {
+    let l = Laptop::folder("port-in-use");
+    let other = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    std::fs::write(l.home.join("data/config.json"), format!("{{\"lan_port\":{port}}}")).unwrap();
+    assert!(l.cli(&["start"]).contains("Started"));
+    assert!(l.cli(&["pair", "--text"]).contains("in use"));
+    drop(other);
+    l.paired("Note");
+    assert_eq!(l.port(), port);
+    l.cli(&["stop"]);
+    let _other = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
+    assert!(l.cli(&["start"]).contains("Started"));
+    assert!(l.cli(&["status"]).contains(&format!("port {port} is taken")), "{}", l.cli(&["status"]));
+}

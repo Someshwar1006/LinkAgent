@@ -29,13 +29,11 @@ impl Seen {
         };
         let lines = text.lines().filter_map(|l| serde_json::from_str::<Line>(l).ok());
         let ids: HashMap<_, _> = lines.filter(|l| l.until > now).map(|l| (l.id, (l.until, None))).collect();
-        let tmp = path.with_extension("tmp");
         let all: String = ids
             .iter()
             .map(|(id, (until, _))| serde_json::to_string(&Line { id: id.clone(), until: *until }).unwrap_or_default() + "\n")
             .collect();
-        std::fs::write(&tmp, all)?;
-        std::fs::rename(tmp, &path)?;
+        crate::devices::replace(&path, all.as_bytes())?;
         Ok(Seen { path, ids })
     }
 

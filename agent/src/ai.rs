@@ -174,12 +174,8 @@ impl Ai {
     }
 
     fn save(&self, name: &str, v: &impl Serialize) {
-        let p = self.file(name);
-        let tmp = p.with_extension("tmp");
-        let r = serde_json::to_string_pretty(v)
-            .map_err(std::io::Error::from)
-            .and_then(|t| std::fs::write(&tmp, t))
-            .and_then(|_| std::fs::rename(tmp, p));
+        let text = serde_json::to_vec_pretty(v).map_err(std::io::Error::from);
+        let r = text.and_then(|t| crate::devices::replace(&self.file(name), &t));
         if let Err(e) = r {
             eprintln!("{name}: {e}");
         }

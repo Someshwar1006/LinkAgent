@@ -16,6 +16,11 @@ One thread sleeps until the local socket, the reminder timer or D-Bus wakes it. 
 - `paths.rs`: every written path derives from the folder the binary is in.
 
 - `lan.rs`, `devices.rs`: the encrypted local-network listener and the list of trusted phones. See `protocol.md`.
+- `relay.rs`: the one connection to the relay, only while a phone is paired.
+- `sound.rs`: live sound. The decoder is a second process of the same program, so a crash there ends only the sound.
+
+A crash anywhere else would stop the agent, because the binary is built without unwinding to stay small. So everything
+that reads what others send is tested with random and damaged input, and refuses numbers that a sum could not hold.
 
 The socket is readable by the owner only. Apps are started with the user's own environment, not the one from `env.sh`.
 
@@ -23,14 +28,14 @@ The socket is readable by the owner only. Apps are started with the user's own e
 | Crate | Why |
 |---|---|
 | tokio | event loop: socket, timer, signals, child processes on one thread |
-| zbus | D-Bus for notifications with buttons and the screen lock; pure Rust, so the binary stays static |
+| zbus | D-Bus for notifications with buttons and the screen lock; pure Rust, so the binary stays static. No call waits longer than five seconds |
 | futures-lite | reads zbus's signal stream (zbus already includes it) |
 | serde, serde_json | stored data, action log and socket protocol |
 | jiff | time zones and daylight saving |
 | libc | timerfd, flock, setsid, network addresses |
 | tokio-rustls | HTTPS for the AI request; the WebSocket library already includes it |
 | snow (in `core/`) | the Noise protocol; the same code runs on the phone |
-| opus-decoder | decodes the phone's sound; pure Rust without unsafe code, so the binary needs no C library. Small and young, so it is tested here with sound from the reference encoder and with damaged packets |
+| opus-decoder | decodes the phone's sound; pure Rust without unsafe code, so the binary needs no C library. Small and young: tested here with sound from the reference encoder and with 200,000 damaged packets. Version 0.1.1 crashes on one kind of damaged packet, so it runs in a process of its own (`sound.rs`) |
 | qrcodegen | draws the pairing code; no dependencies |
 | jni (in `phone/`) | lets the Android app call `core/` |
 | zxing core (app) | reads the pairing QR code. One library without dependencies. Google's ready-made scanner was tried first and dropped: it brings a usage-reporting component into the app |

@@ -188,6 +188,10 @@ fn ai_plan_needs_a_yes() {
     assert!(!ok && ask.is_none() && msg.contains("not able or allowed"), "{msg}");
     let usage = p.say("ai usage").1;
     assert!(usage.contains("Today: 2 of 200 requests, 642 tokens, 1 failed, 1 answered from memory"), "{usage}");
+    for f in ["ai-usage.json", "ai-cache.json"] {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&l.home.join("data").join(f).metadata().unwrap().permissions());
+        assert_eq!(mode & 0o077, 0, "{f}");
+    }
     let file = l.home.join(".env.local");
     for (mode, warns) in [(0o644, true), (0o600, false)] {
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();

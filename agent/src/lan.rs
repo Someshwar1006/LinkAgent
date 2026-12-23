@@ -164,6 +164,9 @@ impl Lan {
     pub fn state(&self) -> String {
         match &self.listener {
             Some(l) => format!("listening on port {}", l.local_addr().map(|a| a.port()).unwrap_or(0)),
+            None if self.complained => {
+                format!("closed, because port {} is taken. Is another copy of LinkAgent running?", self.port)
+            }
             None => "closed (no phone paired)".into(),
         }
     }
@@ -174,6 +177,7 @@ impl Lan {
         if !wanted {
             self.listener = None;
             self.announced = None;
+            self.complained = false;
         } else if self.listener.is_none() {
             match self.listen().await {
                 Ok(()) => self.complained = false,

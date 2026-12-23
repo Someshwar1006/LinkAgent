@@ -1,4 +1,6 @@
-# Protocol and threat model
+# Protocol
+
+What each kind of attacker can and cannot do is in `threat-model.md`.
 
 ## Pairing
 1. `linkagent pair` shows `LINKAGENT:1:<laptop public key>:<secret>:<port>:<addresses>` as a QR code. The secret is 32 random
@@ -26,8 +28,10 @@ the sender's clock, a lifetime and the message. The laptop refuses a command tha
 - already seen.
 
 Each refusal is logged, and the phone is told. The relay also deletes a message when its lifetime ends.
-This kind of sealing has no forward secrecy: somebody who recorded the relay's traffic and later steals a device's private
-key can read those old messages. Direct connections do not have this weakness.
+This kind of sealing is weaker than a live connection in two ways, both known properties of the Noise K pattern. Somebody
+who recorded the relay's traffic and later steals the receiver's private key can read those old messages (no forward secrecy).
+And whoever has the laptop's private key can also make messages to the laptop that seem to come from the phone.
+Direct connections have neither weakness.
 
 How it runs: one Cloudflare Worker with one small database per laptop. The laptop holds a WebSocket and says `ping` once a
 minute, which the relay answers without waking up. The phone makes ordinary HTTPS requests. The laptop needs the relay key
@@ -51,17 +55,9 @@ snoozed reminder, so it is never doubled. The laptop checks every field that a p
 The app tries the last address that worked, then looks for `LinkAgent-<id>` over mDNS. The id is the start of the laptop's
 public key. Avahi adds the laptop's host name to its answers, as it does for everything it announces.
 
-## Who can do what
-| Attacker | Can | Cannot |
-|---|---|---|
-| On your Wi-Fi | see that the devices talk, when and how much; block it; see the laptop's id and host name over mDNS | read or change commands, replay them, pair without the code |
-| Runs the relay, or broke into it | see which devices talk, when, how much and from which address; delay or drop messages; send empty pushes | read, change or invent messages; make a command run twice or late |
-| Saw the pairing code within two minutes | pair their own phone, which shows on the desktop and in `devices` | use the code after you did |
-| Has your unlocked phone | send every command the app can | use it after `revoke`, from the laptop or another phone; run a shell |
-| Has a copy of the laptop's folder | pretend to be the laptop, read reminders and logs | control a laptop |
-| Other programs running as you on the laptop | everything the agent can, because they are you | |
-
-Ten failed attempts from one address within a minute and that address is ignored for a minute. At most eight connections at once.
+## Limits against abuse
+Ten failed attempts from one address within a minute and that address is ignored for a minute. At most eight connections at once,
+and at most 60 log lines a minute about failures. A sentence may have 2,000 characters.
 The phone's private key is encrypted with a key held in Android's keystore and is excluded from backups.
 
 ## Questions, clipboard and files
@@ -89,6 +85,8 @@ The phone's private key is encrypted with a key held in Android's keystore and i
   encrypted frame is a zero byte and one Opus packet (20 ms, 48 kHz). Any other first byte means the phone ended it.
 - The laptop only speaks again to say why it stops. One stream at a time. Five seconds without a frame end it, and the
   phone gives up on a connection that acknowledges nothing for five seconds.
+- The agent hands each packet to a second process of the same program, which decodes it. If a damaged packet crashes the
+  decoder, only the sound ends.
 - `act` can say listen, which only shows a question on the phone, and unlisten.
 - The laptop waits for three packets (60 ms) before it plays, fills short gaps, and skips ahead when more than ten wait.
   With the buffers of both devices that should make roughly 0.2 seconds of delay. This is an estimate, not a measurement.

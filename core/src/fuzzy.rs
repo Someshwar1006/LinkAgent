@@ -74,8 +74,49 @@ fn word_score(q: &str, n: &str) -> f64 {
     }
 }
 
+/// "V" and "five" mean 5, as in the names of game sequels.
+fn number(w: &str) -> Option<&'static str> {
+    const N: [(&str, &str, &str); 10] = [
+        ("i", "one", "1"),
+        ("ii", "two", "2"),
+        ("iii", "three", "3"),
+        ("iv", "four", "4"),
+        ("v", "five", "5"),
+        ("vi", "six", "6"),
+        ("vii", "seven", "7"),
+        ("viii", "eight", "8"),
+        ("ix", "nine", "9"),
+        ("x", "ten", "10"),
+    ];
+    N.iter().find(|(r, s, _)| *r == w || *s == w).map(|x| x.2)
+}
+
+/// "gta5" as "gta 5".
+fn split_digits(s: &str) -> String {
+    let mut out = String::new();
+    let mut last = ' ';
+    for c in s.chars() {
+        if last.is_alphanumeric() && c.is_alphanumeric() && last.is_ascii_digit() != c.is_ascii_digit() {
+            out.push(' ');
+        }
+        out.push(c);
+        last = c;
+    }
+    out
+}
+
+/// Is `q` made of the first letters of neighbouring words, like "gta" in "Grand Theft Auto V"?
+fn initials(q: &str, n: &[String]) -> bool {
+    let len = q.chars().count();
+    len >= 2 && n.windows(len).any(|w| w.iter().zip(q.chars()).all(|(w, c)| w.starts_with(c)))
+}
+
 /// 0 to 100: how well a spoken-style query matches a display name.
 pub fn name_score(query: &str, name: &str) -> f64 {
+    score(query, name).max(score(&split_digits(query), name))
+}
+
+fn score(query: &str, name: &str) -> f64 {
     let (q, n) = (words(query), words(name));
     if q.is_empty() || n.is_empty() {
         return 0.0;
@@ -88,7 +129,11 @@ pub fn name_score(query: &str, name: &str) -> f64 {
     }
     let mut sum = 0.0;
     for w in &q {
-        let best = n.iter().map(|x| word_score(w, x)).fold(0.0, f64::max);
+        let same_number = |x: &String| number(w).unwrap_or(w) == number(x).unwrap_or(x);
+        let mut best = n.iter().map(|x| if same_number(x) { 1.0 } else { word_score(w, x) }).fold(0.0, f64::max);
+        if best < 0.92 && initials(w, &n) {
+            best = 0.92;
+        }
         if best == 0.0 {
             return 0.0;
         }
@@ -115,9 +160,23 @@ mod tests {
     fn names() {
         assert_eq!(name_score("firefox", "Firefox"), 100.0);
         assert!(name_score("firefix", "Firefox") > 70.0);
-        assert!(name_score("gta v", "Grand Theft Auto V") == 0.0);
         assert!(name_score("chrome", "Google Chrome") - name_score("chrome", "Chromium") < 15.0);
         assert_eq!(name_score("libre office", "LibreOffice"), 98.0);
         assert_eq!(name_score("banana", "Firefox"), 0.0);
+    }
+
+    #[test]
+    fn games() {
+        for q in ["gta v", "gta 5", "gta5", "GTAV", "gta five", "grand theft auto 5", "gta"] {
+            assert!(name_score(q, "Grand Theft Auto V") >= 62.0, "{q}");
+            assert!(name_score(q, "Grand Theft Auto V Legacy") >= 62.0, "{q}");
+        }
+        assert_eq!(name_score("gta v", "Grand Theft Auto IV"), 0.0);
+        assert_eq!(name_score("gta v", "Grand Theft Auto VI"), 0.0);
+        assert!(name_score("witcher 3", "The Witcher 3: Wild Hunt") >= 62.0);
+        assert!(name_score("cs2", "Counter-Strike 2") >= 62.0);
+        assert!(name_score("rdr2", "Red Dead Redemption 2") >= 62.0);
+        assert_eq!(name_score("half life 2", "Half-Life"), 0.0);
+        assert!(name_score("elden ring", "ELDEN RING") == 100.0);
     }
 }

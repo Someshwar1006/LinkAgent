@@ -161,7 +161,7 @@ impl Agent {
                     l => format!("Cancelled {} reminders", l.len()),
                 })
             }
-            Action::Open(name) => match apps::find(&name, &apps::installed()) {
+            Action::Open(name) => match apps::look_up(&name).await {
                 Found::One(app) => self.exec.open(&app),
                 Found::Many(l) => Err(format!("Which one? {}", l.join(", "))),
                 Found::None => Err(format!("No installed app matches \"{name}\".")),

@@ -4,6 +4,7 @@ mod autostart;
 mod daemon;
 mod devices;
 mod exec;
+mod games;
 mod lan;
 mod paths;
 mod relay;

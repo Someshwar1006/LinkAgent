@@ -12,6 +12,12 @@ pub struct App {
     pub terminal: bool,
 }
 
+impl App {
+    pub fn new(name: String, argv: Vec<String>) -> App {
+        App { name, generic: String::new(), argv, dir: None, terminal: false }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Found {
     One(App),
@@ -120,9 +126,21 @@ pub fn installed() -> Vec<App> {
             }
         }
     }
+    // After the desktop's own entries, so a game that has a shortcut there is listed once.
+    if let Some(h) = std::env::var_os("HOME") {
+        apps.extend(crate::games::installed(Path::new(&h)));
+    }
     let mut names = HashSet::new();
     apps.retain(|a| names.insert(a.name.to_lowercase()));
     apps
+}
+
+/// Everything installed, and Lutris only if nothing else matches, because asking it is slow.
+pub async fn look_up(query: &str) -> Found {
+    match find(query, &installed()) {
+        Found::None => find(query, &crate::games::lutris().await),
+        f => f,
+    }
 }
 
 pub fn find(query: &str, apps: &[App]) -> Found {

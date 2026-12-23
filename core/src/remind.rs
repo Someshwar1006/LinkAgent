@@ -49,14 +49,18 @@ impl Reminder {
     /// The time after the one at `due` has fired, or None for a one-shot reminder.
     /// A week of sleep gives one "missed" notice and not seven.
     pub fn after(&self, due: i64, now: &Zoned) -> Option<i64> {
-        Some(match *self.rule.as_ref()? {
+        let n = now.timestamp().as_second().max(due);
+        let next = match self.rule.as_ref()? {
             // Keep the original rhythm: 10:00, 10:45, 11:30 even if one fired late.
-            Rule::Interval { secs } => {
-                let n = now.timestamp().as_second().max(due);
-                due + ((n - due).div_euclid(secs) + 1) * secs
+            Rule::Interval { secs } if *secs > 0 => {
+                let times = (n.checked_sub(due)? / secs).checked_add(1)?;
+                due.checked_add(times.checked_mul(*secs)?)?
             }
-            ref rule => rule.next(&zoned(now.timestamp().as_second().max(due), now.time_zone())).timestamp().as_second(),
-        })
+            Rule::Interval { .. } => return None,
+            rule => rule.next(&zoned(n, now.time_zone())).timestamp().as_second(),
+        };
+        // Damaged data must neither crash a device nor make it ring forever.
+        (next > due).then_some(next)
     }
 
     /// The reminder that "Snooze" makes. Both devices derive the same id, so it is never doubled.
@@ -144,8 +148,14 @@ mod tests {
             every(Rule::Days { mask: 0, hour: 1, minute: 1 }),
             every(Rule::Days { mask: 1, hour: 24, minute: 0 }),
         ];
+        let now = at("2026-12-20T15:30:00[Asia/Kolkata]");
         for r in bad {
             assert!(!r.valid(), "{r:?}");
+            // Even so, neither device may crash on one or ring forever.
+            r.describe(&now);
+            for due in [r.due, i64::MIN, -1, 0, i64::MAX] {
+                assert!(r.after(due, &now).is_none_or(|n| n > due), "{r:?}");
+            }
         }
     }
 

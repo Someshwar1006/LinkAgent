@@ -120,8 +120,9 @@ thrown away.
 
 - Wrong keys, repeated, late and altered messages, wrong pairing secrets, removed phones, and strangers: tests in `core/` and
   `agent/tests/`.
-- Random and damaged input for everything that reads what others send. This found two crashes in December 2026: a reminder
-  "in 99999999999 days", now refused, and a damaged sound packet, which now ends only the sound.
+- Random and damaged input for everything that reads what others send. This found three crashes in December 2026: a reminder
+  "in 99999999999 days", now refused; a damaged sound packet, which now ends only the sound; and a damaged repeating
+  reminder, which the phone and the laptop now ignore.
 - Known security problems in the libraries: none on 24 December 2026, in 320 packages of `Cargo.lock` and
   `relay/package-lock.json` and the app's two libraries, looked up at https://osv.dev. `zvariant`, a part of the D-Bus
   library, is marked as moved: its code now lives in zbus 6.

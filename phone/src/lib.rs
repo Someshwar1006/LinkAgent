@@ -323,6 +323,8 @@ mod tests {
         let due = daily["r"]["due"].as_i64().unwrap();
         let next = v(json!({"op": "next", "r": daily["r"], "due": due, "tz": "Asia/Kolkata"}))["next"].as_i64().unwrap();
         assert!(next > due && next <= due + 2 * 86400);
+        let broken = json!({"id": "a", "text": "x", "due": due, "rule": {"Interval": {"secs": 0}}});
+        assert_eq!(v(json!({"op": "next", "r": broken, "due": due, "tz": ""}))["next"], Value::Null);
         // What the app sends and what the laptop reads are the same thing.
         let msg = json!({"t": "rem", "id": "x", "change": {"op": "add", "r": daily["r"]}});
         assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Rem { .. }));

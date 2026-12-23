@@ -141,7 +141,7 @@ fn command_and_answer() {
         assert!(p.ask(&p.letter(&format!("t{i}"), "volume 40", now(), 600)).0);
         eprintln!("there and back: {} ms", t.elapsed().as_millis());
     }
-    assert!(l.log().contains("\"source\":\"phone:Away\""));
+    assert!(l.log().contains("\"source\":\"phone:Away ("));
     // An answer is removed once the phone has confirmed it.
     let a = p.post("mail", 0, 600, &[]);
     assert!(p.read(a).is_empty());

@@ -2,16 +2,21 @@ package app.linkagent
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.Uri
+import android.provider.MediaStore
 import android.text.format.DateFormat
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -32,6 +37,13 @@ class Laptop private constructor(private val context: Context) {
 
     /** Set by the screen while it is visible: told how the laptop was last reached. */
     @Volatile var reached: ((Way) -> Unit)? = null
+
+    /** Set by the screen while it is visible: told about a file the laptop offers {id, name, size}. */
+    @Volatile var offered: ((JSONObject) -> Unit)? = null
+
+    /** Battery, volume and what is playing, when the laptop last said so. */
+    @Volatile var status = ""
+        private set
 
     private fun hasRelay() = store.laptop?.optJSONObject("relay") != null
     private fun said(w: Way) = w.also {
@@ -88,6 +100,10 @@ class Laptop private constructor(private val context: Context) {
         }
         if (r.getString("state") == "done" && r.has("name")) {
             store.laptop = l.put("relay", r.optJSONObject("relay")).put("name", r.getString("name"))
+            status = r.optString("status")
+            r.optJSONArray("offers")?.let { a ->
+                for (i in 0 until a.length()) a.getJSONObject(i).let { if (it.getBoolean("ready")) fetch(it) else offered?.invoke(it) }
+            }
         }
         return r
     }
@@ -220,7 +236,12 @@ class Laptop private constructor(private val context: Context) {
         fun tryDirect(search: Boolean): Boolean {
             val r = direct(e.id, e.said.takeIf { e.msg == null }, search, e.msg)
             when (r.getString("state")) {
-                "done" -> { said(Way.LOCAL); settle(e.id, r) }
+                "done" -> {
+                    said(Way.LOCAL)
+                    settle(e.id, r)
+                    // The answer may have been "yes, send that file": see what is ready to be fetched.
+                    if (e.msg?.getString("t") == "pick" && r.getBoolean("ok")) direct("", null, false)
+                }
                 "unreachable" -> return false
                 "unsure" -> { unsure = r.getString("msg"); return false }
                 else -> { said(Way.REFUSED); store.settle(e.id, false, r.getString("msg")) }
@@ -256,6 +277,84 @@ class Laptop private constructor(private val context: Context) {
             said(Way.NO_NETWORK)
             store.settle(e.id, false, unsure ?: "Not sent. This phone has no connection to the laptop or the relay.")
         }
+    }
+
+    private val fetching = Collections.synchronizedSet(HashSet<String>())
+
+    /** A file operation on the laptop's current address, off the main thread. Files never go through the relay. */
+    private fun file(op: String, vararg more: Pair<String, Any?>): JSONObject {
+        val l = store.laptop ?: throw IOException("No laptop is paired.")
+        if (!onLocalNetwork()) throw IOException("Files need the same Wi-Fi as the laptop.")
+        val r = Native.ask(op, "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to l.getJSONArray("addrs"),
+            "port" to l.getInt("port"), *more)
+        if (r.getString("state") != "done") throw IOException(r.getString("msg"))
+        return r
+    }
+
+    private fun transfer(said: String, job: (File) -> String) {
+        val e = entry(said)
+        store.add(e)
+        pool.execute {
+            val tmp = File.createTempFile("file", null, context.cacheDir)
+            try {
+                store.settle(e.id, true, job(tmp))
+            } catch (x: Exception) {
+                store.settle(e.id, false, x.message ?: "$x")
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+
+    /** Gets an offered file and puts it into this phone's Download folder. */
+    fun fetch(o: JSONObject) {
+        val id = o.getString("id")
+        if (!fetching.add(id)) return
+        val name = o.getString("name")
+        transfer(context.getString(R.string.file_get, name)) { tmp ->
+            try {
+                file("get", "id" to id, "size" to o.getLong("size"), "path" to tmp.path)
+                val v = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val r = context.contentResolver
+                val to = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw IOException("This phone could not save the file.")
+                try {
+                    r.openOutputStream(to)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                    r.update(to, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                } catch (x: Exception) {
+                    r.delete(to, null, null)
+                    throw x
+                }
+                context.getString(R.string.file_saved)
+            } finally {
+                fetching.remove(id)
+            }
+        }
+    }
+
+    fun decline(o: JSONObject) = pool.execute {
+        direct("", null, false, JSONObject().put("t", "drop").put("id", o.getString("id")).put("got", false))
+    }
+
+    fun sendFile(from: Uri, name: String) = transfer(context.getString(R.string.file_send, name)) { tmp ->
+        val input = context.contentResolver.openInputStream(from) ?: throw IOException("That file cannot be read.")
+        input.use { i ->
+            tmp.outputStream().use { o ->
+                val b = ByteArray(64 * 1024)
+                var n = 0L
+                while (true) {
+                    val k = i.read(b)
+                    if (k < 0) break
+                    n += k
+                    // Checked here too: not every app says how big its file is.
+                    if (n > MAX_FILE) throw IOException(context.getString(R.string.file_big))
+                    o.write(b, 0, k)
+                }
+            }
+        }
+        file("put", "id" to UUID.randomUUID().toString(), "name" to name, "path" to tmp.path).getString("msg")
     }
 
     private val following = AtomicBoolean()
@@ -299,6 +398,7 @@ class Laptop private constructor(private val context: Context) {
                 }
             }
             "pong" -> store.laptop?.let { l ->
+                status = m.optString("status")
                 store.laptop = l.put("addrs", m.getJSONArray("addrs")).put("port", m.getInt("port"))
                     .put("name", m.getString("name")).put("relay", m.optJSONObject("relay"))
             }
@@ -358,6 +458,7 @@ class Laptop private constructor(private val context: Context) {
         private const val AFTER = 10_000L
         /** Changes to reminders may wait a day in the relay (seconds). */
         private const val SYNC_TTL = 86_400L
+        const val MAX_FILE = 25L * 1024 * 1024
         val pool: ExecutorService = Executors.newCachedThreadPool()
         @Volatile private var it: Laptop? = null
         fun get(c: Context): Laptop = it ?: synchronized(this) { it ?: Laptop(c.applicationContext).also { l -> it = l } }

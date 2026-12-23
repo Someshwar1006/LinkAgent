@@ -8,11 +8,12 @@
 | M2, one phone paired | 2.28 MB | 72 ms | 4.2 MB | 0 ms | 1 |
 | M3, one phone paired, relay connected | 3.48 MB | 4 ms | 3.1 MB | 0 ms | 4 |
 | M4, the same | 3.56 MB | 8 ms | 5.5 MB | 0 ms | 4 |
+| M5, the same | 3.92 MB | 3 ms | 6.0 MB | 0 ms | 5 |
 
-The Android app is 1.64 MB at M4 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
+The Android app is 1.73 MB at M5 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
 
 M1 and M2 timed the very first start, which also creates the keys and files. From M3 on that is listed apart: it took
-88 to 354 ms in three runs, because it waits for the disk. Every later start takes a few milliseconds. The M3 memory figure is
+88 to 414 ms in four runs, because it waits for the disk. Every later start takes a few milliseconds. The M3 memory figure is
 for a local relay without TLS, and varied between 3.1 and 5.4 MB. Not measured yet: a deployed relay over TLS.
 
 The idle figure is for an agent that has not shown a notification yet. Disk at M1: 970 MB toolchain, 992 MB build output, 2.5 MB everything else.

@@ -5,9 +5,9 @@ Everything lives in this folder.
 
 ## Status
 
-Milestone 4: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
-anywhere through a small relay that you host for free. Reminders ring on both. Games, calls and audio come in later
-milestones. There is no AI yet.
+Milestone 5: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
+anywhere through a small relay that you host for free. Reminders ring on both. It opens apps and installed games,
+and can ask an AI about sentences it does not know. Phone alarms, calls and audio come in later milestones.
 
 ## Build and run
 
@@ -30,9 +30,18 @@ The first build downloads Rust (about 0.9 GB) into `.toolchain/`. Then:
 | `"remind me in an hour to take the food out"` | one reminder |
 | `"remind me every weekday 8am to stand up"` | a repeating one |
 | `"reminders"`, `"cancel the food reminder"` | list, cancel |
-| `"open firefox"` | starts the app; if two match it asks which |
+| `"open firefox"`, `"open gta v"` | starts the app, or a game installed with Steam, Heroic or Lutris |
 | `"volume up"`, `"volume 40"`, `"mute"` | sound |
+| `"brightness 60"`, `"dimmer"` | screen brightness |
+| `"pause"`, `"next song"`, `"what's playing"` | the music or video player |
+| `"battery"`, `"what's running"` | tells you |
+| `"take a screenshot"` | saves it in `data/screenshots/` |
+| `"send my clipboard to my phone"` | copies the laptop's clipboard to the phone |
+| `"send trip plan to my phone"` | finds the file in your folders and asks before sending |
 | `"lock"` | locks the screen |
+| `"sleep"`, `"shut down"`, `"restart"` | asks first |
+
+If two apps match, it asks which one and remembers the answer. `"forget chrome"` makes it ask again.
 
 Also: `./linkagent remind "in 1h" "text"`, `status`, `logs`, `stop`, `help`.
 `LINKAGENT_DRY_RUN=1 ./linkagent do "lock"` shows what would happen without doing it.
@@ -111,6 +120,31 @@ device care, then Battery), Background usage limits, and add LinkAgent to "Never
 LinkAgent, Battery, choose "Unrestricted". Names differ a little between Android versions. Do not use "Force stop":
 Android then cancels the app's alarms until you open it again.
 
+## Files
+
+- To the phone: `./linkagent send photo.jpg`, or say "send ... to my phone" on the phone. They land in its Download folder.
+- To the laptop: "Send a file to the laptop" in the app's menu, or "Share" in any app. They land in `data/received/`.
+- Both ways ask first. The limit is 25 MB, nothing is overwritten, and both devices must be on the same network:
+  the free relay is made for short messages, so files never go through it.
+
+## AI, only as a last resort (optional)
+
+Everything above works without AI. For other sentences, such as "organise my downloads folder by file type", the agent
+can ask Google's Gemini. Make a free key at https://aistudio.google.com/apikey and put it into `.env.local` in this folder:
+
+```
+GEMINI_API_KEY=your-key
+```
+
+- The AI can only suggest steps the agent already knows, plus sorting the loose files of Downloads, Desktop, Documents,
+  Pictures, Music or Videos into subfolders. You see the list, and nothing happens until you say yes.
+- `./linkagent undo` puts sorted files back. Files are only moved, never deleted or overwritten.
+- Only your sentence is sent, no file names or contents. On the free tier Google may use it to improve its products, so
+  do not put secrets in it.
+- `./linkagent ai-usage` shows how often it was asked. Repeated sentences are answered from memory.
+- Settings go in `data/config.json`, for example `{"ai": {"model": "gemini-3.5-flash-lite", "per_minute": 8, "per_day": 200}}`.
+  `{"ai": {"enabled": false}}` turns it off. Google shows your real limits at https://aistudio.google.com/rate-limit.
+
 ## Start at login (optional)
 
 ```bash
@@ -161,7 +195,8 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 ## Known limits
 
 - The laptop rings only while the agent runs. See "Start at login".
-- Steam games, brightness, media keys and the choose-one prompt come in milestone 5.
+- Brightness, clipboard and screenshots use KDE's own services, so they need KDE Plasma.
+- Voice input uses the phone's own speech recognition, which may send your voice to its maker.
 - The laptop cannot receive commands while it sleeps. They run if it wakes within 10 minutes, otherwise they expire.
 - `./linkagent tell` needs the relay, and a message still waiting for it is lost if the agent stops first.
 - A locked-out phone deletes its reminders when it next contacts the laptop or the relay. One that stays offline keeps ringing what it had.

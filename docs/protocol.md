@@ -63,3 +63,12 @@ public key. Avahi adds the laptop's host name to its answers, as it does for eve
 
 Ten failed attempts from one address within a minute and that address is ignored for a minute. At most eight connections at once.
 The phone's private key is encrypted with a key held in Android's keystore and is excluded from backups.
+
+## Questions, clipboard and files
+
+- A `result` may carry `ask`: an id, options and a time limit (5 minutes). The phone answers with `pick`. Only the phone
+  that was asked, or the laptop itself, can answer, and only once. One option means "really do this?".
+- `clip` sets the laptop's clipboard, up to 30 000 bytes. The text is never written to the log.
+- `put` sends one part of a file (45 000 bytes) at offset `at`; the first part creates it, the last one gives it its name.
+  Only the last part of the name is used. `pong` lists files offered to that phone, `get` fetches a part and `drop` ends
+  the offer. An offer lasts an hour. All four are refused when they come through the relay.

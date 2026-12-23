@@ -6,6 +6,12 @@ One thread sleeps until the local socket, the reminder timer or D-Bus wakes it. 
 - `intent.rs`, `timeparse.rs`: text to action. Phrases such as "lock" must match as a whole, so extra words never trigger an action by accident.
 - `exec.rs`: the only code that acts on the laptop. No shell.
 - `reminders.rs`: an append-only event log in `data/`, replayed at start. A reminder stays stored until its notification was accepted by the desktop.
+- `desktop.rs`: brightness, media, battery, clipboard, screenshots and power, through the desktop's D-Bus services.
+- `games.rs`: reads the lists that Steam, Heroic and Lutris keep, and starts games through them. Never writes there.
+- `ai.rs`: one HTTPS request to Gemini for a sentence nobody else understood. A step of its answer is either a sentence
+  that goes back through `intent.rs`, or a folder sort. Anything else throws the whole plan away.
+- `files.rs`: the folder sort. Which files move where is fixed before the question is asked, so what runs is what was shown.
+- `transfer.rs`: files to and from phones, in parts, local network only.
 - `daemon.rs`: a wall-clock `timerfd` that also wakes on clock changes and after resume.
 - `paths.rs`: every written path derives from the folder the binary is in.
 
@@ -22,6 +28,7 @@ The socket is readable by the owner only. Apps are started with the user's own e
 | serde, serde_json | stored data, action log and socket protocol |
 | jiff | time zones and daylight saving |
 | libc | timerfd, flock, setsid, network addresses |
+| tokio-rustls | HTTPS for the AI request; the WebSocket library already includes it |
 | snow (in `core/`) | the Noise protocol; the same code runs on the phone |
 | qrcodegen | draws the pairing code; no dependencies |
 | jni (in `phone/`) | lets the Android app call `core/` |

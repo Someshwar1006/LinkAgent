@@ -31,6 +31,15 @@
     <string name="clip_got">Copied to this phone\'s clipboard</string>
     <string name="clip_empty">There is no text on this phone\'s clipboard.</string>
     <string name="clip_big">That text is too long to send.</string>
+    <string name="share_label">Send to laptop</string>
+    <string name="file_pick">Send a file to the laptop</string>
+    <string name="file_send">Send %s to the laptop</string>
+    <string name="file_send_q">Send %1$s to %2$s?</string>
+    <string name="file_get">Get %s from the laptop</string>
+    <string name="file_get_q">Your laptop wants to send %s. Save it on this phone?</string>
+    <string name="file_yes">Save</string>
+    <string name="file_saved">Saved in this phone\'s Download folder</string>
+    <string name="file_big">That file is too big. The limit is 25 MB.</string>
     <string name="ai_usage">AI usage</string>
     <string name="reminders">Reminders</string>
     <string name="no_reminders">No reminders. Try “remind me at 6pm to call home”.</string>

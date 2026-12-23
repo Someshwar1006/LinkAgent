@@ -6,11 +6,14 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.text.format.DateUtils
+import android.text.format.Formatter
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.View
@@ -27,6 +30,7 @@ import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -90,6 +94,12 @@ class MainActivity : Activity() {
         if (store.laptop == null) return
         when (i.action) {
             SPEAK -> speak()
+            // Another app's "Share" button. Only content that app may hand out, never a path.
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val uri = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                if (uri?.scheme == "content") offerFile(uri)
+            }
             TYPE -> {
                 id<EditText>(R.id.input).requestFocus()
                 window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -106,6 +116,37 @@ class MainActivity : Activity() {
         try { startActivityForResult(i, 3) } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, R.string.no_speech, Toast.LENGTH_LONG).show()
         }
+    }
+
+    /** Asks before sending the file. */
+    private fun offerFile(uri: Uri) {
+        var name = "file"
+        var size = -1L
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+                if (it.moveToFirst()) {
+                    name = it.getString(0) ?: name
+                    if (!it.isNull(1)) size = it.getLong(1)
+                }
+            }
+        }
+        if (size > Laptop.MAX_FILE) return Toast.makeText(this, R.string.file_big, Toast.LENGTH_LONG).show()
+        val what = if (size < 0) name else "$name (${Formatter.formatShortFileSize(this, size)})"
+        AlertDialog.Builder(this).setMessage(getString(R.string.file_send_q, what, store.laptop?.getString("name")))
+            .setPositiveButton(R.string.send) { _, _ -> laptop.sendFile(uri, name) }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private val offers = HashSet<String>()
+
+    /** The laptop has a file for this phone. Leaving the question open asks again next time. */
+    private fun offered(o: JSONObject) {
+        if (isDestroyed || !offers.add(o.getString("id"))) return
+        val what = "${o.getString("name")} (${Formatter.formatShortFileSize(this, o.getLong("size"))})"
+        AlertDialog.Builder(this).setMessage(getString(R.string.file_get_q, what))
+            .setPositiveButton(R.string.file_yes) { _, _ -> laptop.fetch(o) }
+            .setNegativeButton(R.string.no) { _, _ -> laptop.decline(o) }
+            .setOnCancelListener { offers.remove(o.getString("id")) }.show()
     }
 
     private var asking: String? = null
@@ -126,6 +167,7 @@ class MainActivity : Activity() {
         super.onResume()
         store.changed = { runOnUiThread { refresh() } }
         laptop.reached = { w -> runOnUiThread { reached(w) } }
+        laptop.offered = { o -> runOnUiThread { offered(o) } }
         refresh()
         if (store.laptop != null) {
             check()
@@ -136,6 +178,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         store.changed = null
         laptop.reached = null
+        laptop.offered = null
         super.onPause()
     }
 
@@ -168,7 +211,8 @@ class MainActivity : Activity() {
     }
 
     private fun status(text: Int, color: Int) {
-        id<TextView>(R.id.status).setText(text)
+        val more = laptop.status.takeIf { color == R.color.good && it.isNotEmpty() }
+        id<TextView>(R.id.status).text = if (more == null) getString(text) else getString(text) + " · " + more
         id<View>(R.id.dot).background.mutate().setTint(getColor(color))
     }
 
@@ -265,6 +309,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        if (request == 4) return data?.data?.let(::offerFile) ?: Unit
         data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
             id<EditText>(R.id.input).apply { setText(it); setSelection(it.length) }
         }
@@ -299,6 +344,12 @@ class MainActivity : Activity() {
     private fun menu(anchor: View) = PopupMenu(this, anchor).run {
         menu.add(R.string.clip_send).setOnMenuItemClickListener { sendClipboard(); true }
         menu.add(R.string.clip_get).setOnMenuItemClickListener { laptop.send("send my clipboard to my phone"); true }
+        menu.add(R.string.file_pick).setOnMenuItemClickListener {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, 4)
+            true
+        }
         menu.add(R.string.ai_usage).setOnMenuItemClickListener { laptop.send("ai usage"); true }
         menu.add(R.string.repair).setOnMenuItemClickListener { show(true); true }
         menu.add(R.string.clear).setOnMenuItemClickListener {

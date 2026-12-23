@@ -1,6 +1,6 @@
 //! Small natural-time parser. Works on lower-case tokens, no network, no AI.
 use jiff::civil::{Date, Time, Weekday};
-use jiff::{ToSpan, Zoned};
+use jiff::{Span, ToSpan, Zoned};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,9 @@ pub enum When {
     Every(Rule),
 }
 
+/// The longest pause between two repetitions.
+pub const MAX_INTERVAL: i64 = 366 * 86400;
+
 const ALL: u8 = 0x7f;
 const WEEKDAYS: u8 = 0x1f;
 const WEEKEND: u8 = 0x60;
@@ -30,7 +33,10 @@ impl Rule {
     /// First occurrence strictly after `after`, in the time zone of `after`.
     pub fn next(&self, after: &Zoned) -> Zoned {
         match *self {
-            Rule::Interval { secs } => after.checked_add(secs.seconds()).unwrap_or_else(|_| after.clone()),
+            Rule::Interval { secs } => {
+                let span = Span::new().try_seconds(secs);
+                span.and_then(|s| after.checked_add(s)).unwrap_or_else(|_| after.clone())
+            }
             Rule::Days { mask, hour, minute } => {
                 let mut day = after.date();
                 for _ in 0..9 {
@@ -140,11 +146,20 @@ struct Dur {
 impl Dur {
     fn add(&mut self, n: f64, (d, s): (i64, i64)) {
         if d > 0 {
-            self.days += (n * d as f64) as i64;
-            self.secs += ((n * d as f64).fract() * 86400.0).round() as i64;
+            self.more((n * d as f64) as i64, ((n * d as f64).fract() * 86400.0).round() as i64);
         } else {
-            self.secs += (n * s as f64).round() as i64;
+            self.more(0, (n * s as f64).round() as i64);
         }
+    }
+
+    /// People type any number, so nothing here may overflow.
+    fn more(&mut self, days: i64, secs: i64) {
+        self.days = self.days.saturating_add(days);
+        self.secs = self.secs.saturating_add(secs);
+    }
+
+    fn after(self, now: &Zoned) -> Result<Zoned, jiff::Error> {
+        now.checked_add(Span::new().try_days(self.days)?)?.checked_add(Span::new().try_seconds(self.secs)?)
     }
 }
 
@@ -208,8 +223,7 @@ fn duration(t: &[&str]) -> Option<(Dur, usize)> {
                         None => 0,
                     }
                 } else if let Some(d) = r.first().and_then(|w| compact(w)) {
-                    out.days += d.days;
-                    out.secs += d.secs;
+                    out.more(d.days, d.secs);
                     1
                 } else {
                     0
@@ -408,8 +422,7 @@ pub fn parse(t: &[&str], now: &Zoned, start: bool) -> Option<Parsed> {
     if matches!(first, "in" | "after" | "within") || start {
         let skip = usize::from(matches!(first, "in" | "after" | "within"));
         if let Some((d, used)) = duration(&t[skip..]) {
-            let z = now.checked_add(d.days.days()).and_then(|z| z.checked_add(d.secs.seconds()));
-            return Some(match z {
+            return Some(match d.after(now) {
                 Ok(z) if z > *now => Ok((When::At(z), used + skip)),
                 _ => Err("That time is not valid.".into()),
             });
@@ -512,7 +525,7 @@ fn every(t: &[&str]) -> Option<Every> {
         Some((((n * d as f64) as i64, (n * s as f64) as i64), k + 1))
     });
     Some(match interval {
-        Some(((0, s), k)) if s >= 60 => Ok((Rule::Interval { secs: s }, None, k + 1)),
+        Some(((0, s), k)) if (60..=MAX_INTERVAL).contains(&s) => Ok((Rule::Interval { secs: s }, None, k + 1)),
         _ => Err("I can repeat every day, weekday, weekend, named weekdays, or every N minutes/hours.".into()),
     })
 }
@@ -728,5 +741,18 @@ mod tests {
         let z: Zoned = "2026-03-08T01:30:00[America/New_York]".parse().unwrap();
         let Some(Ok((When::At(x), _))) = parse(&["in", "1", "hour"], &z, true) else { panic!() };
         assert_eq!(x.timestamp().as_second() - z.timestamp().as_second(), 3600);
+    }
+
+    /// These used to crash instead of being refused.
+    #[test]
+    fn absurd_numbers() {
+        for s in
+            ["in 99999999999 days", "in 9999999999999999999999 hours", "in 8000 years", "1e300 weeks", "9223372036854775807s1h"]
+        {
+            assert!(!at(s).starts_with(|c: char| c.is_ascii_digit()), "{s}: {}", at(s));
+        }
+        for s in ["every 99999999999999 minutes", "every 1e300 hours", "every 9000 hours"] {
+            assert!(at(s).starts_with("error: I can repeat"), "{s}: {}", at(s));
+        }
     }
 }

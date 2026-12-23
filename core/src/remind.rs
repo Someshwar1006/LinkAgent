@@ -1,6 +1,6 @@
 //! Reminders as both devices see them. Each device keeps its own copy and rings from its own timer, so a
 //! reminder fires even when the network or the other device is down. The laptop's list is the reference.
-use crate::timeparse::{Rule, When};
+use crate::timeparse::{Rule, When, MAX_INTERVAL};
 use jiff::{tz::TimeZone, Timestamp, Zoned};
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,7 @@ impl Reminder {
         let id = !self.id.is_empty() && self.id.len() <= 64 && self.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         let rule = match self.rule {
             None => true,
-            Some(Rule::Interval { secs }) => (60..=366 * 86400).contains(&secs),
+            Some(Rule::Interval { secs }) => (60..=MAX_INTERVAL).contains(&secs),
             Some(Rule::Days { mask, hour, minute }) => mask & 0x7f != 0 && (0..24).contains(&hour) && (0..60).contains(&minute),
         };
         // Up to the year 9000, so that no later sum can overflow.

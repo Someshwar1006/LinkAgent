@@ -205,4 +205,37 @@ mod tests {
         assert_eq!(find("firefix", &apps), Found::One(app("Firefox")));
         assert_eq!(find("photoshop", &apps), Found::None);
     }
+
+    /// Any program can install such a file, so a broken one must not stop the agent.
+    #[test]
+    fn broken_files_do_no_harm() {
+        let good = "[Desktop Entry]\nType=Application\nName=Grün \"Wald\"\nGenericName=x\nExec=\"/usr/bin/a b\" --x=%c \\\\ %U\nPath=/\nTryExec=sh\n[Other]\nExec=y\n";
+        let steam = "\"AppState\"\n{\n\t\"appid\"\t\t\"271590\"\n\t\"name\"\t\t\"Größe \\\"V\\\"\"\n}\n";
+        assert!(parse(good).is_some());
+        let mut x = 0x1234_5678_9abc_def1u64;
+        let mut next = move |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            for text in [good, steam] {
+                let mut b = text.as_bytes().to_vec();
+                for _ in 0..1 + next(4) {
+                    let i = next(b.len());
+                    match next(3) {
+                        0 => b[i] = next(256) as u8,
+                        1 => b.truncate(i + 1),
+                        _ => b.insert(i, b"\"\\%=[]\n "[next(8)]),
+                    }
+                }
+                let s = String::from_utf8_lossy(&b);
+                if let Some(a) = parse(&s) {
+                    find("grün", &[a]);
+                }
+                crate::games::value(&s, "name");
+            }
+        }
+    }
 }

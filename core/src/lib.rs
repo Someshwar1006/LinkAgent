@@ -487,4 +487,40 @@ mod tests {
         frame[3] ^= 1;
         assert!(b.open::<ToLaptop>(&frame).is_err());
     }
+
+    /// A panic would stop the agent, or the app. Overflow counts as one in test builds.
+    #[test]
+    fn strange_input_does_no_harm() {
+        const WORDS: &str = "remind me in at on every next to 5 5pm 25:61 12:60am 0 -1 99999999999999999999 1e9 ½ 𝟝 half an a \
+            hour minutes days weeks years weekday monday tomorrow tonight noon 31 30th february feb 2026-02-30 29.02 and until \
+            open volume brightness up down set cancel reminder reminders all send file phone clipboard \
+            İİİ ß ﬁn \u{0} \u{202e} a.m p.m % \"\" … ' 🙂 é : / 4294967296 256 101 0x10 please hey can you";
+        let words: Vec<&str> = WORDS.split(' ').filter(|w| !w.is_empty()).collect();
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let zones = ["Asia/Kolkata", "America/New_York", "Pacific/Apia", "UTC"];
+        for _ in 0..20_000 {
+            let mut s = String::new();
+            for _ in 0..next(12) {
+                s += words[next(words.len())];
+                // Mostly spaces, sometimes glued together or cut anywhere.
+                s += ["", " ", " ", " ", " ", "\n", "-"][next(7)];
+            }
+            let at = [0, 951_782_400, 1_774_746_000, 4_102_444_799, next(1 << 32) as i64][next(5)];
+            let now = remind::zoned(at, &jiff::tz::TimeZone::get(zones[next(4)]).unwrap());
+            if let intent::Intent::Do(intent::Action::Remind { when, text }) = intent::parse(&s, &now) {
+                let r = remind::Reminder::new("0".repeat(32), text, when, &now);
+                let _ = (r.valid(), r.describe(&now), r.after(at, &now));
+            }
+            let _ = intent::parse_when(&s, &now);
+            let _ = (PairCode::decode(&s), PairCode::decode(&format!("LINKAGENT:1:{s}")), unhex(&s), unbase64(&s));
+            let _ = mail::unpack(s.as_bytes());
+        }
+        assert!(matches!(intent::parse(&"a".repeat(60_000), &jiff::Zoned::now()), intent::Intent::Ask(_)));
+    }
 }

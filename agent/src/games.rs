@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 /// The value of the first `"key"  "value"` line in one of Steam's text files.
-fn value(text: &str, key: &str) -> Option<String> {
+pub fn value(text: &str, key: &str) -> Option<String> {
     values(text, key).into_iter().next()
 }
 

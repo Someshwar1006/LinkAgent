@@ -90,7 +90,13 @@ fn clean(word: &str) -> String {
     }
 }
 
+/// Longer than any sensible sentence, and short enough that comparing it with every app's name takes no time.
+const MAX: usize = 2000;
+
 pub fn parse(input: &str, now: &Zoned) -> Intent {
+    if input.len() > MAX {
+        return ask("That is too long for a command.");
+    }
     let mut raw: Vec<&str> = input.split_whitespace().filter(|w| !clean(w).is_empty()).collect();
     let mut low: Vec<String> = raw.iter().map(|w| clean(w)).collect();
     loop {

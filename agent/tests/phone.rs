@@ -2,7 +2,9 @@
 mod common;
 use common::*;
 use linkagent_core::client::{dial, pair, Conn};
-use linkagent_core::{generate, random, Error, PairCode, ToLaptop, ToPhone};
+use linkagent_core::remind::{Change, Reminder};
+use linkagent_core::timeparse::Rule;
+use linkagent_core::{generate, random, Error, Kind, PairCode, ToLaptop, ToPhone};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -215,4 +217,68 @@ fn port_in_use() {
     let _other = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
     assert!(l.cli(&["start"]).contains("Started"));
     assert!(l.cli(&["status"]).contains(&format!("port {port} is taken")), "{}", l.cli(&["status"]));
+}
+
+/// A phone that was paired and then taken over sends whatever it likes. The agent may refuse it, but must not stop.
+/// Test builds treat an overflow as a crash, so this finds more than the release build would show.
+#[test]
+fn a_hostile_phone_cannot_stop_it() {
+    let l = Laptop::start("hostile");
+    let (key, code) = l.paired("Evil");
+    let open = || Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let long = "é".repeat(15_000);
+    let texts = ["", " ", "a", "../..", "\u{0}\n", "ä-ö", long.as_str()];
+    let mut n = 0;
+    let mut id = || {
+        n += 1;
+        format!("h{n}")
+    };
+    let mut c = open();
+    let nums = [i64::MIN, -1, 0, 1, 60, 221_845_391_999, i64::MAX];
+    // Every number and every text, each with two different partners.
+    for shift in [0, 3] {
+        for (i, t) in texts.iter().enumerate() {
+            let num = nums[(i + shift) % nums.len()];
+            let (text, big) = (t.to_string(), num as u64);
+            let r = Reminder { id: text.clone(), text: text.clone(), due: num, rule: None };
+            let every = |rule| Reminder { id: format!("r{num}"), text: "x".into(), due: num, rule: Some(rule) };
+            let interval = every(Rule::Interval { secs: num });
+            let days = every(Rule::Days { mask: num as u8, hour: num as i8, minute: num as i8 });
+            let all = [
+                ToLaptop::Do { id: id(), at: num, text: text.clone() },
+                ToLaptop::Do { id: id(), at: num, text: format!("remind me in {num} days to x") },
+                ToLaptop::Do { id: id(), at: num, text: format!("volume {num}") },
+                ToLaptop::Ping { id: text.clone() },
+                ToLaptop::Rem { id: id(), change: Change::Add { r } },
+                ToLaptop::Rem { id: id(), change: Change::Add { r: interval } },
+                ToLaptop::Rem { id: id(), change: Change::Add { r: days } },
+                ToLaptop::Rem { id: id(), change: Change::Done { rid: format!("r{num}"), due: num } },
+                ToLaptop::Rem { id: id(), change: Change::Snooze { rid: format!("r{num}"), due: num, until: num } },
+                ToLaptop::Rem { id: id(), change: Change::Cancel { rid: text.clone() } },
+                ToLaptop::Sync { id: id() },
+                ToLaptop::Pick { id: id(), ask: text.clone(), n: Some(num as usize) },
+                ToLaptop::Clip { id: id(), text: text.clone() },
+                ToLaptop::Put { id: id(), name: text.clone(), size: big, at: 0, data: "AAAA".into() },
+                ToLaptop::Put { id: id(), name: text.clone(), size: 3, at: big, data: "AAAA".into() },
+                ToLaptop::Get { id: text.clone(), at: big },
+                ToLaptop::Drop { id: text.clone(), got: false },
+                ToLaptop::Said { id: id(), text: text.clone() },
+                ToLaptop::Quiet { id: text.clone() },
+                ToLaptop::Sound { id: text.clone(), name: text.clone(), channels: num as u8 },
+            ];
+            for m in &all {
+                let sound = matches!(m, ToLaptop::Sound { .. });
+                if c.ask(m).is_err() || sound {
+                    c = open();
+                }
+            }
+        }
+    }
+    // Held back until somebody decides, so nobody waits for an answer.
+    for t in ["", long.as_str()] {
+        let _ = c.ask(&ToLaptop::Ringing { id: t.into(), name: t.into(), kind: Kind::Call, snooze: true });
+        c = open();
+    }
+    assert!(l.cli(&["status"]).contains("Running"), "{}", l.output());
+    assert!(l.cli(&["do", "volume 30"]).contains("volume 0.30"));
 }

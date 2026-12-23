@@ -115,8 +115,12 @@ impl Drop for Laptop {
         self.cli(&["stop"]);
         let log = std::fs::read_to_string(self.home.join("logs/agent.log")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&self.home);
-        if !std::thread::panicking() {
-            assert!(!log.contains("panicked"), "the agent crashed:\n{log}");
+        if let Some((_, crash)) = log.split_once("panicked") {
+            let crash: String = crash.chars().take(500).collect();
+            match std::thread::panicking() {
+                true => eprintln!("the agent crashed: {crash}"),
+                false => panic!("the agent crashed: {crash}"),
+            }
         }
     }
 }

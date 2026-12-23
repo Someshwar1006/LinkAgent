@@ -169,7 +169,7 @@ impl Transfers {
             }
         };
         let b = unbase64(data).map_err(|e| e.to_string())?;
-        let end = at + b.len() as u64;
+        let end = at.saturating_add(b.len() as u64);
         if u.at != at || u.size != size || end > size || (b.is_empty() && size > 0) {
             return Err("The parts of the file do not fit together. Send it again.".into());
         }

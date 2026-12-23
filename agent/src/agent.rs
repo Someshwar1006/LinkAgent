@@ -287,7 +287,8 @@ impl Agent {
     async fn pick(&mut self, ask: &str, n: Option<usize>, source: &str, now: &Zoned) -> Reply {
         let found = self.waiting.iter().position(|w| w.ask.id == ask && (w.source == source || source == "cli"));
         let w = found.map(|i| self.waiting.remove(i)).filter(|w| w.ask.until > now.timestamp().as_second());
-        let input = format!("answer to question {ask}: {}", n.map_or("no".into(), |n| (n + 1).to_string()));
+        let short: String = ask.chars().take(40).collect();
+        let input = format!("answer to question {short}: {}", n.map_or("no".into(), |n| n.saturating_add(1).to_string()));
         let res = match (w, n) {
             (None, _) => Err("That question is no longer open. Nothing was done.".to_string()),
             (Some(_), None) => Ok(Outcome::Done("OK, nothing was done.".into())),

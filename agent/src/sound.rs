@@ -1,11 +1,18 @@
-//! Plays live sound from a phone through PipeWire's own pw-cat. Nothing is stored.
+//! Plays live sound from a phone. The packets are decoded in a process of its own: a decoder is the most intricate
+//! thing here that reads what a phone sends, and if a damaged packet makes it crash, only the sound ends.
+//! PipeWire's own pw-cat then plays it. Nothing is stored.
+use crate::exec::user_env;
 use opus_decoder::OpusDecoder;
 use std::collections::VecDeque;
-use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd};
+use std::process::{ExitCode, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::time::timeout;
 
 const RATE: u32 = 48_000;
 /// Packets collected before playing starts, against uneven arrival. The phone sends one every 20 ms.
@@ -14,52 +21,108 @@ const START: usize = 3;
 const MOST: usize = 10;
 /// Gaps up to this many packets are filled in. After that it waits for sound again.
 const FILL: u32 = 10;
+/// With its length in front a packet still fits what a pipe takes completely or not at all. Real ones are far smaller.
+const MAX_PACKET: usize = libc::PIPE_BUF - 2;
+/// Packets in a row that the decoder does not take before it counts as stuck. About five seconds.
+const STUCK: u32 = 250;
 
 pub struct Player {
-    packets: SyncSender<Vec<u8>>,
+    decoder: Child,
+    packets: Option<ChildStdin>,
+    /// None in a dry run.
+    speaker: Option<Child>,
+    refused: u32,
 }
 
-fn pw_cat(channels: u8) -> Result<Child, String> {
+/// Starts pw-cat. Also returns the end of the pipe that takes the sound.
+fn pw_cat(channels: u8) -> Result<(Child, Stdio), String> {
     let n = channels.to_string();
-    let args = ["--playback", "--raw", "--rate", "48000", "--format", "s16", "--latency", "20ms", "--channels", &n, "-"];
-    let c = Command::new("pw-cat").args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    let c = c.map_err(|e| format!("Could not start pw-cat, which belongs to PipeWire: {e}"))?;
-    if let Some(p) = &c.stdin {
-        // About 40 ms. The default would hold half a second.
-        // SAFETY: only sets the size of a pipe that we own.
-        unsafe { libc::fcntl(p.as_raw_fd(), libc::F_SETPIPE_SZ, 4096 * channels as i32) };
-    }
-    Ok(c)
+    let mut c = std::process::Command::new("pw-cat");
+    c.args(["--playback", "--raw", "--rate", "48000", "--format", "s16", "--latency", "20ms", "--channels", &n, "-"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    user_env(&mut c);
+    let no = |e: io::Error| format!("Could not start pw-cat, which belongs to PipeWire: {e}");
+    let mut c = Command::from(c).kill_on_drop(true).spawn().map_err(no)?;
+    let to = c.stdin.take().ok_or("pw-cat takes no sound.")?;
+    // About 40 ms. The default would hold half a second.
+    // SAFETY: only sets the size of a pipe that we own.
+    unsafe { libc::fcntl(to.as_raw_fd(), libc::F_SETPIPE_SZ, 4096 * channels as i32) };
+    Ok((c, to.try_into().map_err(no)?))
 }
 
 impl Player {
     pub fn start(channels: u8, dry: bool) -> Result<Player, String> {
-        let decoder = OpusDecoder::new(RATE, channels.into()).map_err(|_| "That kind of sound cannot be played.")?;
-        let child = if dry { None } else { Some(pw_cat(channels)?) };
-        let (packets, rx) = sync_channel(50);
-        // A thread of its own, because decoding and the pipe set their own pace. It ends with the Player.
-        std::thread::spawn(move || {
-            let mut child = child;
-            let out: Box<dyn Write> = match child.as_mut().and_then(|c| c.stdin.take()) {
-                Some(p) => Box::new(p),
-                None => Box::new(std::io::sink()),
-            };
-            let (played, filled) = play(rx, decoder, channels.into(), out);
-            if let Some(mut c) = child {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-            if dry {
-                println!("[dry run] sound: {played} packets played, {filled} filled in");
-            }
-        });
-        Ok(Player { packets })
+        if !matches!(channels, 1 | 2) {
+            return Err("That kind of sound cannot be played.".into());
+        }
+        let (speaker, out) = if dry { (None, Stdio::null()) } else { pw_cat(channels).map(|(c, out)| (Some(c), out))? };
+        // This very program, even if its file was replaced by a newer one meanwhile.
+        let mut c = Command::new("/proc/self/exe");
+        c.args(["decode-sound", &channels.to_string()]).stdin(Stdio::piped()).stdout(out).kill_on_drop(true);
+        let mut decoder = c.spawn().map_err(|e| format!("Could not start the decoder: {e}"))?;
+        Ok(Player { packets: decoder.stdin.take(), decoder, speaker, refused: 0 })
     }
 
-    /// Dropped if the player cannot keep up; late sound is of no use.
-    pub fn play(&self, packet: Vec<u8>) {
-        let _ = self.packets.try_send(packet);
+    /// Returns false when nothing can be played any more. A packet that there is no room for is dropped, because late
+    /// sound is of no use.
+    pub async fn play(&mut self, packet: &[u8]) -> bool {
+        let Some(to) = self.packets.as_mut().filter(|_| packet.len() <= MAX_PACKET) else { return true };
+        let mut b = (packet.len() as u16).to_be_bytes().to_vec();
+        b.extend_from_slice(packet);
+        match timeout(Duration::from_millis(20), to.write(&b)).await {
+            Ok(r) => {
+                self.refused = 0;
+                r.is_ok()
+            }
+            Err(_) => {
+                self.refused += 1;
+                self.refused < STUCK
+            }
+        }
     }
+
+    pub async fn finish(mut self) {
+        // First, so that it is silent at once.
+        if let Some(c) = &mut self.speaker {
+            let _ = c.kill().await;
+        }
+        drop(self.packets.take());
+        if timeout(Duration::from_secs(1), self.decoder.wait()).await.is_err() {
+            let _ = self.decoder.kill().await;
+        }
+    }
+}
+
+/// The process that `Player` starts: packets come in, each after its length, and sound goes out.
+pub fn decode(channels: &str) -> ExitCode {
+    // An ordinary exit instead of a crash with a memory dump. The agent sees that the pipe is closed.
+    std::panic::set_hook(Box::new(|p| {
+        let at = p.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
+        eprintln!("sound: the decoder gave up on a damaged packet{at}");
+        std::process::exit(1)
+    }));
+    let Some(channels) = channels.parse().ok().filter(|n| matches!(n, 1 | 2)) else { return ExitCode::FAILURE };
+    let Ok(decoder) = OpusDecoder::new(RATE, channels) else { return ExitCode::FAILURE };
+    // Not through io::stdout(), which would hold sound back.
+    let Ok(out) = io::stdout().as_fd().try_clone_to_owned().map(File::from) else { return ExitCode::FAILURE };
+    let (tx, rx) = sync_channel(50);
+    // A thread of its own, because the speaker sets the pace of the other one.
+    std::thread::spawn(move || {
+        let mut from = io::stdin().lock();
+        let mut n = [0; 2];
+        while from.read_exact(&mut n).is_ok() {
+            let mut p = vec![0; u16::from_be_bytes(n) as usize];
+            if from.read_exact(&mut p).is_err() {
+                break;
+            }
+            let _ = tx.try_send(p);
+        }
+    });
+    let (played, filled) = play(rx, decoder, channels, out);
+    if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
+        eprintln!("[dry run] sound: {played} packets played, {filled} filled in");
+    }
+    ExitCode::SUCCESS
 }
 
 fn play(rx: Receiver<Vec<u8>>, mut decoder: OpusDecoder, channels: usize, mut out: impl Write) -> (u32, u32) {
@@ -122,8 +185,7 @@ fn play(rx: Receiver<Vec<u8>>, mut decoder: OpusDecoder, channels: usize, mut ou
         };
         let bytes: Vec<u8> = pcm[..(n * channels).min(pcm.len())].iter().flat_map(|s| s.to_le_bytes()).collect();
         if out.write_all(&bytes).is_err() {
-            // pw-cat is gone. The packets still have to be taken until the phone is told.
-            while rx.recv().is_ok() {}
+            // The speaker is gone, and this process with it. That is how the agent notices.
             return (played, filled);
         }
     }
@@ -181,5 +243,51 @@ mod tests {
             assert!((215..=225).contains(&ups), "{ups} periods with {channels} channels");
             assert!(mid.iter().any(|s| *s > 2000), "loud enough");
         }
+    }
+
+    /// Slow, and only worth running for a new version of the decoder:
+    /// cargo test --release -p linkagent --bin linkagent damaged -- --ignored --nocapture
+    /// It may give up on a damaged packet (0.1.1 does, see tests/sound.rs), but it must never hang.
+    #[test]
+    #[ignore]
+    fn damaged_packets() {
+        std::panic::set_hook(Box::new(|_| {}));
+        let real: [&[u8]; 2] = [include_bytes!("../tests/music.packets"), include_bytes!("../tests/voice.packets")];
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as usize
+        };
+        let (mut gave_up, mut slowest) = (0, Duration::ZERO);
+        for channels in [1, 2] {
+            let mut d = OpusDecoder::new(RATE, channels).unwrap();
+            let mut pcm = vec![0i16; 5760 * channels];
+            for round in 0..100_000 {
+                let mut p: Vec<u8> = if round % 2 == 0 {
+                    (0..next() % 300).map(|_| next() as u8).collect()
+                } else {
+                    let r = real[next() % 2];
+                    let at = next() % (r.len() - 400);
+                    r[at..at + 1 + next() % 399].to_vec()
+                };
+                if round % 3 == 0 && !p.is_empty() {
+                    let i = next() % p.len();
+                    p[i] ^= 1 << (next() % 8);
+                }
+                let t = std::time::Instant::now();
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.decode(&p, &mut pcm, false))) {
+                    Ok(r) => assert!(r.unwrap_or(0) <= 5760),
+                    Err(_) => {
+                        gave_up += 1;
+                        d = OpusDecoder::new(RATE, channels).unwrap();
+                    }
+                }
+                slowest = slowest.max(t.elapsed());
+            }
+        }
+        println!("gave up {gave_up} times in 200000, slowest packet {slowest:?}");
+        assert!(slowest < Duration::from_secs(1));
     }
 }

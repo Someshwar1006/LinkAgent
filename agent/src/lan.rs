@@ -369,28 +369,45 @@ impl Shared {
 
     /// Plays live sound until either side stops it. Returns how it ended.
     async fn sound(&self, s: &mut TcpStream, ch: &mut Channel, key: &Key, channels: u8, stop: &Notify) -> String {
-        let player = match Player::start(channels, self.dry) {
-            Ok(p) => p,
-            Err(e) => {
-                let _ = tell(s, ch, &ToPhone::Result { id: String::new(), ok: false, msg: e.clone(), ask: None }).await;
-                return e;
+        let (ok, why, told) = match Player::start(channels, self.dry) {
+            Err(e) => (false, e, false),
+            Ok(mut player) => {
+                let r = self.listen_to(s, ch, key, &mut player, stop).await;
+                player.finish().await;
+                r
             }
         };
+        if !told {
+            let m = ToPhone::Result { id: String::new(), ok, msg: why.clone(), ask: None };
+            let _ = timeout(HANDSHAKE, tell(s, ch, &m)).await;
+        }
+        why
+    }
+
+    /// How it ended: whether that is fine, why, and whether the phone knows already or cannot be told.
+    async fn listen_to(
+        &self,
+        s: &mut TcpStream,
+        ch: &mut Channel,
+        key: &Key,
+        player: &mut Player,
+        stop: &Notify,
+    ) -> (bool, String, bool) {
         loop {
             let frame = tokio::select! {
                 f = timeout(SOUND_GAP, recv(s)) => f,
-                _ = stop.notified() => {
-                    let msg = "Stopped on the laptop.".to_string();
-                    let _ = timeout(HANDSHAKE, tell(s, ch, &ToPhone::Result { id: String::new(), ok: true, msg: msg.clone(), ask: None })).await;
-                    return msg;
-                }
+                _ = stop.notified() => return (true, "Stopped on the laptop.".into(), false),
             };
-            let Ok(Ok(frame)) = frame else { return "The connection to the phone was lost.".into() };
-            let Ok(plain) = ch.open_raw(&frame) else { return "The connection to the phone was damaged.".into() };
+            let Ok(Ok(frame)) = frame else { return (false, "The connection to the phone was lost.".into(), true) };
+            let Ok(plain) = ch.open_raw(&frame) else { return (false, "The connection to the phone was damaged.".into(), true) };
             match plain.split_first() {
-                Some((&SOUND, packet)) if self.device(key).is_some() => player.play(packet.to_vec()),
-                Some((&SOUND, _)) => return "This phone was removed.".into(),
-                _ => return "Stopped on the phone.".into(),
+                Some((&SOUND, _)) if self.device(key).is_none() => return (false, "This phone was removed.".into(), true),
+                Some((&SOUND, packet)) => {
+                    if !player.play(packet).await {
+                        return (false, "The laptop could not play the sound any more.".into(), false);
+                    }
+                }
+                _ => return (true, "Stopped on the phone.".into(), true),
             }
         }
     }

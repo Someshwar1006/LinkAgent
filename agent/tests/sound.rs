@@ -75,3 +75,23 @@ fn live_sound() {
     });
     until("ended", || l.log().contains("This phone was removed."));
 }
+
+/// A packet that the decoder (opus-decoder 0.1.1) crashes on, because it believes a length inside without checking.
+/// Should a later version cope with it, this test needs another way to end the decoder.
+#[test]
+fn a_damaged_packet_only_ends_the_sound() {
+    let l = Laptop::start("sound-damaged");
+    let (key, code) = l.paired("Note");
+    let conn = || Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let bad = [112, 33, 53, 241, 178, 153, 46, 204, 143, 68, 90, 140, 67, 197, 86, 238, 175];
+    let mut first = vec![0, bad.len() as u8];
+    first.extend(bad);
+    let r = conn().stream("s1", "Microphone", 1, &mut first.chain(Mic { left: 500, buf: Vec::new() }));
+    assert!(r.unwrap().unwrap().contains("could not play the sound"));
+    until("said here", || l.output().contains("Sound from Note ended: The laptop could not play the sound any more."));
+    assert!(l.output().contains("the decoder gave up on a damaged packet"));
+    // The agent is the same one, and the next sound works.
+    assert!(!l.output().contains("[dry run] sound"));
+    assert!(matches!(conn().stream("s2", "Microphone", 1, &mut Mic { left: 30, buf: Vec::new() }), Ok(None)));
+    until("played", || l.output().contains("[dry run] sound: 30 packets played"));
+}

@@ -231,6 +231,8 @@ fn main() -> ExitCode {
     let go = |f: &dyn Fn(Paths) -> io::Result<Reply>| Paths::find().and_then(f);
     let say = |text: String| go(&|p| command(p, Request::Do { text: text.clone() }));
     let res = match a.as_slice() {
+        // Not for people: the part of the agent that decodes live sound.
+        ["decode-sound", channels] => return sound::decode(channels),
         ["start"] => go(&start),
         ["run"] => go(&|p| run(p, false)),
         ["run", "--ready"] => go(&|p| run(p, true)),

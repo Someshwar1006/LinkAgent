@@ -5,8 +5,9 @@ Everything lives in this folder.
 
 ## Status
 
-Milestone 3: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi,
-or from anywhere through a small relay that you host for free. Synced reminders, games, calls and audio come in later milestones. There is no AI yet.
+Milestone 4: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
+anywhere through a small relay that you host for free. Reminders ring on both. Games, calls and audio come in later
+milestones. There is no AI yet.
 
 ## Build and run
 
@@ -93,6 +94,32 @@ the agent, and open the app once on your home Wi-Fi so that it learns about the 
 - Push goes through Google Play Services. Without it, messages show when you open the app.
 - To remove the relay: `. ./env.sh; cd relay; node_modules/.bin/wrangler delete`, then delete `data/relay.json`.
 
+## Reminders on both devices
+
+Make a reminder on either device. Both keep their own copy and ring from their own clock, so one that is off, asleep or
+offline does not stop the other. "Done" or "Snooze" on one clears the other as soon as they can reach each other.
+
+- The app understands "remind me ..." itself, so it works with no connection. "Reminders" in the app lists them; tap one
+  to cancel it. "Not on the laptop yet" means it is still waiting for a connection.
+- Without the relay, the two only exchange reminders while the app is open or a change is waiting, on the same Wi-Fi.
+- If a device was off when a reminder was due, it shows it as "Missed" afterwards, unless you dismissed it elsewhere.
+- Repeating reminders follow the laptop's time zone on both devices. One-time reminders are a fixed moment.
+- After a restart, the phone must be unlocked once before reminders ring.
+
+**Samsung phones** put apps to sleep to save battery, which can hold back pushes. In Settings, open Battery (or Battery and
+device care, then Battery), Background usage limits, and add LinkAgent to "Never sleeping apps". Then, under Apps,
+LinkAgent, Battery, choose "Unrestricted". Names differ a little between Android versions. Do not use "Force stop":
+Android then cancels the app's alarms until you open it again.
+
+## Start at login (optional)
+
+```bash
+./linkagent install-autostart
+```
+
+This is the only command that writes outside the folder. It shows the one file, asks first, and
+`./linkagent remove-autostart` deletes it. If you move the folder, run it again.
+
 ## Is it safe?
 
 - Phone and laptop only talk after pairing, and everything between them is encrypted end to end. Somebody on your
@@ -121,7 +148,7 @@ Details are in `docs/protocol.md`.
 ./linkagent stop
 ```
 
-Then delete this folder. Nothing else was written.
+If you used autostart, run `./linkagent remove-autostart`. Then delete this folder. Nothing else was written.
 To only free the space used for building, delete `.toolchain/` and `target/`; the agent keeps running.
 
 ## Checks
@@ -133,9 +160,8 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 
 ## Known limits
 
-- Reminders ring only while the agent runs. It does not start at login yet.
+- The laptop rings only while the agent runs. See "Start at login".
 - Steam games, brightness, media keys and the choose-one prompt come in milestone 5.
-- A change of time zone moves repeating reminders only after their next ring or a restart (milestone 4).
 - The laptop cannot receive commands while it sleeps. They run if it wakes within 10 minutes, otherwise they expire.
 - `./linkagent tell` needs the relay, and a message still waiting for it is lost if the agent stops first.
-- Reminders made from the phone ring on the laptop only, until milestone 4.
+- A locked-out phone deletes its reminders when it next contacts the laptop or the relay. One that stays offline keeps ringing what it had.

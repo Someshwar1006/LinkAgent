@@ -7,8 +7,9 @@
 | M1 | 1.98 MB | 43 ms | 1.7 MB | 0 ms | 0 |
 | M2, one phone paired | 2.28 MB | 72 ms | 4.2 MB | 0 ms | 1 |
 | M3, one phone paired, relay connected | 3.48 MB | 4 ms | 3.1 MB | 0 ms | 4 |
+| M4, the same | 3.56 MB | 8 ms | 5.5 MB | 0 ms | 4 |
 
-The Android app is 1.12 MB at M3 (budget: under 8 MB). It keeps nothing running in the background; a push or an alarm starts it.
+The Android app is 1.64 MB at M4 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
 
 M1 and M2 timed the very first start, which also creates the keys and files. From M3 on that is listed apart: it took
 88 to 354 ms in three runs, because it waits for the disk. Every later start takes a few milliseconds. The M3 memory figure is

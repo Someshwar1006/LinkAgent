@@ -13,8 +13,8 @@ Every command is a new TCP connection: one mode byte, then frames with a two-byt
 Keys are fresh for each connection, so a recording is useless later. The laptop looks the phone up for every message, so
 revoking works in the middle of a connection. If an answer is lost after sending, the app says so and does not resend.
 
-Every command has a random id. The laptop writes it to `data/seen.jsonl` before acting and keeps it for two hours, which is
-longer than any command stays valid. A known id never runs again: the laptop logs it as rejected and repeats the first
+Every command has a random id. The laptop writes it to `data/seen.jsonl` before acting and keeps it for 26 hours, which is
+longer than any message stays valid. A known id never runs again: the laptop logs it as rejected and repeats the first
 answer. So the app can safely try the relay with the same id when a direct answer got lost.
 
 ## Through the relay
@@ -36,6 +36,16 @@ its hash and gets the laptop's current list of phones on every connection, so a 
 
 Push: when no request from the phone is open, the relay sends an empty Web Push through Google. It has high priority, so it
 arrives while the phone sleeps. Google learns that this phone got a push from this relay and when, nothing else.
+
+## Reminders
+The laptop's list is the reference. It goes to every phone whenever it changes, with a number that only grows, so an old
+list never replaces a newer one. It also names what rang in the last day and was not dismissed: if the laptop rings first
+and its new list overtakes the phone's own alarm, the phone still rings.
+
+A phone sends changes (add, cancel, done, snooze), each with an id, and keeps applying them locally until a list that
+includes them arrives. They do no harm late, so they may wait a day where a command may wait ten minutes. A repeat, a
+late copy of a cancelled reminder, or one whose time has passed adds nothing. Both sides derive the same id for a
+snoozed reminder, so it is never doubled. The laptop checks every field that a phone sends.
 
 ## Finding each other
 The app tries the last address that worked, then looks for `LinkAgent-<id>` over mDNS. The id is the start of the laptop's

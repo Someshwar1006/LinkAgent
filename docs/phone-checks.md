@@ -1,6 +1,6 @@
 # Checks for the real phone
 
-Everything here still has to be seen on the Note10. The tags m2 to m7 wait for it.
+Everything here still has to be seen on the Note10. The tags m2 to m8 wait for it.
 
 ## Before
 1. USB debugging on, connected: `tools/adb.sh install -r bin/linkagent.apk`
@@ -50,3 +50,11 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] Answered from the laptop without Bluetooth: is the phone's speaker on?
 - [ ] Bluetooth: `docs/calls.md`, all steps. Write down what works.
 - [ ] A call from a hidden number, a missed call, and a second call while talking.
+
+## M8
+- [ ] Microphone and "music and videos" play on the laptop. Note the delay and the quality.
+- [ ] Stop from the phone's notification, the laptop's notification, the app's menu and `./linkagent do "stop listening"`.
+- [ ] `./linkagent do "listen to my phone"`: a notification on the phone, and nothing is sent before a yes.
+- [ ] Switch Wi-Fi off in the middle (scenario 13): both devices say that it ended.
+- [ ] Screen off for ten minutes: does the sound go on?
+- [ ] Which apps send silence (Spotify, YouTube, Netflix)? Does the phone's volume change what the laptop hears?

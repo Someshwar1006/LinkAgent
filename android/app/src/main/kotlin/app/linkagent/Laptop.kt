@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.text.format.DateFormat
 import android.util.Log
@@ -387,6 +388,28 @@ class Laptop private constructor(private val context: Context) {
             }
         }
         file("put", "id" to UUID.randomUUID().toString(), "name" to name, "path" to tmp.path).getString("msg")
+    }
+
+    /** Sends live sound from [pipe] until either side ends it. Returns what to tell the user, or null if they stopped it here. */
+    fun sound(name: String, channels: Int, pipe: ParcelFileDescriptor): String? {
+        val fd: Int
+        // From detachFd on, the pipe belongs to the Rust side. Until then it is closed here.
+        val l = pipe.use {
+            if (!onLocalNetwork()) return context.getString(R.string.sound_wifi)
+            // Also learns the laptop's address if it changed.
+            val hello = direct("", null, true)
+            if (hello.getString("state") == "refused") return hello.getString("msg")
+            if (hello.getString("state") != "done") return context.getString(R.string.sound_wifi)
+            fd = it.detachFd()
+            store.laptop!!
+        }
+        val r = Native.ask("stream", "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to l.getJSONArray("addrs"),
+            "port" to l.getInt("port"), "id" to UUID.randomUUID().toString(), "name" to name, "channels" to channels, "fd" to fd)
+        Log.i("LinkAgent", "sound: $r")
+        return when (r.getString("state")) {
+            "done", "refused" -> r.getString("msg").ifEmpty { null }
+            else -> context.getString(R.string.sound_lost)
+        }
     }
 
     private val following = AtomicBoolean()

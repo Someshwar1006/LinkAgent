@@ -63,6 +63,9 @@ object Ringing {
         val audio = c.getSystemService(AudioManager::class.java)
         return when (what) {
             "find" -> if (Finder.start(c)) true to c.getString(R.string.find_on) else false to c.getString(R.string.find_off)
+            // Only asks. Nothing is heard until somebody here says yes.
+            "listen" -> { SoundService.ask(c); true to c.getString(R.string.sound_asked) }
+            "unlisten" -> if (SoundService.stop(c)) true to c.getString(R.string.stopped) else false to c.getString(R.string.sound_none)
             // "Vibrate" is allowed without a permission; full silence would need access to Do Not Disturb.
             "mute", "unmute" -> try {
                 audio.ringerMode = if (what == "mute") AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL

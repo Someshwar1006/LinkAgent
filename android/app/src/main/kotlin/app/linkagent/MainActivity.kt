@@ -6,6 +6,8 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -94,6 +96,7 @@ class MainActivity : Activity() {
         if (store.laptop == null) return
         when (i.action) {
             SPEAK -> speak()
+            LISTEN -> sound()
             // Another app's "Share" button. Only content that app may hand out, never a path.
             Intent.ACTION_SEND -> {
                 @Suppress("DEPRECATION")
@@ -248,7 +251,15 @@ class MainActivity : Activity() {
         when {
             text.matches(Regex("(?i)(send|copy) (my |the )?clipboard to (my |the )?(laptop|computer|pc)")) -> sendClipboard()
             id != text && id.matches(Regex("[0-9a-f]{12}")) -> revoke(id, id)
-            Native.ask("parse", "text" to text).getString("state") == "list" -> reminders()
+            else -> typed(text)
+        }
+    }
+
+    private fun typed(text: String) {
+        val p = Native.ask("parse", "text" to text)
+        when {
+            p.getString("state") == "list" -> reminders()
+            p.optString("act") == "listen" -> sound()
             else -> laptop.send(text)
         }
     }
@@ -309,6 +320,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        if (request == 6) {
+            if (result == RESULT_OK && data != null) SoundService.start(this, result, data)
+            return
+        }
         if (request == 4) return data?.data?.let(::offerFile) ?: Unit
         data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
             id<EditText>(R.id.input).apply { setText(it); setSelection(it.length) }
@@ -352,6 +367,8 @@ class MainActivity : Activity() {
         }
         menu.add(R.string.alarms).setOnMenuItemClickListener { alarms(); true }
         menu.add(R.string.calls).setOnMenuItemClickListener { calls(); true }
+        if (SoundService.on) menu.add(R.string.sound_stop).setOnMenuItemClickListener { SoundService.stop(this@MainActivity); true }
+        else menu.add(R.string.sound).setOnMenuItemClickListener { sound(); true }
         menu.add(R.string.ai_usage).setOnMenuItemClickListener { laptop.send("ai usage"); true }
         menu.add(R.string.repair).setOnMenuItemClickListener { show(true); true }
         menu.add(R.string.clear).setOnMenuItemClickListener {
@@ -369,6 +386,32 @@ class MainActivity : Activity() {
             .setNegativeButton(R.string.cancel, null).show()
     }
 
+    /** Asked every time, also when the laptop wished for it. */
+    private fun sound() {
+        if (SoundService.on) return Toast.makeText(this, R.string.sound_on, Toast.LENGTH_LONG).show()
+        val which = arrayOf(getString(R.string.sound_mic), getString(R.string.sound_apps))
+        AlertDialog.Builder(this).setTitle(getString(R.string.sound_q, store.laptop?.getString("name")))
+            .setItems(which) { _, i ->
+                apps = i == 1
+                if (CallReceiver.allowed(this, Manifest.permission.RECORD_AUDIO)) capture()
+                else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            }.setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private var apps = false
+
+    private fun capture() {
+        if (!apps) return SoundService.start(this)
+        @Suppress("DEPRECATION")
+        startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 6)
+    }
+
+    override fun onRequestPermissionsResult(request: Int, names: Array<out String>, results: IntArray) {
+        if (request != 7) return
+        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) capture()
+        else Toast.makeText(this, R.string.sound_denied, Toast.LENGTH_LONG).show()
+    }
+
     private fun calls() {
         if (CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }) return Toast.makeText(this, R.string.calls_on, Toast.LENGTH_LONG).show()
         AlertDialog.Builder(this).setTitle(R.string.calls).setMessage(R.string.calls_text)
@@ -384,6 +427,7 @@ class MainActivity : Activity() {
 
     companion object {
         const val TYPE = "app.linkagent.TYPE"
+        const val LISTEN = "app.linkagent.LISTEN"
         const val SPEAK = "app.linkagent.SPEAK"
     }
 

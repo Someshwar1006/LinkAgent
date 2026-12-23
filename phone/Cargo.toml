@@ -16,3 +16,5 @@ serde_json = "1"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # The Java-to-Rust bridge.
 jni = { version = "0.22", default-features = false }
+# Only for a socket option that std does not offer. Already in the tree through std-like crates.
+libc = "0.2"

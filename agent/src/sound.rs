@@ -160,4 +160,26 @@ mod tests {
         assert!(played as usize == START + 2 && out.len() >= played as usize * 1920);
         assert!(out.iter().all(|b| *b == 0), "silence");
     }
+
+    /// Real packets from the reference encoder, a 440 Hz tone: as music in stereo, and as speech.
+    #[test]
+    fn a_tone_stays_a_tone() {
+        let files: [(&[u8], usize); 2] =
+            [(include_bytes!("../tests/music.packets"), 2), (include_bytes!("../tests/voice.packets"), 1)];
+        for (mut from, channels) in files {
+            let mut d = OpusDecoder::new(RATE, channels).unwrap();
+            let (mut pcm, mut left) = (vec![0i16; 5760 * channels], Vec::<i16>::new());
+            while let Some((n, rest)) = from.split_first_chunk::<2>() {
+                let (p, rest) = rest.split_at(u16::from_be_bytes(*n) as usize);
+                let n = d.decode(p, &mut pcm, false).unwrap();
+                left.extend(pcm[..n * channels].iter().step_by(channels));
+                from = rest;
+            }
+            // The middle half second. A tone crosses zero upwards once per period.
+            let mid = &left[12_000..36_000];
+            let ups = mid.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+            assert!((215..=225).contains(&ups), "{ups} periods with {channels} channels");
+            assert!(mid.iter().any(|s| *s > 2000), "loud enough");
+        }
+    }
 }

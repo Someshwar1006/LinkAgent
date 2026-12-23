@@ -5,9 +5,9 @@ Everything lives in this folder.
 
 ## Status
 
-Milestone 7: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
+Milestone 8: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
 anywhere through a small relay that you host for free. Reminders ring on both. It opens apps and installed games,
-and can ask an AI about sentences it does not know. The laptop can stop the phone's alarms ring the phone to find it, and answer its calls. Audio streaming comes in later milestones.
+and can ask an AI about sentences it does not know. The laptop can stop the phone's alarms, ring the phone to find it, answer its calls, and play its sound.
 
 ## Build and run
 
@@ -181,6 +181,20 @@ Turn on "Show calls on the laptop" in the app's menu once. The laptop then shows
 Neither has been tried with a real phone yet. Details are in `docs/calls.md`. Calls you make on the phone do not show.
 On the same Wi-Fi without the relay, also turn on "Control alarms from the laptop": otherwise Android may freeze the app
 during a call and "Hang up" arrives late.
+
+## The phone's sound on the laptop
+
+In the app's menu choose "Play this phone's sound on the laptop", then the microphone, or music and videos. The app asks
+every time, and Android asks again before it hands over the sound of apps. While sound is live, both devices show a
+notification with "Stop". `./linkagent do "listen to my phone"` asks the phone; somebody there has to say yes.
+
+- **Same Wi-Fi only.** The free relay is made for short messages, so sound does not go through it. If the phone leaves
+  the Wi-Fi, the sound stops within about five seconds and both devices say so. It does not start again by itself.
+- Some apps do not allow their sound to be captured, and Android then sends silence. Phone calls cannot be captured.
+- The phone goes on playing music and videos itself.
+- Nothing is recorded. The laptop needs `pw-cat`, which belongs to PipeWire.
+
+Not tried with a real phone yet.
 
 ## Start at login (optional)
 

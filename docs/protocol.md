@@ -82,3 +82,13 @@ The phone's private key is encrypted with a key held in Android's keystore and i
 - News from the phone (`ringing`, `quiet`, `said`) is never answered through the relay, so it causes no extra pushes.
 - A `ringing` has a kind: `alarm`, `call` for an incoming call, or `talking` once it was answered. For calls, `act` can
   also say answer, reject (or hang up) and hush. The laptop only sends these for a call that the phone has reported.
+
+## Live sound
+
+- `sound` starts it on a direct connection, and is refused through the relay. After "ok" the phone only sends sound: each
+  encrypted frame is a zero byte and one Opus packet (20 ms, 48 kHz). Any other first byte means the phone ended it.
+- The laptop only speaks again to say why it stops. One stream at a time. Five seconds without a frame end it, and the
+  phone gives up on a connection that acknowledges nothing for five seconds.
+- `act` can say listen, which only shows a question on the phone, and unlisten.
+- The laptop waits for three packets (60 ms) before it plays, fills short gaps, and skips ahead when more than ten wait.
+  With the buffers of both devices that should make roughly 0.2 seconds of delay. This is an estimate, not a measurement.

@@ -30,6 +30,7 @@ The socket is readable by the owner only. Apps are started with the user's own e
 | libc | timerfd, flock, setsid, network addresses |
 | tokio-rustls | HTTPS for the AI request; the WebSocket library already includes it |
 | snow (in `core/`) | the Noise protocol; the same code runs on the phone |
+| opus-decoder | decodes the phone's sound; pure Rust without unsafe code, so the binary needs no C library. Small and young, so it is tested here with sound from the reference encoder and with damaged packets |
 | qrcodegen | draws the pairing code; no dependencies |
 | jni (in `phone/`) | lets the Android app call `core/` |
 | zxing core (app) | reads the pairing QR code. One library without dependencies. Google's ready-made scanner was tried first and dropped: it brings a usage-reporting component into the app |

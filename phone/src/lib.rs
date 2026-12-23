@@ -12,6 +12,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// Without this a lost network goes unnoticed for minutes, because sound is small and fits into the send buffer.
+fn give_up_after(s: &std::net::TcpStream, ms: libc::c_uint) {
+    use std::os::fd::AsRawFd;
+    let size = std::mem::size_of_val(&ms) as libc::socklen_t;
+    // SAFETY: a valid socket, and a pointer to a value of the size given.
+    unsafe { libc::setsockopt(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, (&raw const ms).cast(), size) };
+}
+
 const DIAL: Duration = Duration::from_millis(1500);
 
 #[derive(Deserialize)]
@@ -206,7 +214,9 @@ fn run(op: Op) -> Result<Value, Error> {
             }
             // SAFETY: the app detached this descriptor and gave it to us; nothing else closes it.
             let mut from = unsafe { std::fs::File::from_raw_fd(fd) };
-            let c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+            let s = dial(&addrs, port, DIAL)?;
+            give_up_after(&s, 5000);
+            let c = Conn::open(s, &unhex(&key)?, &unhex(&laptop)?)?;
             state("done", c.stream(&id, &name, channels, &mut from)?.unwrap_or_default())
         }
         Op::Seal { key, laptop, id, at, ttl, text, msg } => {

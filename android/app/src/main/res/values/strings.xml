@@ -22,6 +22,16 @@
     <string name="remove_yes">Remove</string>
     <string name="this_phone">%1$s (this phone)</string>
     <string name="channel">Messages and late answers from the laptop</string>
+    <string name="command">Tell laptop</string>
+    <string name="speak">Speak</string>
+    <string name="no">No</string>
+    <string name="no_speech">This phone has no speech recognition.</string>
+    <string name="clip_send">Send my clipboard to the laptop</string>
+    <string name="clip_get">Get the laptop\'s clipboard</string>
+    <string name="clip_got">Copied to this phone\'s clipboard</string>
+    <string name="clip_empty">There is no text on this phone\'s clipboard.</string>
+    <string name="clip_big">That text is too long to send.</string>
+    <string name="ai_usage">AI usage</string>
     <string name="reminders">Reminders</string>
     <string name="no_reminders">No reminders. Try “remind me at 6pm to call home”.</string>
     <string name="not_yet">%1$s\n(not on the laptop yet)</string>

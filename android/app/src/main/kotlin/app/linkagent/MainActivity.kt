@@ -3,16 +3,20 @@ package app.linkagent
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.text.format.DateUtils
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -21,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import java.util.concurrent.Executors
 
@@ -29,11 +34,13 @@ class MainActivity : Activity() {
     private lateinit var store: Store
     private lateinit var laptop: Laptop
     private var entries: List<Entry> = emptyList()
+    private val asked = HashSet<String>()
 
     private fun <T : View> id(i: Int): T = findViewById(i)
     private val quick = listOf(
         "Volume −" to "volume down", "Volume +" to "volume up", "Mute" to "mute", "Unmute" to "unmute",
-        "Lock" to "lock", "Reminders" to "reminders",
+        "Lock" to "lock", "Reminders" to "reminders", "Play/pause" to "play pause", "Next" to "next",
+        "Brighter" to "brighter", "Dimmer" to "dimmer", "Battery" to "battery", "Screenshot" to "screenshot",
     )
 
     override fun onCreate(saved: Bundle?) {
@@ -64,8 +71,55 @@ class MainActivity : Activity() {
             size.marginEnd = resources.getDimensionPixelSize(R.dimen.gap)
             id<LinearLayout>(R.id.quick).addView(b, size)
         }
-        id<ListView>(R.id.history).adapter = rows
+        id<View>(R.id.speak).setOnClickListener { speak() }
+        id<ListView>(R.id.history).apply {
+            adapter = rows
+            setOnItemClickListener { _, _, i, _ -> question(entries[i]) }
+        }
         show(store.laptop == null)
+        if (saved == null) came(intent)
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        came(i)
+    }
+
+    /** From the Quick Settings tile or a home screen shortcut. They only open the command box: other apps can start this too. */
+    private fun came(i: Intent) {
+        if (store.laptop == null) return
+        when (i.action) {
+            SPEAK -> speak()
+            TYPE -> {
+                id<EditText>(R.id.input).requestFocus()
+                window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+        }
+    }
+
+    /** Android's own speech recognition. The words land in the box, to be checked before sending. */
+    private fun speak() {
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.hint))
+        @Suppress("DEPRECATION")
+        try { startActivityForResult(i, 3) } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.no_speech, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private var asking: String? = null
+
+    /** Shows the laptop's question in [e], if it is still open. */
+    private fun question(e: Entry) {
+        val ask = e.ask ?: return
+        if (!e.open || asking != null) return
+        asking = ask.getString("id")
+        val options = ask.getJSONArray("options").let { a -> Array(a.length()) { a.getString(it) } }
+        val d = AlertDialog.Builder(this).setOnDismissListener { asking = null }
+        if (options.size == 1) d.setMessage(e.answer).setPositiveButton(options[0]) { _, _ -> laptop.pick(e, 0) }
+        else d.setTitle(e.answer).setItems(options) { _, i -> laptop.pick(e, i) }
+        d.setNegativeButton(R.string.no) { _, _ -> laptop.pick(e, null) }.show()
     }
 
     override fun onResume() {
@@ -109,6 +163,8 @@ class MainActivity : Activity() {
         entries = store.entries()
         rows.notifyDataSetChanged()
         id<View>(R.id.empty).visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+        // The newest question opens by itself, once. Tapping it in the history brings it back.
+        entries.lastOrNull { it.open }?.takeIf { it.id !in asked && store.changed != null }?.let { asked.add(it.id); question(it) }
     }
 
     private fun status(text: Int, color: Int) {
@@ -146,10 +202,18 @@ class MainActivity : Activity() {
     private fun send(text: String) {
         val id = text.removePrefix("revoke ")
         when {
+            text.matches(Regex("(?i)(send|copy) (my |the )?clipboard to (my |the )?(laptop|computer|pc)")) -> sendClipboard()
             id != text && id.matches(Regex("[0-9a-f]{12}")) -> revoke(id, id)
             Native.ask("parse", "text" to text).getString("state") == "list" -> reminders()
             else -> laptop.send(text)
         }
+    }
+
+    private fun sendClipboard() {
+        val text = getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        if (text.isNullOrEmpty()) Toast.makeText(this, R.string.clip_empty, Toast.LENGTH_LONG).show()
+        else if (text.toByteArray().size > 30_000) Toast.makeText(this, R.string.clip_big, Toast.LENGTH_LONG).show()
+        else laptop.sendClipboard(text)
     }
 
     /** The reminders this phone knows. Works without a connection. */
@@ -201,6 +265,9 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
+            id<EditText>(R.id.input).apply { setText(it); setSelection(it.length) }
+        }
         data?.getStringExtra("code")?.let(::pair)
         data?.getStringExtra("error")?.let { id<TextView>(R.id.pair_status).text = it }
     }
@@ -230,6 +297,9 @@ class MainActivity : Activity() {
     }
 
     private fun menu(anchor: View) = PopupMenu(this, anchor).run {
+        menu.add(R.string.clip_send).setOnMenuItemClickListener { sendClipboard(); true }
+        menu.add(R.string.clip_get).setOnMenuItemClickListener { laptop.send("send my clipboard to my phone"); true }
+        menu.add(R.string.ai_usage).setOnMenuItemClickListener { laptop.send("ai usage"); true }
         menu.add(R.string.repair).setOnMenuItemClickListener { show(true); true }
         menu.add(R.string.clear).setOnMenuItemClickListener {
             store.clear(); true
@@ -245,11 +315,16 @@ class MainActivity : Activity() {
             .setNegativeButton(R.string.cancel, null).show()
     }
 
+    companion object {
+        const val TYPE = "app.linkagent.TYPE"
+        const val SPEAK = "app.linkagent.SPEAK"
+    }
+
     private val rows = object : BaseAdapter() {
         override fun getCount() = entries.size
         override fun getItem(i: Int) = entries[i]
         override fun getItemId(i: Int) = i.toLong()
-        override fun isEnabled(i: Int) = false
+        override fun isEnabled(i: Int) = entries[i].open
         override fun getView(i: Int, old: View?, parent: ViewGroup): View {
             val v = old ?: layoutInflater.inflate(R.layout.row, parent, false)
             val e = entries[i]

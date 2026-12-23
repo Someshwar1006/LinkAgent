@@ -18,6 +18,13 @@ class Entry(
     @Volatile var until: Long = 0, @Volatile var offline: Boolean = false,
 ) {
     val waiting get() = until > 0
+    /** Sent instead of the text, for messages that are not a sentence. Not kept: it is sent right away. */
+    var msg: JSONObject? = null
+    /** The answer is the laptop's clipboard. */
+    @Volatile var copy = false
+    /** The laptop's question {id, options, until (seconds)}, until it is answered. */
+    @Volatile var ask: JSONObject? = null
+    val open get() = ask?.let { it.getLong("until") * 1000 > System.currentTimeMillis() } ?: false
     /** Called once when the command is settled, if the app still runs then. */
     var then: ((Entry) -> Unit)? = null
 }
@@ -70,7 +77,7 @@ class Store private constructor(c: Context) {
         return MutableList(a.length()) {
             val o = a.getJSONObject(it)
             Entry(o.optString("id"), o.getString("said"), o.getString("answer"), o.getBoolean("ok"), o.getLong("at"),
-                o.optLong("until"), o.optBoolean("offline"))
+                o.optLong("until"), o.optBoolean("offline")).apply { copy = o.optBoolean("copy"); ask = o.optJSONObject("ask") }
         }
     }
 
@@ -81,9 +88,9 @@ class Store private constructor(c: Context) {
     @Synchronized fun clear() { list.removeAll { !it.waiting }; save() }
 
     /** Settles a command once. Returns false if it was settled before, so nobody is told twice. */
-    @Synchronized fun settle(id: String, ok: Boolean, answer: String): Entry? {
+    @Synchronized fun settle(id: String, ok: Boolean, answer: String, ask: JSONObject? = null): Entry? {
         val e = list.find { it.id == id && it.waiting } ?: return null
-        e.ok = ok; e.answer = answer; e.until = 0
+        e.ok = ok; e.answer = answer; e.until = 0; e.ask = ask
         save()
         e.then?.invoke(e)
         return e
@@ -102,7 +109,7 @@ class Store private constructor(c: Context) {
         val a = JSONArray()
         for (e in list) {
             a.put(JSONObject().put("id", e.id).put("said", e.said).put("answer", e.answer).put("ok", e.ok).put("at", e.at)
-                .put("until", e.until).put("offline", e.offline))
+                .put("until", e.until).put("offline", e.offline).put("copy", e.copy).put("ask", e.ask))
         }
         p.edit().putString("history", a.toString()).apply()
         changed?.invoke()

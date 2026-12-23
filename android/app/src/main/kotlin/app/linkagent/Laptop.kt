@@ -1,5 +1,7 @@
 package app.linkagent
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -145,18 +147,18 @@ class Laptop private constructor(private val context: Context) {
         if (!hasRelay()) throw IOException("The laptop is not on this network.")
         try {
             for ((id, m) in unsent()) {
-                collect(0, letter = seal(id, null, m), ttl = SYNC_TTL)
+                collect(0, letter = seal(id, null, m, SYNC_TTL), ttl = SYNC_TTL)
                 reminders.sent(id)
             }
-            if (fetch || reminders.stale) collect(5, letter = seal("", null, ask), ttl = SYNC_TTL)
+            if (fetch || reminders.stale) collect(5, letter = seal("", null, ask, SYNC_TTL), ttl = SYNC_TTL)
         } catch (e: Relay.Refused) {
             said(Way.REFUSED)
         }
     }
 
-    private fun seal(id: String, text: String?, msg: JSONObject? = null): String {
+    private fun seal(id: String, text: String?, msg: JSONObject? = null, ttl: Long = ttl()): String {
         val r = Native.ask("seal", "key" to store.key(), "laptop" to store.laptop!!.getString("laptop"), "id" to id,
-            "at" to System.currentTimeMillis() / 1000, "ttl" to if (msg == null) ttl() else SYNC_TTL, "text" to text, "msg" to msg)
+            "at" to System.currentTimeMillis() / 1000, "ttl" to ttl, "text" to text, "msg" to msg)
         if (r.getString("state") != "done") throw IOException(r.getString("msg"))
         return r.getString("sealed")
     }
@@ -174,10 +176,40 @@ class Laptop private constructor(private val context: Context) {
                 pool.execute { runCatching { sync() }.onFailure { Log.i("LinkAgent", "sync later: $it") } }
                 return
             }
+            "clipboard" -> return start(entry(text).apply { copy = true; this.then = then })
             "ask" -> return store.add(Entry(UUID.randomUUID().toString(), text, p.getString("msg"), false, now))
         }
-        val e = Entry(UUID.randomUUID().toString(), text, context.getString(R.string.sending), true, now, now + ttl() * 1000)
-        e.then = then
+        start(entry(text).also { it.then = then })
+    }
+
+    private fun entry(said: String): Entry {
+        val now = System.currentTimeMillis()
+        return Entry(UUID.randomUUID().toString(), said, context.getString(R.string.sending), true, now, now + ttl() * 1000)
+    }
+
+    /** Answers the laptop's question in [e]: the number of an option, or null for "no". */
+    fun pick(e: Entry, n: Int?) {
+        val ask = e.ask ?: return
+        e.ask = null
+        store.save()
+        val options = ask.getJSONArray("options")
+        val said = if (n == null) context.getString(R.string.no) else options.getString(n)
+        start(entry(said).apply { msg = JSONObject().put("t", "pick").put("id", id).put("ask", ask.getString("id")).put("n", n) })
+    }
+
+    fun sendClipboard(text: String) = start(entry(context.getString(R.string.clip_send)).apply {
+        msg = JSONObject().put("t", "clip").put("id", id).put("text", text)
+    })
+
+    /** The laptop's answer to [id]. Its clipboard goes to this phone's clipboard and is not kept anywhere else. */
+    private fun settle(id: String, r: JSONObject): Entry? {
+        val ok = r.getBoolean("ok")
+        val copy = ok && store.entries().any { it.id == id && it.waiting && it.copy }
+        if (copy) context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LinkAgent", r.getString("msg")))
+        return store.settle(id, ok, if (copy) context.getString(R.string.clip_got) else r.getString("msg"), r.optJSONObject("ask"))
+    }
+
+    private fun start(e: Entry) {
         store.add(e)
         CheckReceiver.at(context, e.until + AFTER)
         pool.execute { runCatching { deliver(e) }.onFailure { store.settle(e.id, false, it.message ?: "$it") } }
@@ -186,9 +218,9 @@ class Laptop private constructor(private val context: Context) {
     private fun deliver(e: Entry) {
         var unsure: String? = null
         fun tryDirect(search: Boolean): Boolean {
-            val r = direct(e.id, e.said, search)
+            val r = direct(e.id, e.said.takeIf { e.msg == null }, search, e.msg)
             when (r.getString("state")) {
-                "done" -> { said(Way.LOCAL); store.settle(e.id, r.getBoolean("ok"), r.getString("msg")) }
+                "done" -> { said(Way.LOCAL); settle(e.id, r) }
                 "unreachable" -> return false
                 "unsure" -> { unsure = r.getString("msg"); return false }
                 else -> { said(Way.REFUSED); store.settle(e.id, false, r.getString("msg")) }
@@ -204,7 +236,7 @@ class Laptop private constructor(private val context: Context) {
         }
         try {
             // The same id: if the direct attempt did arrive, the laptop answers again instead of running it twice.
-            val online = collect(20, letter = seal(e.id, e.said))
+            val online = collect(20, letter = seal(e.id, e.said, e.msg))
             said(if (online) Way.RELAY else Way.OFFLINE)
             if (!e.waiting) return
             e.offline = !online
@@ -262,7 +294,7 @@ class Laptop private constructor(private val context: Context) {
             "dismiss" -> reminders.dismissed(m.getString("rid"), m.getLong("due"))
             "result" -> if (!reminders.settled(m.getString("id"), m.getBoolean("ok"))) {
                 // A repeated or very late answer finds nothing left to settle.
-                store.settle(m.getString("id"), m.getBoolean("ok"), m.getString("msg"))?.let {
+                settle(m.getString("id"), m)?.let {
                     if (store.changed == null) Notes.show(context, it.id, it.said, it.answer)
                 }
             }

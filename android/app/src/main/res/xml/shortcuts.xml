@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="type" android:icon="@drawable/ic_note" android:shortcutShortLabel="@string/command">
+        <intent android:action="app.linkagent.TYPE" android:targetPackage="app.linkagent" android:targetClass="app.linkagent.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="speak" android:icon="@drawable/ic_mic" android:shortcutShortLabel="@string/speak">
+        <intent android:action="app.linkagent.SPEAK" android:targetPackage="app.linkagent" android:targetClass="app.linkagent.MainActivity" />
+    </shortcut>
+</shortcuts>

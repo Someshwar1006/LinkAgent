@@ -144,7 +144,7 @@ fn run(op: Op) -> Result<Value, Error> {
             };
             let m = command(id.unwrap_or_default(), at.unwrap_or_default(), text, msg);
             match c.ask(&m) {
-                Ok(ToPhone::Result { ok, msg, .. }) => json!({"state": "done", "ok": ok, "msg": msg, "addr": addr}),
+                Ok(ToPhone::Result { ok, msg, ask, .. }) => json!({"state": "done", "ok": ok, "msg": msg, "ask": ask, "addr": addr}),
                 Ok(ToPhone::Pong { name, relay, .. }) => {
                     json!({"state": "done", "ok": true, "name": name, "relay": relay, "addr": addr})
                 }
@@ -171,6 +171,8 @@ fn run(op: Op) -> Result<Value, Error> {
                     json!({"state": "remind", "msg": format!("Reminder set for {}", r.describe(&now)), "r": r})
                 }
                 Intent::Do(Action::ListReminders) => state("list", ""),
+                // Its answer goes to this phone's clipboard and not into the history.
+                Intent::Do(Action::ClipboardGet) => state("clipboard", ""),
                 // Only reminders are the phone's business; the laptop answers for the rest.
                 Intent::Ask(q) if text.to_lowercase().contains("remind") => state("ask", q),
                 _ => state("other", ""),
@@ -240,6 +242,10 @@ mod tests {
         assert_eq!(v(json!({"op": "parse", "text": "remind me to"}))["state"], "ask");
         assert_eq!(v(json!({"op": "parse", "text": "reminders"}))["state"], "list");
         assert_eq!(v(json!({"op": "parse", "text": "open firefox"}))["state"], "other");
+        assert_eq!(v(json!({"op": "parse", "text": "send my clipboard to my phone"}))["state"], "clipboard");
+        let msg = json!({"t": "pick", "id": "x", "ask": "a", "n": 1});
+        assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Pick { n: Some(1), .. }));
+        assert!(matches!(serde_json::from_value(json!({"t": "pick", "id": "x", "ask": "a"})).unwrap(), ToLaptop::Pick { n: None, .. }));
 
         let daily = v(json!({"op": "parse", "text": "remind me every day at 8am to walk"}));
         let due = daily["r"]["due"].as_i64().unwrap();

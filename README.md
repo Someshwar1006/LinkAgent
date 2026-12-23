@@ -130,7 +130,7 @@ Android then cancels the app's alarms until you open it again.
 ## AI, only as a last resort (optional)
 
 Everything above works without AI. For other sentences, such as "organise my downloads folder by file type", the agent
-can ask Google's Gemini. Make a free key at https://aistudio.google.com/apikey and put it into `.env.local` in this folder:
+can ask Google's Gemini. Make a free key at https://aistudio.google.com/api-keys and put it into `.env.local` in this folder:
 
 ```
 GEMINI_API_KEY=your-key

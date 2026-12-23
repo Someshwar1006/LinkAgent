@@ -31,7 +31,7 @@ pub fn dial(addrs: &[String], port: u16, wait: Duration) -> Result<TcpStream, Er
         match TcpStream::connect_timeout(&SocketAddr::new(ip, port), wait) {
             Ok(s) => {
                 s.set_nodelay(true)?;
-                s.set_read_timeout(Some(Duration::from_secs(10)))?;
+                s.set_read_timeout(Some(Duration::from_secs(20)))?;
                 s.set_write_timeout(Some(Duration::from_secs(10)))?;
                 return Ok(s);
             }

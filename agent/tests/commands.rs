@@ -108,3 +108,98 @@ fn clipboard_text_is_not_logged() {
     assert_eq!(p.say("send my clipboard to my phone").1, "[dry run] clipboard text");
     assert!(!l.log().contains("hunter2") && !l.log().contains("clipboard text"), "{}", l.log());
 }
+
+/// Pretends to be Gemini: answers each request with the next of `answers` and hands the requests back.
+fn gemini(answers: Vec<(u16, String)>) -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (code, body) in answers {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut all, mut b) = (Vec::new(), [0u8; 4096]);
+            loop {
+                let n = s.read(&mut b).unwrap();
+                all.extend(&b[..n]);
+                let t = String::from_utf8_lossy(&all);
+                let want = t.split_once("\r\n\r\n").and_then(|(h, d)| {
+                    let len = h.lines().find_map(|l| l.strip_prefix("Content-Length: "))?.parse::<usize>().ok()?;
+                    Some(d.len() >= len)
+                });
+                if n == 0 || want == Some(true) {
+                    break;
+                }
+            }
+            tx.send(String::from_utf8_lossy(&all).into_owned()).unwrap();
+            write!(s, "HTTP/1.0 {code} X\r\nContent-Type: application/json\r\n\r\n{body}").unwrap();
+        }
+    });
+    (port, rx)
+}
+
+fn says(steps: &str) -> (u16, String) {
+    let text = serde_json::json!({"candidates": [{"content": {"parts": [{"text": format!("{{\"steps\":{steps}}}")}]}}], "usageMetadata": {"totalTokenCount": 321}});
+    (200, text.to_string())
+}
+
+fn ai_laptop(name: &str, port: u16, more: &str) -> (Laptop, PathBuf) {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("home-{name}"));
+    let _ = std::fs::remove_dir_all(&home);
+    for f in ["holiday.jpg", "tax secret.pdf"] {
+        put(&home.join("Downloads").join(f), f);
+    }
+    let config = format!(r#"{{"lan_port":0,"ai":{{"url":"http://127.0.0.1:{port}"{more}}}}}"#);
+    let h = home.display().to_string();
+    let l = Laptop::with_env(name, &[("config.json", &config)], &[("HOME", &h)]);
+    (l, home)
+}
+
+fn set_key(l: &Laptop) {
+    std::fs::write(l.home.join(".env.local"), "# mine\nGEMINI_API_KEY=\"test-key\"\n").unwrap();
+}
+
+/// Scenario 6, up to the approval. The moving and undoing itself is tested in files.rs.
+#[test]
+fn ai_plan_needs_a_yes() {
+    let sort = r#"[{"do":"sort","folder":"Downloads","by":"type"},{"do":"say","text":"volume 20"}]"#;
+    let (port, asked) = gemini(vec![says(sort), says(r#"[{"do":"say","text":"rm -rf ~"}]"#)]);
+    let (l, home) = ai_laptop("cmd-ai", port, "");
+    let mut p = Phone::new(&l, "Phone");
+    let request = "organise my downloads folder by file type";
+    assert!(p.say(request).1.contains("there is no key"), "off until there is a key");
+    set_key(&l);
+    let (ok, msg, ask) = p.say(request);
+    assert!(ok, "{msg}");
+    assert_eq!(
+        msg,
+        "The AI suggests this. Do it?\n1. Sort 2 files in Downloads into folders (Documents 1, Images 1)\n2. volume 20"
+    );
+    let sent = asked.recv().unwrap();
+    assert!(sent.contains(request) && sent.contains("x-goog-api-key: test-key"), "{sent}");
+    assert!(!sent.contains("secret") && !sent.contains("holiday"), "no file names leave the laptop");
+    assert!(!l.log().contains("test-key") && !l.output().contains("test-key"));
+    assert!(home.join("Downloads/holiday.jpg").exists());
+    assert_eq!(p.pick(&ask.unwrap(), Some(0)), (true, "[dry run] sort files\n[dry run] volume 0.20".into()));
+    // Asked again: answered from memory, and still needs a yes.
+    let ask = p.say("Organise my  downloads folder by file type").2.unwrap();
+    assert_eq!(p.pick(&ask, None).1, "OK, nothing was done.");
+    let (ok, msg, ask) = p.say("wipe my disk please");
+    assert!(!ok && ask.is_none() && msg.contains("not able or allowed"), "{msg}");
+    let usage = p.say("ai usage").1;
+    assert!(usage.contains("Today: 2 of 200 requests, 642 tokens, 1 failed, 1 answered from memory"), "{usage}");
+}
+
+/// Scenario 7.
+#[test]
+fn ai_out_of_reach_or_quota() {
+    let (port, _asked) = gemini(vec![(429, "{}".into())]);
+    let (l, _) = ai_laptop("cmd-quota", port, r#","per_day":2"#);
+    set_key(&l);
+    let mut p = Phone::new(&l, "Phone");
+    let mut say = |t: &str| p.say(t).1;
+    assert!(say("juggle three balls").contains("free AI limit is used up"));
+    assert!(say("juggle four balls").contains("cannot be reached"));
+    assert!(say("juggle five balls").contains("Today's AI limit of 2 requests is used up"));
+    assert_eq!(say("volume 30"), "[dry run] volume 0.30");
+}

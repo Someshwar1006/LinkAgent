@@ -13,7 +13,10 @@ fn pair_and_command() {
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     assert!(matches!(c.ask(&ToLaptop::Ping { id: String::new() }), Ok(ToPhone::Pong { .. })));
     assert_eq!(result(c.ask(&say("volume 40"))), (true, "[dry run] volume 0.40".into()));
-    assert_eq!(result(c.ask(&say("make me a sandwich"))), (false, "I don't know how to do that.".into()));
+    assert_eq!(
+        result(c.ask(&say("make me a sandwich"))),
+        (false, "I don't know how to do that. The AI is off: there is no key in .env.local.".into())
+    );
     assert!(result(c.ask(&say("remind me in an hour to take the food out"))).1.contains("Reminder set"));
     assert!(!result(c.ask(&say(&"x".repeat(5000)))).0);
     assert!(l.cli(&["reminders"]).contains("take the food out"));

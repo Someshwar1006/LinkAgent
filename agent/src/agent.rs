@@ -1,9 +1,12 @@
 //! Commands in, results out. The daemon and the stand-alone CLI share this.
+use crate::ai::{self, Ai, Step};
 use crate::apps::{self, Found};
 use crate::desktop::{self, MAX_CLIP};
 use crate::devices::Devices;
 use crate::exec::Exec;
+use crate::files::{self, Tidy};
 use crate::intent::{self, Action, Intent};
+use crate::lan::Config;
 use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
 use jiff::Zoned;
@@ -11,8 +14,9 @@ use linkagent_core::Ask;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -63,6 +67,7 @@ pub struct Agent {
     pub exec: Exec,
     pub devices: Rc<RefCell<Devices>>,
     waiting: Vec<Waiting>,
+    ai: Ai,
 }
 
 /// Something that happens only after an answer.
@@ -76,6 +81,13 @@ enum Then {
     /// Open the chosen one, and remember that this is what `query` means.
     Open(String),
     Do(Action),
+    Plan(Vec<Job>),
+}
+
+/// One approved step of an AI plan. The files are fixed when the question is asked, so what runs is what was shown.
+enum Job {
+    Do(Action),
+    Tidy(Tidy),
 }
 
 /// How long a question stays open.
@@ -102,7 +114,8 @@ impl Agent {
         let store = Store::load(paths.reminders())?;
         let devices = Rc::new(RefCell::new(Devices::load(&paths.root.join("data"))?));
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
-        Ok(Agent { paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
+        let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
+        Ok(Agent { ai, paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
     }
 
     fn device_list(&self) -> String {
@@ -176,12 +189,62 @@ impl Agent {
                 None => self.run(a, source, &now).await,
             },
             Intent::Ask(q) => Err(q),
-            Intent::Unknown => Err("I don't know how to do that.".into()),
+            Intent::Unknown => self.ask_ai(&input, &now).await,
         };
         let r = self.reply(res, source, &now);
         let shown = if private && r.ok { "clipboard sent" } else { &r.msg };
         self.log(source, &input, r.ok, shown);
         r
+    }
+
+    /// Nothing the local parser knows. The AI may suggest steps, which only run after a yes.
+    async fn ask_ai(&mut self, text: &str, now: &Zoned) -> Result<Outcome, String> {
+        // A reminder that comes due while the AI thinks must not wait for it.
+        let until_next = self.store.next_due().map_or(i64::MAX, |d| d - now.timestamp().as_second());
+        let patience = Duration::from_secs(until_next.clamp(1, 12) as u64);
+        let steps = self.ai.plan(text, now, patience).await?;
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+        let (mut jobs, mut lines) = (Vec::new(), Vec::new());
+        for s in steps {
+            match s {
+                Step::Say { text } => {
+                    jobs.push(Job::Do(ai::allowed(&text, now).ok_or("The AI's plan was not valid.")?));
+                    lines.push(text);
+                }
+                Step::Sort { folder, by } => {
+                    let t = Tidy::plan(&home, &folder, by)?;
+                    lines.push(t.describe());
+                    jobs.push(Job::Tidy(t));
+                }
+            }
+        }
+        let list: Vec<_> = lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect();
+        let msg = format!("The AI suggests this. Do it?\n{}", list.join("\n"));
+        Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)))
+    }
+
+    async fn run_plan(&mut self, jobs: Vec<Job>, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        let (total, mut done) = (jobs.len(), Vec::new());
+        for j in jobs {
+            let r = match j {
+                Job::Tidy(_) if self.exec.dry => Ok("[dry run] sort files".into()),
+                Job::Tidy(t) => t.run(&self.paths.root.join("data/undo.jsonl")),
+                // Reaches for one thing only: a plan does not stop halfway to ask which app was meant.
+                Job::Do(a) => match self.run(a, source, now).await {
+                    Ok(Outcome::Done(m)) => Ok(m),
+                    Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
+                    Err(e) => Err(e),
+                },
+            };
+            match r {
+                Ok(m) => done.push(m),
+                Err(e) => {
+                    done.push(format!("Stopped at step {} of {total}: {e}", done.len() + 1));
+                    return Err(done.join("\n"));
+                }
+            }
+        }
+        Ok(Outcome::Done(done.join("\n")))
     }
 
     fn reply(&mut self, res: Result<Outcome, String>, source: &str, now: &Zoned) -> Reply {
@@ -214,6 +277,7 @@ impl Agent {
             (Some(w), Some(n)) => match (w.ask.options.get(n), w.then) {
                 (None, _) => Err("That was not one of the options. Nothing was done.".into()),
                 (Some(_), Then::Do(a)) => self.run(a, source, now).await,
+                (Some(_), Then::Plan(jobs)) => self.run_plan(jobs, source, now).await,
                 (Some(name), Then::Open(query)) => match apps::named(name).await {
                     None => Err(format!("{name} is no longer installed.")),
                     Some(app) => {
@@ -320,6 +384,8 @@ impl Agent {
             Action::Screenshot => self.exec.screenshot(&self.paths.root, &now.strftime("%Y-%m-%d_%H-%M-%S").to_string()).await,
             Action::ClipboardGet => self.exec.clipboard().await,
             Action::Power(p) => self.exec.power(p, source != "cli").await,
+            Action::Undo => files::undo(&self.paths.root.join("data/undo.jsonl")),
+            Action::AiUsage => Ok(self.ai.usage(now)),
             Action::Forget(name) => match self.remember(&name, None).map_err(io)? {
                 true => Ok(format!("Forgotten. Next time I ask what \"{name}\" means.")),
                 false => Err(format!("I had no remembered choice for \"{name}\".")),

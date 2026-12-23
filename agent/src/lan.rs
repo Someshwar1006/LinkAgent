@@ -34,11 +34,12 @@ pub struct Config {
     pub lan_port: u16,
     /// Seconds a command may wait in the relay for the laptop before it is void.
     pub command_ttl: i64,
+    pub ai: crate::ai::Settings,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { lan_port: linkagent_core::DEFAULT_PORT, command_ttl: 600 }
+        Config { lan_port: linkagent_core::DEFAULT_PORT, command_ttl: 600, ai: Default::default() }
     }
 }
 

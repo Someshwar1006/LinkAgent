@@ -30,6 +30,9 @@ pub enum Action {
     Power(Power),
     /// Ask again which app is meant by this name.
     Forget(String),
+    /// Put back the files that were sorted last.
+    Undo,
+    AiUsage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,6 +221,8 @@ fn whole(t: &[&str]) -> Option<Action> {
         ["previous"] => Action::Media(Media::Previous),
         ["previous" | "last", w] if track(w) => Action::Media(Media::Previous),
         ["what's" | "whats", "playing"] | ["what", "is", "playing"] => Action::Media(Media::Now),
+        ["undo"] | ["undo", "that"] => Action::Undo,
+        ["ai", "usage"] => Action::AiUsage,
         ["forget", rest @ ..] if !rest.is_empty() => Action::Forget(rest.join(" ")),
         _ => return None,
     })

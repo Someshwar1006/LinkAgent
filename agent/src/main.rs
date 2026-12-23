@@ -1,10 +1,12 @@
 mod agent;
+mod ai;
 mod apps;
 mod autostart;
 mod daemon;
 mod desktop;
 mod devices;
 mod exec;
+mod files;
 mod games;
 mod lan;
 mod paths;
@@ -38,6 +40,8 @@ const HELP: &str = "LinkAgent
   linkagent devices                   paired phones
   linkagent revoke <id | name>        stop trusting a phone
   linkagent tell \"<text>\"             show a message on the phone, wherever it is
+  linkagent undo                      put back the files that were sorted last
+  linkagent ai-usage                  how often the AI was asked
   linkagent logs [count]              recent actions
   linkagent install-autostart         start at login. Shows what it writes and asks first
   linkagent remove-autostart
@@ -249,6 +253,8 @@ fn main() -> ExitCode {
         ["tell", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Tell { text: rest.join(" ") })),
         ["install-autostart"] => go(&autostart::install),
         ["remove-autostart"] => autostart::remove(),
+        ["ai-usage"] => say("ai usage".into()),
+        ["undo"] => say("undo".into()),
         ["logs"] => go(&|p| logs(&p, 20)),
         ["logs", n] if n.parse::<usize>().is_ok() => go(&|p| logs(&p, n.parse().unwrap())),
         [] | ["help" | "--help" | "-h"] => Ok(Reply { ask: None, ok: true, msg: HELP.into() }),

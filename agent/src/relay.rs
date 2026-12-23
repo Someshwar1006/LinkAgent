@@ -152,17 +152,7 @@ impl Link {
                 eprintln!("relay: not told about network changes: {e}");
             }
         }));
-        // Marked deprecated for lacking post-quantum key exchange. That is fine here: TLS is only the outer layer,
-        // the messages inside are already sealed. The alternative, aws-lc, is far larger.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let roots = rustls::RootCertStore { roots: webpki_roots() };
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
-            .expect("ring supports the default TLS versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let tls = Connector::Rustls(Arc::new(tls));
+        let tls = Connector::Rustls(Arc::new(tls()));
         let mut delay = 1;
         let mut last = String::new();
         loop {
@@ -272,6 +262,19 @@ impl Link {
             }
         }
     }
+}
+
+pub fn tls() -> rustls::ClientConfig {
+    // Marked deprecated for lacking post-quantum key exchange. The relay's messages are sealed separately inside.
+    // For the AI request this is what most programs use today. The alternative, aws-lc, is far larger.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let roots = rustls::RootCertStore { roots: webpki_roots() };
+    rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
 }
 
 fn webpki_roots() -> Vec<rustls::pki_types::TrustAnchor<'static>> {

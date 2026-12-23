@@ -1,6 +1,6 @@
 # Checks for the real phone
 
-Everything here still has to be seen on the Note10. The tags m2 to m8 wait for it.
+Everything here still has to be seen on the Note10. The tags m2 to m9 wait for it.
 
 ## Before
 1. USB debugging on, connected: `tools/adb.sh install -r bin/linkagent.apk`
@@ -58,3 +58,11 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] Switch Wi-Fi off in the middle (scenario 13): both devices say that it ended.
 - [ ] Screen off for ten minutes: does the sound go on?
 - [ ] Which apps send silence (Spotify, YouTube, Netflix)? Does the phone's volume change what the laptop hears?
+
+## M9
+- [ ] Battery over 24 hours (scenario 19). Paired, relay connected, app closed, the phone used as usual:
+  1. `tools/adb.sh shell dumpsys batterystats --reset`, then unplug.
+  2. A day later: `tools/adb.sh shell dumpsys batterystats --charged app.linkagent`, and LinkAgent's share under
+     Settings, Battery. Write both into `measurements.md`.
+- [ ] With the deployed relay: `tools/measure.sh` still uses a relay on the laptop, so also note `./linkagent status` after
+  a day of normal use, which shows the agent's memory.

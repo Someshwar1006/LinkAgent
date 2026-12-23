@@ -29,7 +29,9 @@ if [ -n "$relay" ]; then for _ in $(seq 50); do bin/linkagent status | grep -q '
 pid=$(bin/linkagent status | sed -n 's/.*pid \([0-9]*\).*/\1/p')
 snap() { awk '{print $14+$15}' "/proc/$pid/stat"; awk '/ctxt/{s+=$2} END{print s}' "/proc/$pid/status"; }
 mapfile -t a < <(snap); sleep "$idle"; mapfile -t b < <(snap)
-awk '/VmRSS/{printf "memory:      %.1f MB resident", $2/1024}' "/proc/$pid/status"
+# Swapped out memory counts too: on a full laptop the resident part alone looks better than it is.
+awk '/VmRSS/{r=$2} /VmHWM/{h=$2} /VmSwap/{s=$2} END{printf "memory:      %.1f MB resident, %.1f MB swapped out, %.1f MB at most", r/1024, s/1024, h/1024}' "/proc/$pid/status"
 awk '/^Pss:/{printf " (%.1f MB proportional)\n", $2/1024}' "/proc/$pid/smaps_rollup"
+awk '/^SwapFree/{f=$2} /^SwapTotal/{t=$2} /^MemAvailable/{a=$2} END{printf "laptop:      %.1f GB memory available, %.1f GB in swap\n", a/1048576, (t-f)/1048576}' /proc/meminfo
 echo "idle ${idle}s:    $(( (b[0]-a[0])*10 )) ms CPU, $(( b[1]-a[1] )) wake-ups"
 echo "disk:        $(du -sh .toolchain | cut -f1) .toolchain, $(du -sh target | cut -f1) build output, $(du -sh --exclude=.toolchain --exclude=target . | cut -f1) everything else"

@@ -1,13 +1,18 @@
 # LinkAgent
 
-A small laptop agent that obeys plain commands, and (from milestone 2) an Android companion.
-Everything lives in this folder.
+A small laptop agent that obeys plain commands, and an Android app that sends them. Everything lives in this folder.
+
+The app pairs with the laptop and works on the same Wi-Fi, or from anywhere through a small relay that you host for free.
+Reminders ring on both. The laptop opens apps and installed games, and can ask an AI about sentences it does not know. It can
+stop the phone's alarms, ring the phone to find it, answer its calls, and play its sound.
 
 ## Status
 
-Milestone 8: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
-anywhere through a small relay that you host for free. Reminders ring on both. It opens apps and installed games,
-and can ask an AI about sentences it does not know. The laptop can stop the phone's alarms, ring the phone to find it, answer its calls, and play its sound.
+All nine milestones are built and tested with a simulated phone. The app has not run on a real phone yet:
+`docs/phone-checks.md` lists what to try, and `docs/scenarios.md` what is tested how.
+
+**The short version:** build the agent and start it (next section), build and install the app, allow the port in the firewall,
+and scan the code of `./linkagent pair`. The relay, the AI and starting at login are optional and can come later.
 
 ## Build and run
 
@@ -136,6 +141,12 @@ can ask Google's Gemini. Make a free key at https://aistudio.google.com/api-keys
 GEMINI_API_KEY=your-key
 ```
 
+Then keep other users of the laptop from reading it:
+
+```bash
+chmod 600 .env.local
+```
+
 - The AI can only suggest steps the agent already knows, plus sorting the loose files of Downloads, Desktop, Documents,
   Pictures, Music or Videos into subfolders. You see the list, and nothing happens until you say yes.
 - `./linkagent undo` puts sorted files back. Files are only moved, never deleted or overwritten.
@@ -203,7 +214,7 @@ Not tried with a real phone yet.
 ```
 
 This is the only command that writes outside the folder. It shows the one file, asks first, and
-`./linkagent remove-autostart` deletes it. If you move the folder, run it again.
+`./linkagent remove-autostart` deletes it.
 
 ## Is it safe?
 
@@ -214,11 +225,22 @@ This is the only command that writes outside the folder. It shows the one file, 
 - With no phone paired, the laptop does not listen on the network at all. It ignores addresses outside the local network.
 - The relay sees which devices talk, when, and how much. It cannot read, change or invent a message, and a message it
   sends twice runs once.
-- There is no way to run shell commands.
+- There is no way to run shell commands, and no setting that adds one. Shutting down, restarting, sleeping, sending files
+  and everything the AI suggests need a yes first.
 - **Lost phone:** run `./linkagent revoke` on the laptop, or use "Remove a lost phone" in the app on another paired phone.
   The lost phone could do the same to your other phones, so be quick. Until then, whoever can unlock the phone can use the app.
+- **A copy of this folder is like a password.** It holds the laptop's keys, and whoever has them can send your laptop
+  commands through the relay. If a copy got away, make new keys as `docs/threat-model.md` describes.
 
-Details are in `docs/protocol.md`.
+`docs/threat-model.md` goes through each kind of attacker, and `docs/protocol.md` has the technical details.
+
+## Moving or copying the folder
+
+Stop the agent, move or copy the folder, and start it there. Phones, reminders and settings come along. `.toolchain/` and
+`target/` are only for building, so a copy can do without them.
+
+Do not run two copies at once: both would show every reminder, and they would take the relay from each other. If you used
+autostart, run `./linkagent remove-autostart` before and `./linkagent install-autostart` after moving.
 
 ## How times are read
 
@@ -233,7 +255,12 @@ Details are in `docs/protocol.md`.
 ./linkagent stop
 ```
 
-If you used autostart, run `./linkagent remove-autostart`. Then delete this folder. Nothing else was written.
+If you used autostart, run `./linkagent remove-autostart`. If you use the relay, remove it from Cloudflare as described
+under "Away from home". Then delete this folder. Nothing else was written on the laptop.
+
+What you added yourself also goes by hand: the firewall rule (see "The phone app"), the app on the phone, the Bluetooth
+pairing, and the Gemini key at https://aistudio.google.com/api-keys.
+
 To only free the space used for building, delete `.toolchain/` and `target/`; the agent keeps running.
 
 ## Checks
@@ -241,13 +268,24 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 - `tools/build.sh test` runs the unit tests and builds.
 - `tools/test-relay.sh` runs the relay on this machine and tests the whole way through it (needs `tools/relay-setup.sh` once).
 - `tools/verify-portable.sh` proves the agent writes nothing outside this folder.
-- `tools/measure.sh` reports size, start time, memory and idle CPU.
+- `tools/measure.sh` reports size, start time, memory and idle CPU. `tools/measure.sh 3600` watches it for an hour.
 
 ## Known limits
 
+- **Calls:** the sound of a call cannot go through the app, only over Bluetooth. See "Phone calls".
+- **Alarms:** some clock apps let nobody else stop their alarm. See "The phone's alarms".
+- **Wayland:** no program may see the screen or press keys in other windows by itself. So brightness, clipboard and
+  screenshots go through KDE's own services and need KDE Plasma, and the agent opens apps but does not operate them.
 - The laptop rings only while the agent runs. See "Start at login".
-- Brightness, clipboard and screenshots use KDE's own services, so they need KDE Plasma.
 - Voice input uses the phone's own speech recognition, which may send your voice to its maker.
 - The laptop cannot receive commands while it sleeps. They run if it wakes within 10 minutes, otherwise they expire.
 - `./linkagent tell` needs the relay, and a message still waiting for it is lost if the agent stops first.
 - A locked-out phone deletes its reminders when it next contacts the laptop or the relay. One that stays offline keeps ringing what it had.
+
+## Ideas for later
+
+- **Seeing and controlling the laptop's screen from the phone.** Left out on purpose. On Wayland no program can do this by
+  itself: the desktop asks for permission at the laptop first. KDE can remember the answer, but has often lost it after a
+  restart ([bug 480235](https://bugs.kde.org/show_bug.cgi?id=480235), [bug 512182](https://bugs.kde.org/show_bug.cgi?id=512182)),
+  which is no good when nobody is there. It would also need far more data than the free relay is made for.
+- Dialling from the laptop, and answering messages.

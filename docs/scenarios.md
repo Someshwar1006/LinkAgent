@@ -1,0 +1,28 @@
+# The scenarios from the brief
+
+"Simulated phone" means the tests in `agent/tests/`: a real agent in pretend mode, and the same network and encryption code
+the app uses. The app itself has not run on the Note10 yet, so the last column says what is still open there. The steps
+are in `phone-checks.md`. Tests are run with `tools/build.sh test`, and those marked (relay) with `tools/test-relay.sh`,
+against a relay on this machine.
+
+| # | Scenario | What was checked | Still open |
+|---|---|---|---|
+| 1 | A reminder made on the phone away from home rings on both, and dismissing one clears the other | `made_and_dismissed_on_the_phone`, `done_on_the_laptop`, `reminders_both_ways` (relay) | mobile data and a deployed relay |
+| 2 | Laptop asleep: the phone rings, the laptop shows it as missed later | agent stopped and started again (`tools/smoke.sh`), and frozen while a virtual phone rang | a really suspended laptop |
+| 3 | Phone without internet: still rings | seen on a virtual phone | the Note10 in flight mode |
+| 4 | "open gta v" without AI or internet | `opens_a_steam_game`, with copies of the files that Steam, Heroic and Lutris write | an installed game |
+| 5 | "open chrome" with Chrome and Chromium: asks once, then remembers | `asks_which_and_remembers` | the question on the phone's screen |
+| 6 | "organise my downloads": plan, yes, undo | `ai_plan_needs_a_yes` with a pretend Gemini; moving and undoing in `files.rs` | Gemini itself, once there is a key |
+| 7 | AI out of quota or offline: a clear message, and everything else works | `ai_out_of_reach_or_quota` | |
+| 8 | A command that arrives hours late does not run | `replayed_stale_and_early_commands_do_not_run`, `while_the_laptop_is_off` (relay) | |
+| 9 | A recorded command sent again is refused and logged | `recorded_command_is_rejected`, `same_id_runs_once`, and through the relay as in 8 | |
+| 10 | Lost phone removed: it can do nothing more | `revoked_phone_is_out_at_once`, `revoke_from_another_phone`, `revoked_phone_is_out` (relay) | |
+| 11 | Incoming call: shown on the laptop, answer and reject | `calls` | all of it on a real phone, and sound over Bluetooth |
+| 12 | The phone's alarm stopped from the laptop | `stop_and_snooze_from_the_laptop` | Samsung Clock |
+| 13 | The phone leaves the Wi-Fi while sound plays: ends within seconds, and both say so | `live_sound` | a real phone and real sound |
+| 14 | "find my phone" on silent | `find_my_phone` (relay) | whether it is loud |
+| 15 | Two reminders at once, a repeating one, one deleted in time | `same_time_cancelled_and_late_copies`, `next_times` | |
+| 16 | Clock changed, another time zone, daylight saving | `time_zone_change`, `wall_clock` | the phone's side |
+| 17 | Phone in battery saver: rings on time | not checked. The app uses the kind of alarm that Android promises to ring on time | all of it |
+| 18 | The folder copied elsewhere works, and deleting it leaves nothing | `copied_folder`, `tools/verify-portable.sh` | |
+| 19 | One hour idle, and 24 hours on the phone | see `measurements.md` | battery use over 24 hours |

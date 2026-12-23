@@ -1,0 +1,236 @@
+//! Files to and from a phone, in parts over the encrypted local connection.
+//! What a phone sends lands in data/received, under a name of its own: nothing is overwritten or opened.
+use linkagent_core::{base64, hex, random, unbase64, Offer, MAX_FILE, PART};
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+const OFFER_FOR: i64 = 3600;
+const UPLOAD_FOR: i64 = 600;
+const MAX_OFFERS: usize = 20;
+const MAX_UPLOADS: usize = 4;
+
+struct Offered {
+    offer: Offer,
+    device: String,
+    /// Kept open, so what is sent is what was offered even if something else takes its name.
+    file: File,
+    until: i64,
+}
+
+struct Upload {
+    device: String,
+    id: String,
+    size: u64,
+    at: u64,
+    file: File,
+    part: PathBuf,
+    until: i64,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        // Already renamed if it was complete.
+        let _ = std::fs::remove_file(&self.part);
+    }
+}
+
+pub struct Transfers {
+    dir: PathBuf,
+    offers: Vec<Offered>,
+    uploads: Vec<Upload>,
+}
+
+pub fn size(n: u64) -> String {
+    match n {
+        0..1_000 => format!("{n} bytes"),
+        1_000..1_000_000 => format!("{} kB", n.div_ceil(1000)),
+        _ => format!("{:.1} MB", n as f64 / 1e6),
+    }
+}
+
+/// Opens a file for sending, if it is a plain file of an allowed size.
+pub fn open(p: &Path) -> Result<(File, u64), String> {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    // Not blocking, so that a named pipe cannot hang the agent.
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(p).map_err(|e| format!("{name}: {e}"))?;
+    let m = f.metadata().map_err(|e| format!("{name}: {e}"))?;
+    if !m.is_file() {
+        return Err(format!("{name} is not a file."));
+    }
+    if m.len() > MAX_FILE {
+        return Err(format!("{name} has {}. The limit is {}.", size(m.len()), size(MAX_FILE)));
+    }
+    Ok((f, m.len()))
+}
+
+/// Only the last part of a name, without anything that hides the file or confuses a terminal.
+fn safe(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last.chars().filter(|c| !c.is_control()).collect();
+    let mut clean = clean.trim_start_matches(['.', ' ', '-']).trim_end().to_string();
+    if clean.len() > 150 {
+        // Keep the ending, which says what kind of file it is.
+        let ext = clean.rsplit_once('.').map(|(_, e)| format!(".{e}")).filter(|e| e.len() < 12).unwrap_or_default();
+        let mut n = 150 - ext.len();
+        while !clean.is_char_boundary(n) {
+            n -= 1;
+        }
+        clean = format!("{}{ext}", &clean[..n]);
+    }
+    if clean.is_empty() {
+        "file".into()
+    } else {
+        clean
+    }
+}
+
+impl Transfers {
+    pub fn new(dir: PathBuf) -> Transfers {
+        // Left over if the agent was killed in the middle.
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".upload-") {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        Transfers { dir, offers: Vec::new(), uploads: Vec::new() }
+    }
+
+    fn tidy(&mut self, now: i64) {
+        self.offers.retain(|o| o.until > now);
+        self.uploads.retain(|u| u.until > now);
+    }
+
+    pub fn offer(&mut self, device: &str, path: &Path, ready: bool, now: i64) -> Result<Offer, String> {
+        self.tidy(now);
+        let (file, size) = open(path)?;
+        let mut id = hex(&random());
+        id.truncate(32);
+        let offer = Offer { id, name: safe(&path.file_name().unwrap_or_default().to_string_lossy()), size, ready };
+        if self.offers.len() >= MAX_OFFERS {
+            self.offers.remove(0);
+        }
+        self.offers.push(Offered { offer: offer.clone(), device: device.into(), file, until: now + OFFER_FOR });
+        Ok(offer)
+    }
+
+    pub fn offers(&mut self, device: &str, now: i64) -> Vec<Offer> {
+        self.tidy(now);
+        self.offers.iter().filter(|o| o.device == device).map(|o| o.offer.clone()).collect()
+    }
+
+    pub fn get(&mut self, device: &str, id: &str, at: u64, now: i64) -> Result<String, String> {
+        self.tidy(now);
+        let o = self.offers.iter().find(|o| o.device == device && o.offer.id == id);
+        let o = o.ok_or("That file is no longer offered. Ask for it again.")?;
+        let mut b = vec![0; o.offer.size.saturating_sub(at).min(PART as u64) as usize];
+        o.file.read_exact_at(&mut b, at).map_err(|_| "The file changed while it was being sent.")?;
+        Ok(base64(&b))
+    }
+
+    /// Returns the file's name if it was offered to that phone.
+    pub fn take(&mut self, device: &str, id: &str) -> Option<String> {
+        let i = self.offers.iter().position(|o| o.device == device && o.offer.id == id)?;
+        Some(self.offers.remove(i).offer.name)
+    }
+
+    /// Adds one part. Returns where the file is once it is complete.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put(
+        &mut self,
+        device: &str,
+        id: &str,
+        name: &str,
+        size: u64,
+        at: u64,
+        data: &str,
+        now: i64,
+    ) -> Result<Option<PathBuf>, String> {
+        self.tidy(now);
+        let io = |e: io::Error| format!("The laptop could not save the file: {e}");
+        if size > MAX_FILE {
+            return Err(format!("The file has {}. The limit is {}.", self::size(size), self::size(MAX_FILE)));
+        }
+        let old = self.uploads.iter().position(|u| u.device == device && u.id == id);
+        let mut u = match (old, at) {
+            (Some(i), 1..) => self.uploads.remove(i),
+            (None, 1..) => return Err("The laptop lost track of this file. Send it again.".into()),
+            (old, 0) => {
+                old.map(|i| self.uploads.remove(i));
+                if self.uploads.len() >= MAX_UPLOADS {
+                    return Err("Too many files at once. Try again when the others are done.".into());
+                }
+                std::fs::create_dir_all(&self.dir).map_err(io)?;
+                let part = self.dir.join(format!(".upload-{}", &hex(&random())[..16]));
+                let file = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&part).map_err(io)?;
+                Upload { device: device.into(), id: id.into(), size, at: 0, file, part, until: 0 }
+            }
+        };
+        let b = unbase64(data).map_err(|e| e.to_string())?;
+        let end = at + b.len() as u64;
+        if u.at != at || u.size != size || end > size || (b.is_empty() && size > 0) {
+            return Err("The parts of the file do not fit together. Send it again.".into());
+        }
+        u.file.write_all(&b).map_err(io)?;
+        u.at = end;
+        u.until = now + UPLOAD_FOR;
+        if end < size {
+            self.uploads.push(u);
+            return Ok(None);
+        }
+        u.file.sync_data().map_err(io)?;
+        let name = safe(name);
+        let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+        for n in 1..1000 {
+            let to = self.dir.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") });
+            match crate::files::rename(&u.part, &to) {
+                Ok(()) => return Ok(Some(to)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io(e)),
+            }
+        }
+        Err("There are too many files with that name.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_parts() {
+        for (bad, good) in
+            [("../../.bashrc", "bashrc"), ("a/b\\c.txt", "c.txt"), ("", "file"), ("..", "file"), ("x\n\u{1b}y.pdf", "xy.pdf")]
+        {
+            assert_eq!(safe(bad), good);
+        }
+        let long = safe(&("é".repeat(200) + ".pdf"));
+        assert!(long.len() <= 150 && long.ends_with("é.pdf"));
+
+        let dir = std::env::temp_dir().join(format!("linkagent-test-{}-files", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".upload-old"), "x").unwrap();
+        let mut t = Transfers::new(dir.clone());
+        let b = base64(b"abc");
+        assert_eq!(t.put("p", "1", "a.txt", 6, 0, &b, 0), Ok(None));
+        assert!(t.put("other", "1", "a.txt", 6, 3, &b, 0).is_err(), "another phone cannot continue it");
+        assert_eq!(t.put("p", "1", "a.txt", 6, 3, &b, 0), Ok(Some(dir.join("a.txt"))));
+        assert_eq!(t.put("p", "2", "a.txt", 3, 0, &b, 0), Ok(Some(dir.join("a (2).txt"))));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "abcabc");
+        assert!(t.put("p", "3", "b", 2, 0, &b, 0).is_err(), "more than announced");
+        assert!(t.put("p", "4", "b", MAX_FILE + 1, 0, &b, 0).is_err());
+        assert_eq!(t.put("p", "5", "b", 6, 0, &b, 0), Ok(None));
+        assert!(t.put("p", "5", "b", 6, 3, &b, UPLOAD_FOR).is_err(), "too late");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no leftovers");
+
+        let o = t.offer("p", &dir.join("a.txt"), true, 0).unwrap();
+        assert!(t.get("other", &o.id, 0, 0).is_err() && t.offers("other", 0).is_empty());
+        assert_eq!(t.get("p", &o.id, 2, 0).unwrap(), base64(b"cabc"));
+        assert!(t.get("p", &o.id, 0, OFFER_FOR).is_err());
+        assert!(t.offer("p", &dir, true, 0).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

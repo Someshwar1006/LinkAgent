@@ -180,12 +180,53 @@ pub fn undo(log: &Path) -> Result<String, String> {
     })
 }
 
+/// Files in the user's folders with all these words in their names, newest first. "last screenshot" is the
+/// newest one this program took.
+pub fn find(home: &Path, shots: &Path, words: &str) -> Vec<PathBuf> {
+    let split = |s: &str| {
+        s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>()
+    };
+    let want = split(words);
+    if want.is_empty() {
+        return Vec::new();
+    }
+    let shot = want.iter().any(|w| w.starts_with("screenshot"));
+    let last = want.iter().all(|w| matches!(w.as_str(), "last" | "latest" | "newest" | "screenshot"));
+    let mut dirs: Vec<(PathBuf, u8)> =
+        if shot && last { vec![(shots.into(), 0)] } else { FOLDERS.iter().map(|f| (locate(home, f), 3)).collect() };
+    let (mut hits, mut looked) = (Vec::new(), 0);
+    while let Some((dir, deeper)) = dirs.pop() {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            looked += 1;
+            let name = f.file_name().to_string_lossy().to_lowercase();
+            // The kind of the entry itself, so links are not followed out of these folders.
+            let Ok(kind) = f.file_type() else { continue };
+            if looked > 50_000 || name.starts_with('.') {
+                continue;
+            }
+            if kind.is_dir() && deeper > 0 {
+                dirs.push((f.path(), deeper - 1));
+            } else if kind.is_file() && ((shot && last) || want.iter().all(|w| name.contains(w.as_str()))) {
+                let at = f.metadata().and_then(|m| m.modified()).ok();
+                hits.push((name == words.to_lowercase(), at, f.path()));
+            }
+        }
+    }
+    hits.sort();
+    hits.reverse();
+    // The full name was given: nothing to choose.
+    if hits.first().is_some_and(|h| h.0) && hits.get(1).is_none_or(|h| !h.0) || shot && last {
+        hits.truncate(1);
+    }
+    hits.into_iter().map(|h| h.2).collect()
+}
+
 fn open_log(p: &Path) -> io::Result<std::fs::File> {
     std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(p)
 }
 
 /// Moves a file only if nothing has the new name, in one step, so nothing is ever overwritten.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
     let (a, b) = (c(from)?, c(to)?);
     // SAFETY: both are valid C strings for the duration of the call.

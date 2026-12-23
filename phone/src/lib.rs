@@ -42,6 +42,26 @@ enum Op {
         /// Any other message, instead of `text`.
         msg: Option<ToLaptop>,
     },
+    /// Fetches an offered file into `path`.
+    Get {
+        key: String,
+        laptop: String,
+        addrs: Vec<String>,
+        port: u16,
+        id: String,
+        size: u64,
+        path: String,
+    },
+    /// Sends the file at `path`.
+    Put {
+        key: String,
+        laptop: String,
+        addrs: Vec<String>,
+        port: u16,
+        id: String,
+        name: String,
+        path: String,
+    },
     /// Wraps a message for the relay. No text means "are you there?".
     Seal {
         key: String,
@@ -144,15 +164,28 @@ fn run(op: Op) -> Result<Value, Error> {
             };
             let m = command(id.unwrap_or_default(), at.unwrap_or_default(), text, msg);
             match c.ask(&m) {
-                Ok(ToPhone::Result { ok, msg, ask, .. }) => json!({"state": "done", "ok": ok, "msg": msg, "ask": ask, "addr": addr}),
-                Ok(ToPhone::Pong { name, relay, .. }) => {
-                    json!({"state": "done", "ok": true, "name": name, "relay": relay, "addr": addr})
+                Ok(ToPhone::Result { ok, msg, ask, .. }) => {
+                    json!({"state": "done", "ok": ok, "msg": msg, "ask": ask, "addr": addr})
+                }
+                Ok(ToPhone::Pong { name, relay, status, offers, .. }) => {
+                    json!({"state": "done", "ok": true, "name": name, "relay": relay, "addr": addr, "status": status, "offers": offers})
                 }
                 Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
                 Err(Error::Refused(why)) => state("refused", why),
                 Err(_) => state("unsure", "Sent, but the connection dropped before the laptop answered. It may have run."),
             }
+        }
+        Op::Get { key, laptop, addrs, port, id, size, path } => {
+            let mut c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+            c.fetch(&id, size, &mut std::io::BufWriter::new(std::fs::File::create(path)?))?;
+            state("done", "")
+        }
+        Op::Put { key, laptop, addrs, port, id, name, path } => {
+            let mut f = std::fs::File::open(path)?;
+            let size = f.metadata()?.len();
+            let mut c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+            state("done", c.upload(&id, &name, size, &mut f)?)
         }
         Op::Seal { key, laptop, id, at, ttl, text, msg } => {
             let sealed = mail::seal(&unhex(&key)?, &unhex(&laptop)?, &Letter { at, ttl, msg: command(id, at, text, msg) })?;
@@ -245,7 +278,10 @@ mod tests {
         assert_eq!(v(json!({"op": "parse", "text": "send my clipboard to my phone"}))["state"], "clipboard");
         let msg = json!({"t": "pick", "id": "x", "ask": "a", "n": 1});
         assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Pick { n: Some(1), .. }));
-        assert!(matches!(serde_json::from_value(json!({"t": "pick", "id": "x", "ask": "a"})).unwrap(), ToLaptop::Pick { n: None, .. }));
+        assert!(matches!(
+            serde_json::from_value(json!({"t": "pick", "id": "x", "ask": "a"})).unwrap(),
+            ToLaptop::Pick { n: None, .. }
+        ));
 
         let daily = v(json!({"op": "parse", "text": "remind me every day at 8am to walk"}));
         let due = daily["r"]["due"].as_i64().unwrap();

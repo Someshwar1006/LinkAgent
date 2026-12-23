@@ -79,4 +79,43 @@ impl Conn {
             r => Ok(r),
         }
     }
+
+    /// Fetches an offered file.
+    pub fn fetch(&mut self, id: &str, size: u64, out: &mut impl Write) -> Result<(), Error> {
+        let mut at = 0;
+        while at < size.min(MAX_FILE) {
+            let data = match self.ask(&ToLaptop::Get { id: id.into(), at })? {
+                ToPhone::Part { data, .. } => unbase64(&data)?,
+                ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
+                _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+            };
+            if data.is_empty() || at + data.len() as u64 > size {
+                return Err(Error::Format("The file changed while it was being sent.".into()));
+            }
+            out.write_all(&data)?;
+            at += data.len() as u64;
+        }
+        out.flush()?;
+        self.ask(&ToLaptop::Drop { id: id.into(), got: true }).map(|_| ())
+    }
+
+    /// Sends a file. Returns what the laptop says about it.
+    pub fn upload(&mut self, id: &str, name: &str, size: u64, from: &mut impl Read) -> Result<String, Error> {
+        let mut at = 0;
+        loop {
+            let mut part = Vec::with_capacity(PART);
+            from.by_ref().take(PART as u64).read_to_end(&mut part)?;
+            let last = at + part.len() as u64 >= size;
+            if part.is_empty() && !last {
+                return Err(Error::Format("The file got shorter while it was being sent.".into()));
+            }
+            let m = ToLaptop::Put { id: id.into(), name: name.into(), size, at, data: base64(&part) };
+            match self.ask(&m)? {
+                ToPhone::Result { ok: true, msg, .. } if last => return Ok(msg),
+                ToPhone::Result { ok: true, .. } => at += part.len() as u64,
+                ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
+                _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+            }
+        }
+    }
 }

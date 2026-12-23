@@ -33,6 +33,8 @@ pub enum Action {
     /// Put back the files that were sorted last.
     Undo,
     AiUsage,
+    /// Send the file with these words in its name to a phone.
+    SendFile(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -197,6 +199,13 @@ fn whole(t: &[&str]) -> Option<Action> {
     // "send clipboard to laptop" means the phone's clipboard, which the app handles before it gets here.
     if t.contains(&"clipboard") && t.last().is_some_and(|w| device(w)) {
         return None;
+    }
+    if let ["send", rest @ .., "phone"] | ["send", rest @ .., "me"] | ["send", "file", rest @ ..] | ["send", "me", rest @ ..] = t
+    {
+        let name: Vec<&str> = rest.iter().copied().filter(|w| *w != "file").collect();
+        if !name.is_empty() && !name.contains(&"clipboard") {
+            return Some(Action::SendFile(name.join(" ")));
+        }
     }
     Some(match bare.as_slice() {
         ["sleep" | "suspend"] | ["go", "sleep"] => Action::Power(Power::Sleep),

@@ -203,3 +203,54 @@ fn ai_out_of_reach_or_quota() {
     assert!(say("juggle five balls").contains("Today's AI limit of 2 requests is used up"));
     assert_eq!(say("volume 30"), "[dry run] volume 0.30");
 }
+
+#[test]
+fn files_both_ways() {
+    use linkagent_core::MAX_FILE;
+    let (l, home) = ai_laptop("cmd-files", 1, "");
+    let big: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(home.join("Documents-x"), "").unwrap();
+    put(&home.join("Documents/trip plan.pdf"), "");
+    std::fs::write(home.join("Documents/trip plan.pdf"), &big).unwrap();
+    put(&home.join("Documents/old/trip notes.txt"), "notes");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let offers = |c: &mut Conn| match c.ask(&ToLaptop::Ping { id: String::new() }) {
+        Ok(ToPhone::Pong { offers, .. }) => offers,
+        r => panic!("{r:?}"),
+    };
+    let ask = |r| match r {
+        Ok(ToPhone::Result { ok: true, ask: Some(a), .. }) => a,
+        r => panic!("{r:?}"),
+    };
+
+    // Asked for on the phone: choose, and then it is ready to fetch.
+    let a = ask(c.ask(&say("send trip to my phone")));
+    let n = a.options.iter().position(|o| o == "trip plan.pdf (200 kB, in Documents)").expect("listed");
+    assert!(offers(&mut c).is_empty(), "nothing before the answer");
+    assert!(result(c.ask(&ToLaptop::Pick { id: "k1".into(), ask: a.id, n: Some(n) })).0);
+    let o = offers(&mut c).remove(0);
+    assert!(o.ready && o.size == 200_000 && o.name == "trip plan.pdf");
+    let mut got = Vec::new();
+    c.fetch(&o.id, o.size, &mut got).unwrap();
+    assert!(got == big && offers(&mut c).is_empty());
+    let a = ask(c.ask(&say("send me the file trip notes.txt")));
+    assert_eq!(a.options, ["Yes"]);
+    assert!(!result(c.ask(&say("send passwd to my phone"))).0);
+
+    // Offered from the laptop: the phone may decline.
+    let shown = l.cli(&["send", home.join("Downloads/holiday.jpg").to_str().unwrap(), "note"]);
+    assert!(shown.starts_with("Offered holiday.jpg (11 bytes) to Note."), "{shown}");
+    let o = offers(&mut c).remove(0);
+    assert!(!o.ready);
+    c.ask(&ToLaptop::Drop { id: o.id.clone(), got: false }).unwrap();
+    assert!(c.fetch(&o.id, o.size, &mut Vec::new()).is_err());
+    assert!(l.cli(&["send", "/etc"]).contains("not a file"));
+
+    // From the phone. The name cannot lead out of the folder, and nothing is overwritten.
+    let msg = c.upload("u1", "../../evil.bin", big.len() as u64, &mut big.as_slice()).unwrap();
+    assert_eq!(msg, "Saved on the laptop as data/received/evil.bin");
+    assert_eq!(c.upload("u2", "evil.bin", 0, &mut [].as_slice()).unwrap(), "Saved on the laptop as data/received/evil (2).bin");
+    assert!(std::fs::read(l.home.join("data/received/evil.bin")).unwrap() == big);
+    assert!(c.upload("u3", "x", MAX_FILE + 1, &mut std::io::repeat(0)).unwrap_err().to_string().contains("limit"));
+}

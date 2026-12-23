@@ -6,6 +6,7 @@ use crate::paths::Paths;
 use crate::relay::{Relay, Setup};
 use crate::reminders::pretty;
 use crate::seen::Seen;
+use crate::transfer::Transfers;
 use futures_util::StreamExt;
 use jiff::Zoned;
 use linkagent_core::mail::{self, Age, Letter};
@@ -216,6 +217,7 @@ struct Phones {
     shown: HashMap<u32, Shown>,
     rung: Vec<Reminder>,
     shared_rev: i64,
+    files: Transfers,
 }
 
 impl Phones {
@@ -253,15 +255,81 @@ impl Phones {
             }
             Err(e) => return Reply { ask: None, ok: false, msg: format!("Could not save: {e}") },
         }
-        let r = match job {
+        let mut r = match job {
             Job::Text(text) if text.len() > MAX_TEXT => Reply { ask: None, ok: false, msg: "That command is too long.".into() },
             Job::Text(text) => self.agent.handle(Request::Do { text }, &source).await,
             Job::Change(c) => self.change(d, c).await,
             Job::Pick(ask, n) => self.agent.handle(Request::Pick { ask, n }, &source).await,
             Job::Clip(text) => self.agent.handle(Request::Clip { text }, &source).await,
         };
+        if let Some(p) = self.agent.outbox.take() {
+            // Approved on this phone, which now comes and gets it.
+            if let Err(e) = self.files.offer(&d.id, &p, true, Zoned::now().timestamp().as_second()) {
+                r = Reply { ask: None, ok: false, msg: e };
+            }
+        }
         self.seen.answered(&key, &r);
         r
+    }
+
+    /// Parts of files. Only over the local network, where the encrypted connection already rules out repeats.
+    async fn transfer(&mut self, d: &Device, m: ToLaptop, now: i64) -> ToPhone {
+        let source = format!("phone:{}", d.name);
+        let (id, ok, msg) = match m {
+            ToLaptop::Get { id, at } => match self.files.get(&d.id, &id, at, now) {
+                Ok(data) => return ToPhone::Part { id, data },
+                Err(e) => (id, false, e),
+            },
+            ToLaptop::Drop { id, got } => {
+                if let Some(name) = self.files.take(&d.id, &id) {
+                    self.agent.log(&source, &format!("receive {name}"), got, if got { "sent" } else { "declined" });
+                }
+                (id, true, String::new())
+            }
+            ToLaptop::Put { id, name, size, at, data } => match self.files.put(&d.id, &id, &name, size, at, &data, now) {
+                Ok(None) => (id, true, String::new()),
+                Ok(Some(p)) => {
+                    let p = p.strip_prefix(&self.agent.paths.root).unwrap_or(&p).display().to_string();
+                    let msg = format!("Saved on the laptop as {p}");
+                    self.agent.log(&source, "send a file", true, &msg);
+                    if let Err(e) = self.agent.exec.notify(&format!("File from {}", d.name), &p, &[], false).await {
+                        eprintln!("{e}");
+                    }
+                    (id, true, msg)
+                }
+                Err(e) => {
+                    self.agent.log(&source, "send a file", false, &e);
+                    (id, false, e)
+                }
+            },
+            _ => unreachable!("only parts of files come here"),
+        };
+        ToPhone::Result { id, ok, msg, ask: None }
+    }
+
+    /// Offers a file to all phones, or the one named. They are told through the relay if there is one.
+    fn offer(&mut self, path: &std::path::Path, to: Option<&str>) -> Reply {
+        let list = self.agent.devices.borrow().list.clone();
+        let list: Vec<_> = list.into_iter().filter(|d| to.is_none_or(|t| d.id == t || d.name.eq_ignore_ascii_case(t))).collect();
+        let r = if list.is_empty() {
+            Err("No such phone is paired. See: ./linkagent devices".to_string())
+        } else {
+            let now = Zoned::now().timestamp().as_second();
+            let offers: Result<Vec<_>, _> = list.iter().map(|d| self.files.offer(&d.id, path, false, now)).collect();
+            offers.map(|o| {
+                let what = format!("{} ({})", o[0].name, crate::transfer::size(o[0].size));
+                for (d, o) in list.iter().zip(&o) {
+                    let text = format!("{what}. To get it, open LinkAgent on the same network as the laptop within an hour.");
+                    // Without a relay the phone finds out when the app is opened.
+                    let _ = self.send(d, 3600, ToPhone::Notice { id: o.id.clone(), title: "File from your laptop".into(), text });
+                }
+                let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+                format!("Offered {what} to {}. Open the app on the same network within an hour to get it.", names.join(", "))
+            })
+        };
+        let (ok, msg) = r.map_or_else(|e| (false, e), |m| (true, m));
+        self.agent.log("cli", "send a file", ok, &msg);
+        Reply { ask: None, ok, msg }
     }
 
     /// Answers one message from a phone. `letter` is (sent at, lifetime) when it came through the relay.
@@ -269,7 +337,16 @@ impl Phones {
         let now = Zoned::now().timestamp().as_second();
         let age = |max| letter.map_or(Age::Fresh, |(at, ttl)| Letter { at, ttl, msg: () }.age(now, max));
         let (id, job, max) = match msg {
-            ToLaptop::Ping { id } => return self.lan.shared.pong(id, d),
+            ToLaptop::Ping { id } => {
+                let status = self.agent.status_line().await;
+                return self.lan.shared.pong(id, d, status, self.files.offers(&d.id, now));
+            }
+            m @ (ToLaptop::Put { .. } | ToLaptop::Get { .. } | ToLaptop::Drop { .. }) => {
+                return match letter {
+                    None => self.transfer(d, m, now).await,
+                    Some(_) => ToPhone::Refused { why: "Files only go over the local network.".into() },
+                }
+            }
             ToLaptop::Sync { .. } => return self.snapshot(),
             ToLaptop::Do { id, text, .. } => (id, Job::Text(text), self.ttl),
             ToLaptop::Pick { id, ask, n } => (id, Job::Pick(ask, n), self.ttl),
@@ -455,6 +532,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let setup = Setup::load(&paths)?;
     let seen = Seen::load(paths.root.join("data/seen.jsonl"), Zoned::now().timestamp().as_second())?;
     let agent = Agent::new(paths)?;
+    let files = Transfers::new(agent.paths.root.join("data/received"));
     let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
     let mut p = Phones {
         agent,
@@ -466,6 +544,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         shown: HashMap::new(),
         rung: Vec::new(),
         shared_rev: 0,
+        files,
     };
     let tz = TzWatch::new();
     let alarm = Alarm::new()?;
@@ -570,7 +649,14 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         lan.wait_pairing(back);
                         continue;
                     }
-                    r => agent.handle(r, &source).await,
+                    Request::SendFile { path, to } => p.offer(&path, to.as_deref()),
+                    r => {
+                        let r = agent.handle(r, &source).await;
+                        match agent.outbox.take() {
+                            Some(path) => p.offer(&path, None),
+                            None => r,
+                        }
+                    }
                 };
                 let _ = back.send(reply);
                 if stop {

@@ -9,6 +9,7 @@ use crate::intent::{self, Action, Intent};
 use crate::lan::Config;
 use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
+use crate::transfer;
 use jiff::Zoned;
 use linkagent_core::Ask;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,11 @@ pub enum Request {
     },
     Clip {
         text: String,
+    },
+    /// Offers a file to the paired phones, or to one of them.
+    SendFile {
+        path: PathBuf,
+        to: Option<String>,
     },
     Devices,
     Revoke {
@@ -68,6 +74,8 @@ pub struct Agent {
     pub devices: Rc<RefCell<Devices>>,
     waiting: Vec<Waiting>,
     ai: Ai,
+    /// A file that was just approved for sending. The daemon takes it from here.
+    pub outbox: Option<PathBuf>,
 }
 
 /// Something that happens only after an answer.
@@ -82,6 +90,8 @@ enum Then {
     Open(String),
     Do(Action),
     Plan(Vec<Job>),
+    /// Send the chosen one.
+    Send(Vec<PathBuf>),
 }
 
 /// One approved step of an AI plan. The files are fixed when the question is asked, so what runs is what was shown.
@@ -115,7 +125,7 @@ impl Agent {
         let devices = Rc::new(RefCell::new(Devices::load(&paths.root.join("data"))?));
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
         let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
-        Ok(Agent { ai, paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
+        Ok(Agent { ai, outbox: None, paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
     }
 
     fn device_list(&self) -> String {
@@ -177,7 +187,12 @@ impl Agent {
                 self.log(source, &format!("revoke {which}"), ok, &msg);
                 return Reply { ask: None, ok, msg };
             }
-            Request::Tell { .. } | Request::Pair | Request::PairWait | Request::Status | Request::Stop => {
+            Request::Tell { .. }
+            | Request::SendFile { .. }
+            | Request::Pair
+            | Request::PairWait
+            | Request::Status
+            | Request::Stop => {
                 return Reply { ask: None, ok: false, msg: "The agent is not running. Start it with: ./linkagent start".into() }
             }
         };
@@ -278,6 +293,12 @@ impl Agent {
                 (None, _) => Err("That was not one of the options. Nothing was done.".into()),
                 (Some(_), Then::Do(a)) => self.run(a, source, now).await,
                 (Some(_), Then::Plan(jobs)) => self.run_plan(jobs, source, now).await,
+                (Some(_), Then::Send(mut l)) => {
+                    let p = l.swap_remove(n);
+                    let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());
+                    self.outbox = Some(p);
+                    Ok(Outcome::Done(msg))
+                }
                 (Some(name), Then::Open(query)) => match apps::named(name).await {
                     None => Err(format!("{name} is no longer installed.")),
                     Some(app) => {
@@ -334,7 +355,48 @@ impl Agent {
         if let Action::Open(name) = a {
             return self.open(name).await;
         }
+        if let Action::SendFile(words) = a {
+            return self.find_file(&words);
+        }
         self.act(a, source, now).await.map(Outcome::Done)
+    }
+
+    fn find_file(&self, words: &str) -> Result<Outcome, String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+        let mut l = files::find(&home, &self.paths.root.join("data/screenshots"), words);
+        let more = l.len() > 8;
+        l.truncate(8);
+        let label = |p: &PathBuf| {
+            let n = std::fs::metadata(p).map_or(0, |m| m.len());
+            let dir = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+            format!("{} ({}, in {dir})", p.file_name().unwrap_or_default().to_string_lossy(), transfer::size(n))
+        };
+        match l.as_slice() {
+            [] => Err(format!("No file in Downloads, Desktop, Documents, Pictures, Music or Videos matches \"{words}\".")),
+            [p] => {
+                transfer::open(p)?;
+                Ok(Outcome::Ask(format!("Send {} to the phone?", label(p)), vec!["Yes".into()], Then::Send(l)))
+            }
+            _ => {
+                let q = if more { "Which file? These are the newest that match." } else { "Which file?" };
+                Ok(Outcome::Ask(q.into(), l.iter().map(label).collect(), Then::Send(l)))
+            }
+        }
+    }
+
+    /// Battery, volume and what is playing, for the top of the phone's screen.
+    pub async fn status_line(&mut self) -> String {
+        if self.exec.dry {
+            return "[dry run] status".into();
+        }
+        let battery = desktop::battery(Path::new("/sys/class/power_supply")).ok();
+        let look = async {
+            let volume = self.exec.volume(None).await.ok();
+            let playing = self.exec.media(intent::Media::Now).await.ok().filter(|p| p.starts_with("Playing"));
+            [volume, playing]
+        };
+        let rest = tokio::time::timeout(Duration::from_secs(1), look).await.unwrap_or_default();
+        battery.into_iter().chain(rest.into_iter().flatten()).collect::<Vec<_>>().join(" · ").replace('\n', " · ")
     }
 
     async fn act(&mut self, a: Action, source: &str, now: &Zoned) -> Result<String, String> {
@@ -366,7 +428,7 @@ impl Agent {
                     l => format!("Cancelled {} reminders", l.len()),
                 })
             }
-            Action::Open(_) => unreachable!("handled in run"),
+            Action::Open(_) | Action::SendFile(_) => unreachable!("handled in run"),
             Action::VolumeGet => self.exec.volume(None).await,
             Action::VolumeSet(n) => self.exec.volume(Some(&format!("{:.2}", n as f64 / 100.0))).await,
             Action::VolumeStep(n) => {

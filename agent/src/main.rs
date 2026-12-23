@@ -13,6 +13,7 @@ mod paths;
 mod relay;
 mod reminders;
 mod seen;
+mod transfer;
 
 use agent::{Agent, Reply, Request};
 use linkagent_core::{fuzzy, intent, timeparse};
@@ -40,6 +41,7 @@ const HELP: &str = "LinkAgent
   linkagent devices                   paired phones
   linkagent revoke <id | name>        stop trusting a phone
   linkagent tell \"<text>\"             show a message on the phone, wherever it is
+  linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
   linkagent undo                      put back the files that were sorted last
   linkagent ai-usage                  how often the AI was asked
   linkagent logs [count]              recent actions
@@ -118,6 +120,13 @@ fn command(paths: Paths, req: Request) -> io::Result<Reply> {
     let before = a.store.list.len();
     let r = block_on(a.handle(req, "cli"))?;
     let mut r = settle(r, |req| block_on(a.handle(req, "cli")))?;
+    if r.ok && a.outbox.is_some() {
+        return Ok(Reply {
+            ask: None,
+            ok: false,
+            msg: "The agent is not running, so nothing was sent. Start it with: ./linkagent start".into(),
+        });
+    }
     if r.ok && (reminder || a.store.list.len() > before) {
         r.msg.push_str("\nThe agent is not running, so nothing will ring. Start it with: ./linkagent start");
     }
@@ -251,6 +260,10 @@ fn main() -> ExitCode {
         ["devices" | "list-devices"] => go(&|p| command(p, Request::Devices)),
         ["revoke", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Revoke { which: rest.join(" ") })),
         ["tell", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Tell { text: rest.join(" ") })),
+        ["send", file, to @ ..] => go(&|p| {
+            let to = (!to.is_empty()).then(|| to.join(" "));
+            command(p, Request::SendFile { path: std::fs::canonicalize(file)?, to })
+        }),
         ["install-autostart"] => go(&autostart::install),
         ["remove-autostart"] => autostart::remove(),
         ["ai-usage"] => say("ai usage".into()),

@@ -341,9 +341,9 @@ impl Shared {
         self.relay.as_ref().map(|r| RelayAccess { url: r.url.clone(), room, token: d.relay_token.clone(), ttl: self.ttl })
     }
 
-    pub fn pong(&self, id: String, d: &Device) -> ToPhone {
+    pub fn pong(&self, id: String, d: &Device, status: String, offers: Vec<linkagent_core::Offer>) -> ToPhone {
         let addrs = addresses().iter().map(|a| a.to_string()).collect();
-        ToPhone::Pong { id, name: self.name.clone(), relay: self.access(d), addrs, port: self.port.get() }
+        ToPhone::Pong { id, name: self.name.clone(), relay: self.access(d), addrs, port: self.port.get(), status, offers }
     }
 
     fn device(&self, key: &Key) -> Option<Device> {
@@ -351,14 +351,9 @@ impl Shared {
     }
 
     async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> ToPhone {
-        match m {
-            ToLaptop::Ping { id } => self.pong(id, d),
-            m => {
-                let (otx, orx) = oneshot::channel();
-                let _ = tx.send(Msg::Remote(d.clone(), m, otx)).await;
-                orx.await.unwrap_or(ToPhone::Refused { why: "The agent is stopping.".into() })
-            }
-        }
+        let (otx, orx) = oneshot::channel();
+        let _ = tx.send(Msg::Remote(d.clone(), m, otx)).await;
+        orx.await.unwrap_or(ToPhone::Refused { why: "The agent is stopping.".into() })
     }
 
     async fn handshake(&self, s: &mut TcpStream) -> Result<(u8, Key, Vec<u8>, Channel), String> {

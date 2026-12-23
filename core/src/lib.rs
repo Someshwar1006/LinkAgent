@@ -25,6 +25,10 @@ pub const MODE_PAIR: u8 = 1;
 pub const MODE_SESSION: u8 = 2;
 /// Largest message before encryption.
 pub const MAX_PLAIN: usize = 65535 - 16;
+/// Largest file that is sent either way.
+pub const MAX_FILE: u64 = 25 * 1024 * 1024;
+/// Bytes of a file per message. A little over 60 000 characters once encoded.
+pub const PART: usize = 45_000;
 
 const PAIR: &str = "Noise_XKpsk3_25519_ChaChaPoly_SHA256";
 const SESSION: &str = "Noise_XK_25519_ChaChaPoly_SHA256";
@@ -97,6 +101,35 @@ pub fn to_key(b: &[u8]) -> Result<Key, Error> {
 
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Base64 without padding, for file contents inside JSON.
+pub fn base64(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len() * 4 / 3 + 3);
+    for c in b.chunks(3) {
+        let n = (0..3).fold(0u32, |n, i| n << 8 | *c.get(i).unwrap_or(&0) as u32);
+        (0..=c.len()).for_each(|i| out.push(B64[(n >> (18 - 6 * i)) as usize & 63] as char));
+    }
+    out
+}
+
+pub fn unbase64(s: &str) -> Result<Vec<u8>, Error> {
+    let bad = || Error::Format("Damaged data.".into());
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for c in s.as_bytes().chunks(4) {
+        if c.len() == 1 {
+            return Err(bad());
+        }
+        let mut n = 0u32;
+        for i in 0..4 {
+            let v = c.get(i).map_or(Some(0), |x| B64.iter().position(|b| b == x)).ok_or_else(bad)?;
+            n = n << 6 | v as u32;
+        }
+        out.extend_from_slice(&n.to_be_bytes()[1..c.len()]);
+    }
+    Ok(out)
 }
 
 pub fn unhex(s: &str) -> Result<Key, Error> {
@@ -204,6 +237,12 @@ pub enum ToLaptop {
     Pick { id: String, ask: String, n: Option<usize> },
     /// Text for the laptop's clipboard.
     Clip { id: String, text: String },
+    /// Part of a file for the laptop, in order. Files only travel over the local network, never through the relay.
+    Put { id: String, name: String, size: u64, at: u64, data: String },
+    /// Asks for the part of an offered file that starts at `at`.
+    Get { id: String, at: u64 },
+    /// The offered file arrived, or is not wanted.
+    Drop { id: String, got: bool },
 }
 
 /// The laptop needs an answer before it does something.
@@ -214,6 +253,16 @@ pub struct Ask {
     pub options: Vec<String>,
     /// Unix seconds. Later answers do nothing.
     pub until: i64,
+}
+
+/// A file the laptop has for a phone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    /// The person asked for it on this phone, so there is nothing left to confirm.
+    pub ready: bool,
 }
 
 /// Laptop to phone.
@@ -238,6 +287,16 @@ pub enum ToPhone {
         relay: Option<RelayAccess>,
         addrs: Vec<String>,
         port: u16,
+        /// Battery, volume and what is playing, in words.
+        #[serde(default)]
+        status: String,
+        /// Files waiting for this phone.
+        #[serde(default)]
+        offers: Vec<Offer>,
+    },
+    Part {
+        id: String,
+        data: String,
     },
     /// Something to show on the phone.
     Notice {

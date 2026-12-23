@@ -4,6 +4,7 @@ import android.Manifest.permission.ANSWER_PHONE_CALLS
 import android.Manifest.permission.READ_CALL_LOG
 import android.Manifest.permission.READ_CONTACTS
 import android.Manifest.permission.READ_PHONE_STATE
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -85,11 +86,14 @@ class CallReceiver : BroadcastReceiver() {
         private fun telecom(c: Context) = c.getSystemService(TelecomManager::class.java)
         private fun audio(c: Context) = c.getSystemService(AudioManager::class.java)
 
+        // Without the permission Ringing.run() catches the exception and says what to do.
+        @SuppressLint("MissingPermission")
         private fun answer(c: Context) {
             Store.get(c)["answered"] = "1"
             telecom(c).acceptRingingCall()
         }
 
+        @SuppressLint("MissingPermission")
         private fun end(c: Context) {
             if (!telecom(c).endCall()) Ringing.say(c, c.getString(R.string.call_stays))
         }

@@ -11,11 +11,12 @@
 | M5, the same | 3.92 MB | 3 ms | 6.0 MB | 0 ms | 5 |
 | M6, the same | 3.95 MB | 3 ms | 4.1 MB | 0 ms | 5 |
 | M7, the same (*) | 3.97 MB | 5 ms | 1.6 MB | 10 ms | 30 |
+| M8, the same, no sound playing | 4.17 MB | 3 ms | 3.9 MB | 0 ms | 5 |
 
 (*) Taken while another program filled the memory and the laptop was swapping, so memory, CPU and wake-ups are not
-comparable. To be repeated on a quiet machine.
+comparable. Repeated at M8.
 
-The Android app is 1.76 MB at M7 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
+The Android app is 1.80 MB at M8 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
 
 M1 and M2 timed the very first start, which also creates the keys and files. From M3 on that is listed apart: it took
 88 to 414 ms in four runs, because it waits for the disk. Every later start takes a few milliseconds. The M3 memory figure is

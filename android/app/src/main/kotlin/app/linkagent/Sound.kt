@@ -17,6 +17,7 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -87,7 +88,8 @@ class SoundService : Service() {
         val stop = PendingIntent.getService(this, 7, Intent(this, SoundService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, "sound").setSmallIcon(R.drawable.ic_mic).setColor(getColor(R.color.accent))
             .setContentTitle(getString(R.string.sound_live, Store.get(this).laptop?.getString("name"))).setContentText(name).setOngoing(true)
-            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            // From Android 12 on it would otherwise appear up to ten seconds late.
+            .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stop).build()).build()
     }
 

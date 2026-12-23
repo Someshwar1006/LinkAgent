@@ -70,7 +70,9 @@ pub struct Ai {
 /// What a step may say. Reading the clipboard is left out: that is only for when the user asks in plain words.
 pub fn allowed(text: &str, now: &Zoned) -> Option<Action> {
     match intent::parse(text, now) {
-        Intent::Do(Action::ClipboardGet | Action::Forget(_) | Action::Undo | Action::AiUsage | Action::SendFile(_)) => None,
+        Intent::Do(
+            Action::ClipboardGet | Action::Forget(_) | Action::Undo | Action::AiUsage | Action::SendFile(_) | Action::Phone(_),
+        ) => None,
         Intent::Do(a) => Some(a),
         _ => None,
     }

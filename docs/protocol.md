@@ -72,3 +72,11 @@ The phone's private key is encrypted with a key held in Android's keystore and i
 - `put` sends one part of a file (45 000 bytes) at offset `at`; the first part creates it, the last one gives it its name.
   Only the last part of the name is used. `pong` lists files offered to that phone, `get` fetches a part and `drop` ends
   the offer. An offer lasts an hour. All four are refused when they come through the relay.
+
+## Ringing
+
+- `ringing` says that something rings on the phone, `quiet` that it ended. On the local network the laptop holds back its
+  answer for up to 15 seconds until somebody presses Stop or Snooze; the phone asks again while it rings. Through the
+  relay the decision comes as an `act` message, which wakes the phone. An `act` counts once per id and lasts two minutes.
+- `act` can say stop, snooze, find, mute or unmute, and nothing else.
+- News from the phone (`ringing`, `quiet`, `said`) is never answered through the relay, so it causes no extra pushes.

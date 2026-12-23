@@ -1,6 +1,6 @@
 # Checks for the real phone
 
-Everything here still has to be seen on the Note10. The tags m2 to m5 wait for it.
+Everything here still has to be seen on the Note10. The tags m2 to m6 wait for it.
 
 ## Before
 1. USB debugging on, connected: `tools/adb.sh install -r bin/linkagent.apk`
@@ -35,3 +35,11 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] A file each way, with "Share" from the gallery and with `./linkagent send`. Declining one. One over 25 MB.
 - [ ] With a key in `.env.local`: "organise my downloads folder by file type", the list, "yes", then "undo".
 - [ ] An installed game by its name, once there is one.
+
+## M6
+- [ ] Notification access turned on. An alarm in Samsung Clock, screen off: the laptop shows it, Stop and Snooze work.
+- [ ] The same while using the phone, where Samsung shows a small banner instead of the full screen.
+- [ ] If nothing shows: `tools/adb.sh logcat -s LinkAgent` prints what the clock app's notification looks like.
+- [ ] "Upcoming alarm" and "Alarm snoozed" notes do not appear on the laptop as ringing.
+- [ ] `./linkagent do "find my phone"`: phone on silent, screen off, app closed. Stops from both sides, and the alarm volume is back to what it was.
+- [ ] `./linkagent do "mute my phone"` and "unmute my phone".

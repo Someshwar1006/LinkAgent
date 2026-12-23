@@ -5,7 +5,8 @@ use crate::paths::{append, Paths};
 use crate::relay;
 use jiff::Zoned;
 use linkagent_core::{
-    device_id, random, Channel, Handshake, Hello, Key, PairCode, RelayAccess, ToLaptop, ToPhone, MODE_PAIR, MODE_SESSION, SERVICE,
+    device_id, random, Channel, Handshake, Hello, Key, PairCode, PhoneAct, RelayAccess, ToLaptop, ToPhone, MODE_PAIR,
+    MODE_SESSION, SERVICE,
 };
 use serde::Deserialize;
 use std::cell::{Cell, RefCell};
@@ -24,6 +25,8 @@ use zbus::{zvariant::OwnedObjectPath, Connection};
 const PAIR_FOR: Duration = Duration::from_secs(120);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(60);
+/// How long an answer about a ringing alarm is held back. Shorter than the phone's patience of 20 seconds.
+const HOLD: Duration = Duration::from_secs(15);
 const MAX_OPEN: usize = 8;
 /// Failed attempts one address may make per minute before it is ignored.
 const MAX_FAILS: u32 = 10;
@@ -327,7 +330,12 @@ impl Shared {
             // Looked up for every message: a phone revoked mid-connection is out at once.
             let answer = match self.device(&key) {
                 None => ToPhone::Refused { why: "This phone was removed from the laptop.".into() },
-                Some(d) => self.answer(m, &d, &tx).await,
+                // No answer because the agent is stopping. That must not look like a refusal, which means "locked
+                // out" and makes the phone delete its reminders. A closed connection makes it try again.
+                Some(d) => match self.answer(m, &d, &tx).await {
+                    Some(a) => a,
+                    None => return,
+                },
             };
             let refused = matches!(answer, ToPhone::Refused { .. });
             if !matches!(timeout(HANDSHAKE, tell(&mut s, &mut ch, &answer)).await, Ok(Ok(()))) || refused {
@@ -350,10 +358,19 @@ impl Shared {
         self.devices.borrow().find(key).cloned()
     }
 
-    async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> ToPhone {
+    async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> Option<ToPhone> {
         let (otx, orx) = oneshot::channel();
+        let ring = if let ToLaptop::Ringing { id, .. } = &m { Some(id.clone()) } else { None };
         let _ = tx.send(Msg::Remote(d.clone(), m, otx)).await;
-        orx.await.unwrap_or(ToPhone::Refused { why: "The agent is stopping.".into() })
+        let answer = match ring {
+            None => orx.await,
+            // Nobody pressed a button yet. The phone asks again while it rings.
+            Some(ring) => match timeout(HOLD, orx).await {
+                Ok(r) => r,
+                Err(_) => return Some(ToPhone::Act { id: String::new(), act: PhoneAct::Wait, ring }),
+            },
+        };
+        answer.ok()
     }
 
     async fn handshake(&self, s: &mut TcpStream) -> Result<(u8, Key, Vec<u8>, Channel), String> {

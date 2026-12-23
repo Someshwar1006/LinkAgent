@@ -1,6 +1,7 @@
 //! Deterministic text-to-action parser. No network, no AI.
 use crate::fuzzy::command_word;
 use crate::timeparse::{self, When};
+use crate::PhoneAct;
 use jiff::Zoned;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +36,7 @@ pub enum Action {
     AiUsage,
     /// Send the file with these words in its name to a phone.
     SendFile(String),
+    Phone(PhoneAct),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -199,6 +201,19 @@ fn whole(t: &[&str]) -> Option<Action> {
     // "send clipboard to laptop" means the phone's clipboard, which the app handles before it gets here.
     if t.contains(&"clipboard") && t.last().is_some_and(|w| device(w)) {
         return None;
+    }
+    match t {
+        ["find" | "ring" | "locate", "phone"] | ["where", "is", "phone"] | ["where's" | "wheres", "phone"] => {
+            return Some(Action::Phone(PhoneAct::Find));
+        }
+        ["stop" | "dismiss" | "silence", "alarm" | "ringing"]
+        | ["stop" | "dismiss" | "silence", "phone", "alarm"]
+        | ["turn", "off", "alarm"]
+        | ["turn", "alarm", "off"] => return Some(Action::Phone(PhoneAct::Stop)),
+        ["snooze"] | ["snooze", "alarm"] => return Some(Action::Phone(PhoneAct::Snooze)),
+        ["mute" | "silence", "phone"] => return Some(Action::Phone(PhoneAct::Mute)),
+        ["unmute", "phone"] => return Some(Action::Phone(PhoneAct::Unmute)),
+        _ => {}
     }
     if let ["send", rest @ .., "phone"] | ["send", rest @ .., "me"] | ["send", "file", rest @ ..] | ["send", "me", rest @ ..] = t
     {
@@ -402,6 +417,11 @@ mod tests {
             ("restart", "Power(Restart)"),
             ("go to sleep", "Power(Sleep)"),
             ("put the laptop to sleep", "Power(Sleep)"),
+            ("find my phone", "Phone(Find)"),
+            ("where's my phone?", "Phone(Find)"),
+            ("stop the alarm", "Phone(Stop)"),
+            ("snooze", "Phone(Snooze)"),
+            ("mute my phone", "Phone(Mute)"),
             ("forget chrome", r#"Forget("chrome")"#),
         ] {
             assert_eq!(p(s), want, "{s}");
@@ -411,7 +431,8 @@ mod tests {
     #[test]
     fn never_guesses() {
         for s in [
-            "mute my phone",
+            "find my keys",
+            "stop the car",
             "lock the front door",
             "look",
             "clock",

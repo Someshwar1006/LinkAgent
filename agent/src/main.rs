@@ -42,6 +42,7 @@ const HELP: &str = "LinkAgent
   linkagent revoke <id | name>        stop trusting a phone
   linkagent tell \"<text>\"             show a message on the phone, wherever it is
   linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
+  linkagent do \"find my phone\"        ring it at full volume. Also \"stop alarm\", \"snooze\", \"mute my phone\"
   linkagent undo                      put back the files that were sorted last
   linkagent ai-usage                  how often the AI was asked
   linkagent logs [count]              recent actions
@@ -120,7 +121,7 @@ fn command(paths: Paths, req: Request) -> io::Result<Reply> {
     let before = a.store.list.len();
     let r = block_on(a.handle(req, "cli"))?;
     let mut r = settle(r, |req| block_on(a.handle(req, "cli")))?;
-    if r.ok && a.outbox.is_some() {
+    if r.ok && (a.outbox.is_some() || a.for_phones.is_some()) {
         return Ok(Reply {
             ask: None,
             ok: false,

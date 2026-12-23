@@ -5,9 +5,9 @@ Everything lives in this folder.
 
 ## Status
 
-Milestone 5: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
+Milestone 6: the laptop agent, and an Android app that pairs with it and sends commands on the same Wi-Fi, or from
 anywhere through a small relay that you host for free. Reminders ring on both. It opens apps and installed games,
-and can ask an AI about sentences it does not know. Phone alarms, calls and audio come in later milestones.
+and can ask an AI about sentences it does not know. The laptop can stop the phone's alarms and ring the phone to find it. Calls and audio come in later milestones.
 
 ## Build and run
 
@@ -144,6 +144,27 @@ GEMINI_API_KEY=your-key
 - `./linkagent ai-usage` shows how often it was asked. Repeated sentences are answered from memory.
 - Settings go in `data/config.json`, for example `{"ai": {"model": "gemini-3.5-flash-lite", "per_minute": 8, "per_day": 200}}`.
   `{"ai": {"enabled": false}}` turns it off. Google shows your real limits at https://aistudio.google.com/rate-limit.
+
+## The phone's alarms, and finding the phone
+
+- **An alarm rings on the phone:** the laptop shows it with "Stop" and "Snooze". `./linkagent do "stop alarm"` and
+  `"snooze"` work too. Turn this on once in the app's menu, "Control alarms from the laptop": it needs Android's
+  notification access, which covers all notifications. The app only looks at alarms.
+- **"find my phone"** rings at full alarm volume for up to three minutes, also on silent. Stop it on either device. Only
+  Do Not Disturb with alarms switched off, or turning off LinkAgent's notifications, keeps it quiet.
+- **"mute my phone"** sets it to vibrate, "unmute my phone" back to ringing. Alarms are not affected.
+
+"Find" and "mute" need the relay, because the laptop cannot call a phone by itself on the local network. Alarms work on
+the same Wi-Fi without it.
+
+| Clock app | Stop and Snooze from the laptop |
+|---|---|
+| LinkAgent's own reminders | always |
+| Samsung Clock, Google Clock | not tried on a real phone yet |
+| Others | if the alarm's notification has buttons called Stop, Dismiss or Snooze (English only) |
+
+If a clock app offers no such button, Android lets nobody else stop its alarm. The app then turns the alarm volume down
+as far as Android allows and tells you that you still have to stop it on the phone.
 
 ## Start at login (optional)
 

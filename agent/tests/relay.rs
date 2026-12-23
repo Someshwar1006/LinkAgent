@@ -5,7 +5,7 @@ use common::*;
 use linkagent_core::client::Conn;
 use linkagent_core::mail::{open, seal, unpack, Letter};
 use linkagent_core::remind::{Change, Reminder};
-use linkagent_core::{device_id, hex, Key, Pair, RelayAccess, ToLaptop, ToPhone};
+use linkagent_core::{device_id, hex, Key, Pair, PhoneAct, RelayAccess, ToLaptop, ToPhone};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -304,4 +304,34 @@ fn reminders_both_ways() {
     assert!(list.contains("made offline"), "{r:?} {list} {}", l.log());
     let cmd = p.letter("m2", "volume 50", now() - 20 * 3600, 86400);
     assert!(p.ask(&cmd).1.starts_with("Expired"), "a command does not");
+}
+
+/// Scenario 14: the phone is anywhere, rings, and is stopped from the laptop.
+#[test]
+fn find_my_phone() {
+    let Some(url) = relay() else { return };
+    let l = laptop("relay-find", &url);
+    let mut p = Phone::new(&l, "Note");
+    assert!(l.cli(&["do", "find my phone"]).contains("Asked Note to ring"));
+    let act = |m: ToPhone| match m {
+        ToPhone::Act { act, ring, .. } => (act, ring),
+        m => panic!("{m:?}"),
+    };
+    assert_eq!(act(p.wait_for(|m| matches!(m, ToPhone::Act { .. }))), (PhoneAct::Find, String::new()));
+    let ringing = p.sealed(ToLaptop::Ringing { id: "f1".into(), name: "Find my phone".into(), snooze: false }, now(), 60);
+    // Sent twice, as a dishonest relay could: one notification.
+    p.post("mail", 0, 60, &ringing);
+    p.post("mail", 0, 60, &ringing);
+    until("notification", || l.output().contains("Ringing on Note: Find my phone"));
+    assert!(l.cli(&["do", "stop alarm"]).contains("Told the phone to stop"));
+    assert_eq!(act(p.wait_for(|m| matches!(m, ToPhone::Act { .. }))), (PhoneAct::Stop, "f1".into()));
+    p.post("mail", 0, 60, &p.sealed(ToLaptop::Quiet { id: "f1".into() }, now(), 60));
+    until("closed", || l.output().contains("close notification"));
+    p.post("mail", 0, 60, &ringing);
+    // Old news is ignored.
+    p.post("mail", 0, 60, &p.sealed(ToLaptop::Said { id: "s0".into(), text: "old".into() }, now() - 500, 600));
+    p.post("mail", 0, 60, &p.sealed(ToLaptop::Said { id: "s1".into(), text: "It vibrates now".into() }, now(), 60));
+    until("said", || l.output().contains("Note: It vibrates now"));
+    assert_eq!(l.output().matches("Ringing on Note").count(), 1);
+    assert!(!l.output().contains("Note: old"));
 }

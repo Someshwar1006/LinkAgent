@@ -192,6 +192,10 @@ class Laptop private constructor(private val context: Context) {
                 pool.execute { runCatching { sync() }.onFailure { Log.i("LinkAgent", "sync later: $it") } }
                 return
             }
+            "act" -> {
+                val (ok, answer) = Ringing.run(context, p.getString("act"))
+                return store.add(Entry(UUID.randomUUID().toString(), text, answer, ok, now))
+            }
             "clipboard" -> return start(entry(text).apply { copy = true; this.then = then })
             "ask" -> return store.add(Entry(UUID.randomUUID().toString(), text, p.getString("msg"), false, now))
         }
@@ -277,6 +281,34 @@ class Laptop private constructor(private val context: Context) {
             said(Way.NO_NETWORK)
             store.settle(e.id, false, unsure ?: "Not sent. This phone has no connection to the laptop or the relay.")
         }
+    }
+
+    /** Tells the laptop that something rings here, as long as [active] says so, and acts on its answers. */
+    fun ringing(id: String, name: String, snooze: Boolean, active: () -> Boolean) {
+        val m = JSONObject().put("t", "ringing").put("id", id).put("name", name).put("snooze", snooze)
+        var told = false
+        while (active()) {
+            val start = System.currentTimeMillis()
+            // Straight to the laptop, the answer is held back until somebody presses a button there.
+            val r = if (onLocalNetwork()) direct("", null, !hasRelay(), m) else null
+            if (r?.getString("state") == "refused") return
+            if (r?.getString("state") == "done") r.optJSONObject("act")?.let { Ringing.act(context, it) }
+            else if (hasRelay()) runCatching {
+                if (!told) collect(0, false, seal("", null, m, NEWS_TTL), NEWS_TTL)
+                told = true
+                if (active()) collect(25, false)
+            }
+            // Not in a tight loop when nothing can be reached.
+            val took = System.currentTimeMillis() - start
+            if (took < 2000) Thread.sleep(2000 - took)
+        }
+    }
+
+    /** A small message that is worth nothing later: tried once each way. */
+    fun news(m: JSONObject) {
+        val r = if (onLocalNetwork()) direct("", null, false, m) else null
+        if (r?.getString("state") == "done" || !hasRelay()) return
+        runCatching { collect(0, false, seal("", null, m, NEWS_TTL), NEWS_TTL) }.onFailure { Log.w("LinkAgent", "news: $it") }
     }
 
     private val fetching = Collections.synchronizedSet(HashSet<String>())
@@ -390,6 +422,7 @@ class Laptop private constructor(private val context: Context) {
         val mail = relay.exchange(letter, ttl, wait)
         for (m in mail.messages) when (m.getString("t")) {
             "reminders" -> reminders.update(m)
+            "act" -> Ringing.act(context, m)
             "dismiss" -> reminders.dismissed(m.getString("rid"), m.getLong("due"))
             "result" -> if (!reminders.settled(m.getString("id"), m.getBoolean("ok"))) {
                 // A repeated or very late answer finds nothing left to settle.
@@ -458,6 +491,7 @@ class Laptop private constructor(private val context: Context) {
         private const val AFTER = 10_000L
         /** Changes to reminders may wait a day in the relay (seconds). */
         private const val SYNC_TTL = 86_400L
+        private const val NEWS_TTL = 100L
         const val MAX_FILE = 25L * 1024 * 1024
         val pool: ExecutorService = Executors.newCachedThreadPool()
         @Volatile private var it: Laptop? = null

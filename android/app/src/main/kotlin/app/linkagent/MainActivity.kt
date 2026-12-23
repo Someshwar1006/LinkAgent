@@ -350,6 +350,7 @@ class MainActivity : Activity() {
             startActivityForResult(i, 4)
             true
         }
+        menu.add(R.string.alarms).setOnMenuItemClickListener { alarms(); true }
         menu.add(R.string.ai_usage).setOnMenuItemClickListener { laptop.send("ai usage"); true }
         menu.add(R.string.repair).setOnMenuItemClickListener { show(true); true }
         menu.add(R.string.clear).setOnMenuItemClickListener {
@@ -358,6 +359,13 @@ class MainActivity : Activity() {
         menu.add(R.string.phones).setOnMenuItemClickListener { phones(); true }
         menu.add(R.string.forget).setOnMenuItemClickListener { forget(); true }
         show()
+    }
+
+    /** Android's own switch for reading notifications. Without it the laptop does not hear about alarms. */
+    private fun alarms() {
+        AlertDialog.Builder(this).setTitle(R.string.alarms).setMessage(R.string.alarms_text)
+            .setPositiveButton(R.string.open_settings) { _, _ -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            .setNegativeButton(R.string.cancel, null).show()
     }
 
     private fun forget() {

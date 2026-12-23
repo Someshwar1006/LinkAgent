@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use jiff::Zoned;
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
-use linkagent_core::{unhex, ToLaptop, ToPhone};
+use linkagent_core::{unhex, PhoneAct, ToLaptop, ToPhone};
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -206,6 +206,25 @@ struct Shown {
     text: String,
 }
 
+/// Something that rings on a phone.
+struct Ring {
+    device: Device,
+    id: String,
+    snooze: bool,
+    /// Its desktop notification.
+    note: u32,
+    /// The phone waiting on the local network for a decision.
+    hold: Option<oneshot::Sender<ToPhone>>,
+    /// A decision the phone has not picked up over the local network.
+    todo: Option<ToPhone>,
+    at: i64,
+}
+
+/// A phone that never says it stopped, perhaps because its battery ran out.
+const RING_FOR: i64 = 1200;
+/// Late news about ringing helps nobody.
+const RING_TTL: i64 = 120;
+
 /// The parts of the agent that deal with phones.
 struct Phones {
     agent: Agent,
@@ -218,9 +237,141 @@ struct Phones {
     rung: Vec<Reminder>,
     shared_rev: i64,
     files: Transfers,
+    rings: Vec<Ring>,
+}
+
+fn act(what: PhoneAct, ring: &str) -> ToPhone {
+    let mut id = linkagent_core::hex(&linkagent_core::random());
+    id.truncate(32);
+    ToPhone::Act { id, act: what, ring: ring.into() }
 }
 
 impl Phones {
+    /// Whether a message with this id is new. What comes through the relay could be sent twice.
+    fn first(&mut self, d: &Device, id: &str) -> bool {
+        let key = format!("{}:{id}", d.id);
+        let new =
+            !id.is_empty() && id.len() <= 64 && matches!(self.seen.check(&key, Zoned::now().timestamp().as_second()), Ok(None));
+        if new {
+            self.seen.answered(&key, &Reply { ask: None, ok: true, msg: String::new() });
+        }
+        new
+    }
+
+    /// News from a phone about ringing. `back` is there when the phone waits for a decision.
+    async fn news(&mut self, d: &Device, m: ToLaptop, back: Option<oneshot::Sender<ToPhone>>) {
+        let now = Zoned::now().timestamp().as_second();
+        self.rings.retain(|r| r.at > now - RING_FOR);
+        let source = format!("phone:{}", d.name);
+        let short = |s: &str| s.chars().filter(|c| !c.is_control()).take(200).collect::<String>();
+        match m {
+            ToLaptop::Ringing { id, name, snooze } => {
+                let mut i = self.rings.iter().position(|r| r.device.id == d.id && r.id == id);
+                if i.is_none() && self.rings.len() < 10 && self.first(d, &id) {
+                    let name = short(&name);
+                    let buttons: &[&str] = if snooze { &["stop", "Stop", "snooze", "Snooze"] } else { &["stop", "Stop"] };
+                    let shown = self.agent.exec.notify(&format!("Ringing on {}", d.name), &name, buttons, true).await;
+                    self.agent.log(&source, "ringing", shown.is_ok(), shown.as_ref().map_or_else(|e| e.as_str(), |_| &name));
+                    let note = shown.unwrap_or(0);
+                    i = Some(self.rings.len());
+                    self.rings.push(Ring { device: d.clone(), id: id.clone(), snooze, note, hold: None, todo: None, at: now });
+                }
+                let Some(back) = back else { return };
+                match i.map(|i| &mut self.rings[i]) {
+                    Some(r) => match r.todo.take() {
+                        Some(m) => drop(back.send(m)),
+                        None => r.hold = Some(back),
+                    },
+                    // Over already, as far as the laptop knows.
+                    None => drop(back.send(ToPhone::Act { id: String::new(), act: PhoneAct::Wait, ring: id })),
+                }
+            }
+            ToLaptop::Quiet { id } => {
+                if let Some(i) = self.rings.iter().position(|r| r.device.id == d.id && r.id == id) {
+                    let r = self.rings.remove(i);
+                    self.agent.exec.close(r.note).await;
+                    self.agent.log(&source, "ringing", true, "stopped");
+                }
+                if let Some(b) = back {
+                    let _ = b.send(ToPhone::Result { id, ok: true, msg: String::new(), ask: None });
+                }
+            }
+            ToLaptop::Said { id, text } => {
+                if self.first(d, &id) {
+                    let text = short(&text);
+                    self.agent.log(&source, "says", true, &text);
+                    if let Err(e) = self.agent.exec.notify(&d.name, &text, &[], false).await {
+                        eprintln!("{e}");
+                    }
+                }
+                if let Some(b) = back {
+                    let _ = b.send(ToPhone::Result { id, ok: true, msg: String::new(), ask: None });
+                }
+            }
+            _ => unreachable!("only news comes here"),
+        }
+    }
+
+    /// Stop or Snooze was chosen for a ringing.
+    fn decide(&mut self, i: usize, what: PhoneAct) {
+        let r = &mut self.rings[i];
+        let m = act(what, &r.id);
+        if let Some(h) = r.hold.take() {
+            if h.send(m.clone()).is_ok() {
+                return;
+            }
+        }
+        r.todo = Some(m.clone());
+        let d = r.device.clone();
+        if self.relay.is_some() {
+            // The same id both ways, so it counts once.
+            if let Err(e) = self.send(&d, RING_TTL as u32, m) {
+                eprintln!("relay: {e}");
+            }
+        }
+    }
+
+    /// "find my phone", "stop alarm" and so on. The laptop cannot call a phone on the local network, so this needs
+    /// the relay, unless the phone rings and is waiting for a decision.
+    fn tell_to(&mut self, what: PhoneAct) -> Reply {
+        let fail = |msg: &str| Reply { ask: None, ok: false, msg: msg.into() };
+        let list = self.agent.devices.borrow().list.clone();
+        let names = list.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+        if list.is_empty() {
+            return fail("No phone is paired. Pair one with: ./linkagent pair");
+        }
+        if matches!(what, PhoneAct::Stop | PhoneAct::Snooze) {
+            let now = Zoned::now().timestamp().as_second();
+            self.rings.retain(|r| r.at > now - RING_FOR);
+            let hits: Vec<usize> = (0..self.rings.len()).filter(|i| what == PhoneAct::Stop || self.rings[*i].snooze).collect();
+            if !hits.is_empty() {
+                hits.iter().for_each(|i| self.decide(*i, what));
+                let done = if what == PhoneAct::Stop { "stop" } else { "snooze" };
+                return Reply { ask: None, ok: true, msg: format!("Told the phone to {done}.") };
+            }
+        }
+        if self.relay.is_none() {
+            return fail(match what {
+                PhoneAct::Stop | PhoneAct::Snooze => "No phone has reported an alarm that can do that.",
+                _ => "The laptop can only call the phone through the relay, which is not set up yet. See \"Away from home\" in README.md.",
+            });
+        }
+        for d in &list {
+            if let Err(e) = self.send(d, RING_TTL as u32, act(what, "")) {
+                return fail(&e);
+            }
+        }
+        let msg = match what {
+            _ if self.relay_state() != "connected" => {
+                format!("The relay cannot be reached now. {names} gets this if it is back within two minutes.")
+            }
+            PhoneAct::Find => format!("Asked {names} to ring. A notification appears here once it does."),
+            PhoneAct::Mute | PhoneAct::Unmute => format!("Asked {names}. A notification appears here once it is done."),
+            _ => format!("No alarm was reported, but asked {names} anyway."),
+        };
+        Reply { ask: None, ok: true, msg }
+    }
+
     /// Connected to the relay only while there is a phone to talk to.
     fn sync_relay(&mut self, tx: &mpsc::Sender<Msg>) {
         let d = self.agent.devices.borrow();
@@ -267,6 +418,9 @@ impl Phones {
             if let Err(e) = self.files.offer(&d.id, &p, true, Zoned::now().timestamp().as_second()) {
                 r = Reply { ask: None, ok: false, msg: e };
             }
+        }
+        if let Some(a) = self.agent.for_phones.take() {
+            r = self.tell_to(a);
         }
         self.seen.answered(&key, &r);
         r
@@ -341,6 +495,7 @@ impl Phones {
                 let status = self.agent.status_line().await;
                 return self.lan.shared.pong(id, d, status, self.files.offers(&d.id, now));
             }
+            ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. } => unreachable!("goes to news()"),
             m @ (ToLaptop::Put { .. } | ToLaptop::Get { .. } | ToLaptop::Drop { .. }) => {
                 return match letter {
                     None => self.transfer(d, m, now).await,
@@ -492,6 +647,13 @@ impl Phones {
             // The phone keeps its change until it has seen a list that takes it into account.
             self.shared_rev = 0;
         }
+        if matches!(letter.msg, ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. }) {
+            // Not answered: that would only wake the phone again.
+            if letter.age(Zoned::now().timestamp().as_second(), RING_TTL) == Age::Fresh {
+                self.news(&d, letter.msg, None).await;
+            }
+            return;
+        }
         let answer = self.handle(&d, letter.msg, Some((letter.at, letter.ttl))).await;
         if let Err(e) = self.send(&d, DAY, answer) {
             eprintln!("relay: {e}");
@@ -545,6 +707,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         rung: Vec::new(),
         shared_rev: 0,
         files,
+        rings: Vec::new(),
     };
     let tz = TzWatch::new();
     let alarm = Alarm::new()?;
@@ -558,6 +721,11 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         p.lan.sync().await;
         p.sync_relay(&tx);
         p.share();
+        if presses.is_none() && !p.rings.is_empty() {
+            if let Ok(b) = p.agent.exec.bus().await {
+                presses = signals(&b).await.ok();
+            }
+        }
         let Phones { agent, lan, shown, rung, .. } = &mut p;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
@@ -615,6 +783,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         continue;
                     }
                     Msg::Call(r, s, b) => (r, s, b),
+                    Msg::Remote(d, m @ (ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. }), back) => {
+                        p.news(&d, m, Some(back)).await;
+                        continue;
+                    }
                     Msg::Remote(d, m, back) => {
                         let _ = back.send(p.handle(&d, m, None).await);
                         continue;
@@ -652,9 +824,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     Request::SendFile { path, to } => p.offer(&path, to.as_deref()),
                     r => {
                         let r = agent.handle(r, &source).await;
-                        match agent.outbox.take() {
-                            Some(path) => p.offer(&path, None),
-                            None => r,
+                        match (agent.outbox.take(), agent.for_phones.take()) {
+                            (Some(path), _) => p.offer(&path, None),
+                            (_, Some(a)) => p.tell_to(a),
+                            _ => r,
                         }
                     }
                 };
@@ -665,6 +838,12 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 }
             }
             b = press(&mut presses) => {
+                if let Some(Press::Button(n, a)) = &b {
+                    if let Some(i) = p.rings.iter().position(|r| r.note == *n) {
+                        p.decide(i, if a == "snooze" { PhoneAct::Snooze } else { PhoneAct::Stop });
+                        continue;
+                    }
+                }
                 // Done, Snooze, or closed with its X: the phones stop showing it too.
                 let (n, snooze) = match b {
                     Some(Press::Button(n, a)) => (n, a == "snooze"),

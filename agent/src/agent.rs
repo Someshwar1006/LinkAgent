@@ -11,7 +11,7 @@ use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
 use crate::transfer;
 use jiff::Zoned;
-use linkagent_core::Ask;
+use linkagent_core::{Ask, PhoneAct};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -76,6 +76,8 @@ pub struct Agent {
     ai: Ai,
     /// A file that was just approved for sending. The daemon takes it from here.
     pub outbox: Option<PathBuf>,
+    /// Something for the phones to do. Also for the daemon.
+    pub for_phones: Option<PhoneAct>,
 }
 
 /// Something that happens only after an answer.
@@ -125,7 +127,7 @@ impl Agent {
         let devices = Rc::new(RefCell::new(Devices::load(&paths.root.join("data"))?));
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
         let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
-        Ok(Agent { ai, outbox: None, paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
+        Ok(Agent { ai, outbox: None, for_phones: None, paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
     }
 
     fn device_list(&self) -> String {
@@ -427,6 +429,10 @@ impl Agent {
                     [r] => format!("Cancelled: {}", r.text),
                     l => format!("Cancelled {} reminders", l.len()),
                 })
+            }
+            Action::Phone(act) => {
+                self.for_phones = Some(act);
+                Ok(String::new())
             }
             Action::Open(_) | Action::SendFile(_) => unreachable!("handled in run"),
             Action::VolumeGet => self.exec.volume(None).await,

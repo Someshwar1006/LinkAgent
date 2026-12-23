@@ -170,6 +170,7 @@ fn run(op: Op) -> Result<Value, Error> {
                 Ok(ToPhone::Pong { name, relay, status, offers, .. }) => {
                     json!({"state": "done", "ok": true, "name": name, "relay": relay, "addr": addr, "status": status, "offers": offers})
                 }
+                Ok(m @ ToPhone::Act { .. }) => json!({"state": "done", "ok": true, "act": m, "addr": addr}),
                 Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
                 Err(Error::Refused(why)) => state("refused", why),
@@ -206,6 +207,7 @@ fn run(op: Op) -> Result<Value, Error> {
                 Intent::Do(Action::ListReminders) => state("list", ""),
                 // Its answer goes to this phone's clipboard and not into the history.
                 Intent::Do(Action::ClipboardGet) => state("clipboard", ""),
+                Intent::Do(Action::Phone(a)) => json!({"state": "act", "msg": "", "act": a}),
                 // Only reminders are the phone's business; the laptop answers for the rest.
                 Intent::Ask(q) if text.to_lowercase().contains("remind") => state("ask", q),
                 _ => state("other", ""),
@@ -276,6 +278,9 @@ mod tests {
         assert_eq!(v(json!({"op": "parse", "text": "reminders"}))["state"], "list");
         assert_eq!(v(json!({"op": "parse", "text": "open firefox"}))["state"], "other");
         assert_eq!(v(json!({"op": "parse", "text": "send my clipboard to my phone"}))["state"], "clipboard");
+        assert_eq!(v(json!({"op": "parse", "text": "find my phone"}))["act"], "find");
+        let msg = json!({"t": "ringing", "id": "x", "name": "Wake up", "snooze": true});
+        assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Ringing { .. }));
         let msg = json!({"t": "pick", "id": "x", "ask": "a", "n": 1});
         assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Pick { n: Some(1), .. }));
         assert!(matches!(

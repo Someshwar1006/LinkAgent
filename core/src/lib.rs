@@ -241,6 +241,13 @@ pub enum ToLaptop {
     Put { id: String, name: String, size: u64, at: u64, data: String },
     /// Asks for the part of an offered file that starts at `at`.
     Get { id: String, at: u64 },
+    /// An alarm rings on the phone, or the phone rings to be found. Over the local network the answer is held back
+    /// until somebody decides, for a short while, and the phone then asks again.
+    Ringing { id: String, name: String, snooze: bool },
+    /// That ringing has ended.
+    Quiet { id: String },
+    /// Something to show on the laptop, such as how an Act went.
+    Said { id: String, text: String },
     /// The offered file arrived, or is not wanted.
     Drop { id: String, got: bool },
 }
@@ -253,6 +260,19 @@ pub struct Ask {
     pub options: Vec<String>,
     /// Unix seconds. Later answers do nothing.
     pub until: i64,
+}
+
+/// What a phone can be told to do.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhoneAct {
+    /// Nothing yet.
+    Wait,
+    Stop,
+    Snooze,
+    Find,
+    Mute,
+    Unmute,
 }
 
 /// A file the laptop has for a phone.
@@ -297,6 +317,12 @@ pub enum ToPhone {
     Part {
         id: String,
         data: String,
+    },
+    /// `ring` says which ringing is meant; empty means any. Each id counts once.
+    Act {
+        id: String,
+        act: PhoneAct,
+        ring: String,
     },
     /// Something to show on the phone.
     Notice {

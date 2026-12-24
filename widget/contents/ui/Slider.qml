@@ -1,0 +1,56 @@
+import QtQuick
+import "."
+
+// Drag across the dots, use the wheel, or the arrow keys.
+Column {
+    id: s
+    property string name
+    property string icon
+    property real value: 0
+    property bool known: true
+    property string sub
+    property bool dim: false
+    property bool warm: false
+    readonly property bool held: drag.pressed
+    signal wanted(int value, bool last)
+    spacing: 12
+    function set(v, last) { value = Math.max(0, Math.min(100, Math.round(v))); wanted(value, last) }
+    Item {
+        width: parent.width
+        height: 28
+        Row {
+            spacing: 12
+            anchors.verticalCenter: parent.verticalCenter
+            Icon { path: s.icon; visible: path !== ""; anchors.verticalCenter: parent.verticalCenter }
+            Say { text: s.name; wrapMode: Text.NoWrap; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+            Say { text: s.sub; visible: text !== ""; color: Style.dim; font.pixelSize: 13; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter }
+        }
+        Percent { anchors { right: parent.right; verticalCenter: parent.verticalCenter } visible: s.known; value: s.value; cell: 3.6; color: s.dim ? Style.dim : Style.text }
+    }
+    Dots {
+        id: dots
+        width: parent.width
+        columns: 25
+        value: s.known ? s.value : 0
+        warm: s.warm
+        off: s.dim
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Slider
+        Accessible.name: s.name
+        Keys.onLeftPressed: s.set(s.value - 5, true)
+        Keys.onRightPressed: s.set(s.value + 5, true)
+        Rectangle { anchors { fill: parent; margins: -6 } radius: 12; color: "transparent"; border { width: 2; color: Style.accent } visible: dots.activeFocus }
+        MouseArea {
+            id: drag
+            anchors { fill: parent; topMargin: -8; bottomMargin: -8 }
+            preventStealing: true
+            cursorShape: Qt.PointingHandCursor
+            // Sound and light follow the finger, but not at every pixel.
+            onPressed: e => { s.set(e.x * 100 / width, false); often.start() }
+            onPositionChanged: e => s.value = Math.max(0, Math.min(100, Math.round(e.x * 100 / width)))
+            onReleased: { often.stop(); s.wanted(s.value, true) }
+            onWheel: e => s.set(s.value + (e.angleDelta.y > 0 ? 2 : -2), true)
+        }
+        Timer { id: often; property int last: -1; interval: 150; repeat: true; onTriggered: if (last !== s.value) { last = s.value; s.wanted(last, false) } }
+    }
+}

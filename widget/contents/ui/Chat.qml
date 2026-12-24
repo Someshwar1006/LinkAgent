@@ -1,0 +1,200 @@
+import QtQuick
+import QtQuick.Dialogs
+import "."
+
+// The whole widget: who is there, the conversation, and where to write.
+Rectangle {
+    id: chat
+    property Link link
+    property bool controls: false
+    property string trouble: ""
+    signal startWanted()
+    radius: 32
+    color: Style.glass
+    border { width: 1; color: Style.edge }
+    clip: true
+
+    readonly property var phone: link.phones.find(p => p.here) ?? link.phones[0] ?? null
+    readonly property string status: !link.up ? "LinkAgent is not running"
+        : !phone ? "No phone paired yet"
+        : phone.here ? "Here on Wi-Fi" + (phone.battery != null ? ", battery " + phone.battery + "%" : "")
+        : link.away ? "Away, reached over the internet" : "Not connected"
+
+    function send(text) {
+        text = text.trim()
+        if (!text) return
+        controls = false
+        trouble = ""
+        const kept = input.text
+        input.text = ""
+        list.stick = true
+        link.say(text, why => { if (!input.text) input.text = kept || text; trouble = "That did not reach LinkAgent. Try again in a moment." })
+    }
+    function focusInput() { input.forceActiveFocus() }
+
+    // Who is there.
+    Item {
+        id: head
+        width: parent.width
+        height: 78
+        Icon { id: device; x: 22; anchors.verticalCenter: parent.verticalCenter; width: 40; height: 40; box: 40; stroke: 2; path: "M7 2h12a5 5 0 0 1 5 5v26a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5ZM10.500 32.500h5" }
+        Column {
+            anchors { left: device.right; right: tools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+            Say { width: parent.width; text: chat.phone?.name ?? "LinkAgent"; font { pixelSize: 17; weight: Font.DemiBold } wrapMode: Text.NoWrap; elide: Text.ElideRight }
+            Row {
+                width: parent.width
+                spacing: 8
+                Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: !chat.link.up ? Style.bad : chat.phone?.here ? Style.good : chat.link.away && chat.phone ? Style.accent : Style.line }
+                Say { width: parent.width - 16; text: chat.status; color: Style.soft; font.pixelSize: 14; wrapMode: Text.NoWrap; elide: Text.ElideRight }
+            }
+        }
+        Row {
+            id: tools
+            anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
+            Press { plain: true; radius: 22; hint: "Find my phone"; icon: "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"; onPressed: chat.send("Find my phone") }
+            Press { plain: true; radius: 22; hint: "Send a file to the phone"; icon: "m18 10.500-7.300 7.300a4.400 4.400 0 0 1-6.200-6.200L12 4.100a3 3 0 0 1 4.200 4.200L8.900 15.600a1.500 1.500 0 0 1-2.100-2.100l6.600-6.600"; onPressed: files.open() }
+            Press { plain: !chat.controls; radius: 22; hint: chat.controls ? "Back to the conversation" : "Volume, brightness and music"; icon: "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"; onPressed: chat.controls = !chat.controls }
+        }
+        Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }
+    }
+
+    // What runs right now, unless the conversation just showed it.
+    Item {
+        id: strip
+        anchors { top: head.bottom; left: parent.left; right: parent.right }
+        readonly property var job: chat.link.running[0] ?? null
+        readonly property bool wanted: job !== null && !chat.controls && !list.shown.includes(job.id)
+        height: wanted ? 74 : 0
+        visible: height > 0
+        clip: true
+        Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Say {
+            x: 22; y: 12
+            width: parent.width - 44 - stripPct.width - 12
+            text: (strip.job?.name ?? "") + (chat.link.running.length > 1 ? " and " + (chat.link.running.length - 1) + " more" : "")
+            font { pixelSize: 14; weight: Font.DemiBold }
+            wrapMode: Text.NoWrap; elide: Text.ElideMiddle
+        }
+        Percent { id: stripPct; anchors { right: parent.right; rightMargin: 22 } y: 12; visible: strip.job?.percent != null; value: strip.job?.percent ?? 0; cell: 2.8 }
+        Dots { x: 22; y: 42; width: parent.width - 44; visible: strip.job?.percent != null; value: strip.job?.percent ?? 0; off: strip.job?.phase === "paused" }
+        TapHandler { onTapped: chat.send("What's downloading?") }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+    }
+
+    ListView {
+        id: list
+        property bool stick: true
+        // The downloads that the last lines show.
+        property var shown: []
+        function look() {
+            const l = []
+            for (let i = Math.max(0, count - 3); i < count; i++) {
+                const c = JSON.parse(chat.link.lines.get(i).json).card
+                if (c?.t === "jobs") l.push(...c.ids)
+            }
+            shown = l
+        }
+        visible: !chat.controls
+        // As tall as what it holds, so that a short conversation sits right above where one writes.
+        anchors { bottom: chips.top; left: parent.left; right: parent.right; leftMargin: 22; rightMargin: 22 }
+        height: Math.min(contentHeight, chips.y - strip.y - strip.height - 2)
+        clip: true
+        spacing: 18
+        header: Item { height: 16; width: 1 }
+        footer: Item { height: 14; width: 1 }
+        boundsBehavior: Flickable.StopAtBounds
+        cacheBuffer: 1500
+        model: chat.link.lines
+        delegate: Bubble { width: list.width; link: chat.link }
+        onContentHeightChanged: if (stick) Qt.callLater(positionViewAtEnd)
+        onHeightChanged: if (stick) Qt.callLater(positionViewAtEnd)
+        onMovementEnded: stick = atYEnd
+        WheelHandler { onWheel: e => { list.contentY = Math.max(list.originY, Math.min(list.contentY - e.angleDelta.y * 0.6, list.originY + list.contentHeight - list.height)); list.stick = list.atYEnd } }
+        Connections { target: chat.link; function onGrown() { list.look(); if (list.stick) Qt.callLater(list.positionViewAtEnd) } }
+    }
+
+    // An empty conversation says what it is for.
+    Column {
+        visible: !chat.controls && list.count === 0
+        anchors { left: parent.left; right: parent.right; margins: 22; bottom: chips.top; bottomMargin: 20 }
+        spacing: 14
+        Digits { text: Qt.formatTime(new Date(), "hh:mm"); cell: 7; color: Style.accent; visible: chat.link.up }
+        Say { width: parent.width; text: chat.link.up ? "Write what you want done, the way you would say it." : "LinkAgent is not running, so nobody is listening here."; font { pixelSize: 20; weight: Font.DemiBold } }
+        Say { width: parent.width; visible: chat.link.up; color: Style.dim; text: "It works from your phone too, and both show the same conversation. Drop a file here to send it to the phone." }
+        Press { visible: !chat.link.up; strong: true; label: "Start LinkAgent"; onPressed: chat.startWanted() }
+    }
+
+    Controls { visible: chat.controls; anchors { top: head.bottom; bottom: foot.top; left: parent.left; right: parent.right } link: chat.link; onAsked: chat.controls = false }
+
+    ListView {
+        id: chips
+        visible: !chat.controls && chat.link.up
+        anchors { left: parent.left; right: parent.right; bottom: foot.top; bottomMargin: 10 }
+        height: visible ? 44 : 0
+        orientation: ListView.Horizontal
+        leftMargin: 22
+        rightMargin: 22
+        spacing: 8
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        // What is useful right now comes first.
+        model: {
+            const l = []
+            if (chat.link.running.length) l.push("What's downloading?", chat.link.after ? "Keep it on" : "Shut down when it's done")
+            l.push("Find my phone")
+            if (!chat.link.running.length) l.push("Show my screen")
+            l.push("What can you do?", "Battery")
+            return l
+        }
+        delegate: Press { required property string modelData; outlined: true; radius: 22; textSize: 14; label: modelData; onPressed: chat.send(modelData) }
+    }
+
+    Column {
+        id: foot
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 16 }
+        spacing: 8
+        Say { visible: chat.trouble !== ""; x: 6; width: parent.width - 12; text: chat.trouble; color: Style.bad; font.pixelSize: 13 }
+        Rectangle {
+            width: parent.width
+            height: 54
+            radius: 27
+            color: Style.field
+            border { width: input.activeFocus ? 1 : 0; color: Style.line }
+            Say { x: 20; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 80; visible: !input.text; text: "Message, or drop a file here"; color: Style.dim; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+            TextInput {
+                id: input
+                anchors { left: parent.left; leftMargin: 20; right: go.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                color: Style.text
+                selectionColor: Style.accent
+                selectedTextColor: Style.ink
+                selectByMouse: true
+                clip: true
+                maximumLength: 1000
+                font { family: Style.font; pixelSize: 16 }
+                Accessible.name: "Message"
+                onAccepted: chat.send(text)
+                Keys.onEscapePressed: { text = ""; focus = false }
+                // The last thing said, to change and send again.
+                Keys.onUpPressed: { for (let i = list.count - 1; i >= 0 && !text; i--) { const l = JSON.parse(chat.link.lines.get(i).json); if (l.me) text = l.text } }
+            }
+            TapHandler { onTapped: input.forceActiveFocus() }
+            Press { id: go; anchors { right: parent.right; rightMargin: 5; verticalCenter: parent.verticalCenter } hint: "Send"; strong: true; radius: 22; icon: "M11 18V4M5 10l6-6 6 6"; onPressed: chat.send(input.text) }
+        }
+    }
+
+    DropArea {
+        id: drop
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        onDropped: e => { for (const u of e.urls) if (String(u).startsWith("file://")) chat.link.sendFile(u); chat.controls = false; e.accept(Qt.CopyAction) }
+        Rectangle {
+            anchors.fill: parent
+            radius: chat.radius
+            visible: drop.containsDrag
+            color: "#f0191d33"
+            border { width: 2; color: Style.accent }
+            Say { anchors.centerIn: parent; text: "Drop to send it to " + (chat.phone?.name ?? "the phone"); font { pixelSize: 18; weight: Font.DemiBold } }
+        }
+    }
+    FileDialog { id: files; title: "Send to the phone"; fileMode: FileDialog.OpenFiles; onAccepted: { for (const u of selectedFiles) chat.link.sendFile(u) } }
+}

@@ -46,6 +46,8 @@ pub struct Jobs {
     next: u32,
 }
 
+const LOST: &str = "The desktop restarted, so I can't tell whether it finished.";
+
 /// Something worth telling.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -76,6 +78,7 @@ pub fn describe(j: &Job) -> String {
         },
         Phase::Paused => format!("{} is paused{}.", j.name, j.percent.map(|p| format!(" at {p}%")).unwrap_or_default()),
         Phase::Done => format!("{} is finished.", j.name),
+        Phase::Failed if j.note == LOST => format!("I lost sight of {}. {LOST}", j.name),
         Phase::Failed if j.note.is_empty() => format!("{} did not finish.", j.name),
         Phase::Failed => format!("{} did not finish: {}", j.name, j.note),
     }
@@ -287,7 +290,7 @@ impl Jobs {
         let mut out = Vec::new();
         for e in self.list.iter_mut().filter(|e| e.job.active() && matches!(e.kind, Kind::Desk(_))) {
             e.job.phase = Phase::Failed;
-            e.job.note = "I lost sight of it because the desktop restarted.".into();
+            e.job.note = LOST.into();
             e.ended = Some(now);
             out.push(Event::Failed(e.job.clone()));
         }

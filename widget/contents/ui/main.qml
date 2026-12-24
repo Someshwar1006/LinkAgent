@@ -8,9 +8,9 @@ PlasmoidItem {
     id: root
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     toolTipMainText: "LinkAgent"
-    toolTipSubText: link.running.length ? link.running[0].name + ", " + (link.running[0].percent ?? 0) + "%" : link.up ? "Ready" : "Not running"
-    Link { id: link }
-    Desk { link: link }
+    toolTipSubText: wire.running.length ? wire.running[0].name + ", " + (wire.running[0].percent ?? 0) + "%" : wire.up ? "Ready" : "Not running"
+    Link { id: wire }
+    Desk { link: wire }
     P5Support.DataSource {
         id: exec
         engine: "executable"
@@ -26,7 +26,7 @@ PlasmoidItem {
         Layout.minimumHeight: 420
         Layout.preferredWidth: 480
         Layout.preferredHeight: 760
-        Chat { id: chat; anchors.fill: parent; link: link; onStartWanted: root.start() }
+        Chat { id: chat; anchors.fill: parent; link: wire; onStartWanted: root.start() }
         Connections { target: Plasmoid; function onActivated() { chat.focusInput() } }
     }
 }

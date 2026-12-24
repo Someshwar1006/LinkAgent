@@ -45,6 +45,8 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] `./linkagent do "mute my phone"` and "unmute my phone".
 
 ## M7
+- [ ] Wait 20 seconds before pressing Answer on the laptop, with the app closed: Android must not have frozen the app.
+  The same for Hang up after 10 minutes of talking, which may only work with notification access turned on.
 - [ ] Permissions given in the app. An incoming call shows name and number on the laptop within about 2 seconds.
 - [ ] Answer, Reject, Mute (the ringer is back afterwards) and Hang up, on Wi-Fi and through the relay.
 - [ ] Answered from the laptop without Bluetooth: is the phone's speaker on?

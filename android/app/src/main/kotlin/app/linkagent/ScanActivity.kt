@@ -29,8 +29,9 @@ class ScanActivity : Activity(), SurfaceHolder.Callback {
     private val thread = HandlerThread("scan").apply { start() }
     private val handler = Handler(thread.looper)
     private val reader = ImageReader.newInstance(WIDTH, HEIGHT, ImageFormat.YUV_420_888, 2)
-    private var camera: CameraDevice? = null
-    private var surfaceReady = false
+    @Volatile private var camera: CameraDevice? = null
+    @Volatile private var opening = false
+    @Volatile private var surfaceReady = false
     private lateinit var view: SurfaceView
 
     override fun onCreate(saved: Bundle?) {
@@ -78,24 +79,34 @@ class ScanActivity : Activity(), SurfaceHolder.Callback {
 
     @SuppressLint("MissingPermission") // checked on the first line
     private fun open() {
-        if (!surfaceReady || camera != null || checkSelfPermission(CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        if (!surfaceReady || camera != null || opening || checkSelfPermission(CAMERA) != PackageManager.PERMISSION_GRANTED) return
         val m = getSystemService(CameraManager::class.java)
         try {
             val back = m.cameraIdList.firstOrNull {
                 m.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             } ?: m.cameraIdList.firstOrNull() ?: return fail()
+            opening = true
             m.openCamera(back, object : CameraDevice.StateCallback() {
                 override fun onOpened(c: CameraDevice) {
+                    opening = false
+                    if (!surfaceReady) return c.close()
                     camera = c
-                    if (surfaceReady) start(c) else c.close()
+                    // The screen may be closing right now.
+                    runCatching { start(c) }.onFailure { if (surfaceReady) fail() }
                 }
-                override fun onDisconnected(c: CameraDevice) = c.close()
+                override fun onDisconnected(c: CameraDevice) {
+                    opening = false
+                    c.close()
+                    if (camera === c) camera = null
+                }
                 override fun onError(c: CameraDevice, e: Int) {
+                    opening = false
                     c.close()
                     fail()
                 }
             }, handler)
         } catch (e: Exception) {
+            opening = false
             fail()
         }
     }

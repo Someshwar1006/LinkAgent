@@ -191,7 +191,7 @@ Turn on "Show calls on the laptop" in the app's menu once. The laptop then shows
 
 Neither has been tried with a real phone yet. Details are in `docs/calls.md`. Calls you make on the phone do not show.
 On the same Wi-Fi without the relay, also turn on "Control alarms from the laptop": otherwise Android may freeze the app
-during a call and "Hang up" arrives late.
+during a long call and "Hang up" arrives late.
 
 ## The phone's sound on the laptop
 

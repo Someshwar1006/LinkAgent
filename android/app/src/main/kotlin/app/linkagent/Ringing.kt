@@ -5,12 +5,18 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.RingtoneManager
+import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -26,11 +32,13 @@ object Ringing {
     private const val LONGEST_CALL = 6 * 3_600_000L
 
     @Synchronized private fun active(id: String) = id in rings
+    val any @Synchronized get() = rings.isNotEmpty()
 
     /** [kind] is "alarm", "call" for an incoming one, or "talking" once it was answered. */
     fun started(c: Context, id: String, name: String, kind: String, acts: Map<String, () -> Unit>) {
         synchronized(this) { if (rings.put(id, acts) != null) return }
         if (Store.get(c).laptop == null) return
+        AwakeJob.start(c)
         val end = System.currentTimeMillis() + if (kind == "talking") LONGEST_CALL else LONGEST
         Laptop.pool.execute {
             runCatching { Laptop.get(c).ringing(id, name, kind, "snooze" in acts) { active(id) && System.currentTimeMillis() < end } }
@@ -84,6 +92,37 @@ object Ringing {
                     false to c.getString(R.string.calls_missing)
                 }
             }
+        }
+    }
+}
+
+/**
+ * From Android 12 on, an app in the background is frozen after some seconds and could not hear the laptop's answer. While
+ * something rings, this job keeps it running. Android limits it to a few minutes, which is enough for all but long calls.
+ */
+class AwakeJob : JobService() {
+    override fun onStartJob(p: JobParameters): Boolean {
+        Laptop.pool.execute {
+            while (Ringing.any && !stopped) Thread.sleep(1000)
+            if (!stopped) jobFinished(p, false)
+        }
+        return true
+    }
+
+    @Volatile private var stopped = false
+    override fun onStopJob(p: JobParameters): Boolean { stopped = true; return false }
+
+    companion object {
+        private const val ID = 3
+        fun start(c: Context) {
+            if (Build.VERSION.SDK_INT < 31) return
+            val s = c.getSystemService(JobScheduler::class.java)
+            // Scheduling it again would stop the one that runs.
+            if (s.getPendingJob(ID) != null) return
+            runCatching {
+                s.schedule(JobInfo.Builder(ID, ComponentName(c, AwakeJob::class.java)).setExpedited(true)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
+            }.onFailure { Log.w("LinkAgent", "awake: $it") }
         }
     }
 }
@@ -172,7 +211,16 @@ class AlarmListener : NotificationListenerService() {
     private fun button(n: Notification, words: Regex) = n.actions?.firstOrNull { words.containsMatchIn(it.title ?: "") }?.actionIntent
 
     override fun onListenerConnected() {
-        runCatching { activeNotifications.forEach(::onNotificationPosted) }
+        // If Android stopped this app while an alarm was turned down, the next alarm must be loud again.
+        if (runCatching { activeNotifications.forEach(::onNotificationPosted) }.isSuccess) loud()
+    }
+
+    private fun loud() {
+        val store = Store.get(this)
+        if (seen.isEmpty()) store["alarm_turned_down"]?.toIntOrNull()?.let {
+            runCatching { getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, it, 0) }
+            store["alarm_turned_down"] = null
+        }
     }
 
     override fun onNotificationPosted(s: StatusBarNotification) {
@@ -209,11 +257,7 @@ class AlarmListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(s: StatusBarNotification) {
         val id = seen.remove(s.key) ?: return
-        val store = Store.get(this)
-        if (seen.isEmpty()) store["alarm_turned_down"]?.toIntOrNull()?.let {
-            runCatching { getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, it, 0) }
-            store["alarm_turned_down"] = null
-        }
+        loud()
         Ringing.ended(applicationContext, id)
     }
 

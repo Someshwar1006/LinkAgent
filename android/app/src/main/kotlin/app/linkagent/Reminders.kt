@@ -216,6 +216,10 @@ class ReminderReceiver : BroadcastReceiver() {
         val done = goAsync()
         Laptop.pool.execute {
             try {
+                if (i.action == Intent.ACTION_BOOT_COMPLETED) runCatching {
+                    CallReceiver.reset(c)
+                    if (Store.get(c)["find_id"] != null) Finder.stop(c)
+                }
                 val r = Reminders.get(c)
                 val rid = i.getStringExtra("rid")
                 when (i.action) {

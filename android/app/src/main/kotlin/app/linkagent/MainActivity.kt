@@ -232,7 +232,7 @@ class MainActivity : Activity() {
         status(R.string.looking, R.color.soft)
         Laptop.pool.execute {
             Reminders.get(this).ring()
-            laptop.check()
+            runCatching { laptop.check() }.onFailure { Log.w("LinkAgent", "check: $it") }
             SyncJob.schedule(this)
             runCatching { PushReceiver.register(this) }.onFailure { Log.w("LinkAgent", "push: $it") }
         }
@@ -394,7 +394,7 @@ class MainActivity : Activity() {
             .setItems(which) { _, i ->
                 apps = i == 1
                 if (CallReceiver.allowed(this, Manifest.permission.RECORD_AUDIO)) capture()
-                else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+                else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), if (apps) 8 else 7)
             }.setNegativeButton(R.string.cancel, null).show()
     }
 
@@ -407,7 +407,9 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(request: Int, names: Array<out String>, results: IntArray) {
-        if (request != 7) return
+        if (request != 7 && request != 8) return
+        // Turning the phone meanwhile makes a new screen, which must not fall back to the microphone.
+        apps = request == 8
         if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) capture()
         else Toast.makeText(this, R.string.sound_denied, Toast.LENGTH_LONG).show()
     }

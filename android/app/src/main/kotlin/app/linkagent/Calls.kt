@@ -70,6 +70,9 @@ class CallReceiver : BroadcastReceiver() {
 
         fun allowed(c: Context, p: String) = c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
+        /** After a restart of the phone no call is left, but its ringer may still be turned down. */
+        fun reset(c: Context) { loud(c); forget(Store.get(c)) }
+
         private fun forget(store: Store) = listOf("call", "caller", "talking", "answered").forEach { store[it] = null }
 
         private fun who(c: Context, number: String?): String {
@@ -101,6 +104,7 @@ class CallReceiver : BroadcastReceiver() {
         /** Vibrate only, until this call is over. */
         private fun hush(c: Context) {
             val store = Store.get(c)
+            if (audio(c).ringerMode != AudioManager.RINGER_MODE_NORMAL) return
             if (store["ringer"] == null) store["ringer"] = audio(c).ringerMode.toString()
             audio(c).ringerMode = AudioManager.RINGER_MODE_VIBRATE
         }

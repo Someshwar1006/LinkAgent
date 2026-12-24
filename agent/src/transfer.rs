@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+const PHOTOS: &str = "photos";
 const OFFER_FOR: i64 = 3600;
 const UPLOAD_FOR: i64 = 600;
 const MAX_OFFERS: usize = 20;
@@ -138,8 +139,22 @@ impl Transfers {
 
     /// Adds one part. Returns where the file is once it is complete.
     #[allow(clippy::too_many_arguments)]
-    pub fn put(
+    /// The newest pictures the phone sent by itself, newest first.
+    pub fn photos(&self, most: usize) -> Vec<PathBuf> {
+        let list = std::fs::read_dir(self.dir.join(PHOTOS)).into_iter().flatten().flatten();
+        let mut v: Vec<_> = list
+            .filter(|f| !f.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|f| Some((f.metadata().ok().filter(|m| m.is_file())?.modified().ok()?, f.path())))
+            .collect();
+        v.sort_by(|a, b| b.cmp(a));
+        v.into_iter().take(most).map(|p| p.1).collect()
+    }
+
+    /// Takes part of a file. Returns its path once it is complete. A [photo] goes to a folder of its own.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_as(
         &mut self,
+        photo: bool,
         device: &str,
         id: &str,
         name: &str,
@@ -149,6 +164,7 @@ impl Transfers {
         now: i64,
     ) -> Result<Option<PathBuf>, String> {
         self.tidy(now);
+        let dir = if photo { self.dir.join(PHOTOS) } else { self.dir.clone() };
         let io = |e: io::Error| format!("The laptop could not save the file: {e}");
         if size > MAX_FILE {
             return Err(format!("The file has {}. The limit is {}.", self::size(size), self::size(MAX_FILE)));
@@ -162,7 +178,7 @@ impl Transfers {
                 if self.uploads.len() >= MAX_UPLOADS {
                     return Err("Too many files at once. Try again when the others are done.".into());
                 }
-                std::fs::create_dir_all(&self.dir).map_err(io)?;
+                std::fs::create_dir_all(&dir).map_err(io)?;
                 let part = self.dir.join(format!(".upload-{}", &hex(&random())[..16]));
                 let file = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&part).map_err(io)?;
                 Upload { device: device.into(), id: id.into(), size, at: 0, file, part, until: 0 }
@@ -184,7 +200,7 @@ impl Transfers {
         let name = safe(name);
         let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
         for n in 1..1000 {
-            let to = self.dir.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") });
+            let to = dir.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") });
             match crate::files::rename(&u.part, &to) {
                 Ok(()) => return Ok(Some(to)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -198,6 +214,27 @@ impl Transfers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Transfers {
+        #[allow(clippy::too_many_arguments)]
+        fn put(&mut self, d: &str, id: &str, name: &str, size: u64, at: u64, data: &str, now: i64) -> Result<Option<PathBuf>, String> {
+            self.put_as(false, d, id, name, size, at, data, now)
+        }
+    }
+
+    #[test]
+    fn photos_have_their_own_folder() {
+        let dir = std::env::temp_dir().join(format!("linkagent-test-{}-photos", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut t = Transfers::new(dir.clone());
+        assert!(t.photos(3).is_empty());
+        let b = base64(b"abc");
+        assert_eq!(t.put_as(true, "p", "1", "a.jpg", 3, 0, &b, 0), Ok(Some(dir.join("photos/a.jpg"))));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(t.put_as(true, "p", "2", "../b.jpg", 3, 0, &b, 0), Ok(Some(dir.join("photos/b.jpg"))));
+        assert_eq!(t.photos(1), [dir.join("photos/b.jpg")]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn names_and_parts() {

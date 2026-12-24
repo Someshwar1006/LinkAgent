@@ -39,6 +39,11 @@ impl Phone {
             m => panic!("{m:?}"),
         }
     }
+    /// The first of the laptop's jobs.
+    fn job(&mut self) -> String {
+        self.rev = 0;
+        self.news(false).jobs.unwrap()[0].id.clone()
+    }
     /// Listens until a line fits.
     fn line(&mut self, fits: impl Fn(&Line) -> bool) -> Line {
         let t = Instant::now();
@@ -178,6 +183,10 @@ fn downloads_pause_and_go_on() {
     assert!(n.after.contains("Shut down"));
     assert_eq!(n.jobs.unwrap()[0].total, 400_000);
     assert!(n.lines.iter().any(|l| matches!(&l.card, Some(Card::Jobs { ids }) if ids.len() == 1)));
+    let job = p.job();
+    assert!(result(p.c.ask(&ToLaptop::Job { id: "j".into(), job: job.clone(), act: JobAct::Pause })).0);
+    assert!(result(p.c.ask(&ToLaptop::Job { id: "j".into(), job: job.clone(), act: JobAct::Resume })).0);
+    assert!(!result(p.c.ask(&ToLaptop::Job { id: "j".into(), job: "x".into(), act: JobAct::Pause })).0);
     assert_eq!(p.say("pause the download"), (true, "Paused slow.bin.".into()));
     std::thread::sleep(Duration::from_millis(300));
     let size = part.metadata().unwrap().len();
@@ -255,6 +264,5 @@ fn the_widget() {
     until("finished", || news("0").lines.iter().any(|l| l.text == "big.iso is finished."));
     let id = &news("0").jobs.unwrap()[0].id;
     call(&["Job", "ss", id, "pause"]);
-    let _ = JobAct::Pause;
     drop(l);
 }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The home screen widget -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/home_back" android:clipToOutline="true">
+    <ImageView android:id="@+id/scene" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop" android:contentDescription="@null" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="16dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:id="@+id/name" android:layout_width="match_parent" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="middle" android:textColor="@color/text" android:textSize="16sp" android:textStyle="bold" />
+                <TextView android:id="@+id/sub" android:layout_width="match_parent" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:textColor="#C9CFE0" android:textSize="13sp" />
+            </LinearLayout>
+            <ImageView android:id="@+id/percent" android:layout_width="wrap_content" android:layout_height="26dp" android:layout_marginStart="12dp" android:adjustViewBounds="true" android:contentDescription="@null" />
+        </LinearLayout>
+        <ImageView android:id="@+id/dots" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:adjustViewBounds="true" android:contentDescription="@null" />
+        <TextView android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="44dp">
+            <TextView android:id="@+id/write" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@drawable/home_strong" android:gravity="center" android:text="@string/write" android:textColor="#14112A" android:textSize="15sp" android:textStyle="bold" />
+            <ImageView android:id="@+id/speak" android:layout_width="52dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:background="@drawable/home_button" android:scaleType="center" android:src="@drawable/home_mic" android:contentDescription="@string/speak" />
+            <ImageView android:id="@+id/music" android:layout_width="52dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:background="@drawable/home_button" android:scaleType="center" android:src="@drawable/home_music" android:contentDescription="@string/music" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

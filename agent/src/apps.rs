@@ -10,11 +10,13 @@ pub struct App {
     pub argv: Vec<String>,
     pub dir: Option<String>,
     pub terminal: bool,
+    /// It runs on the phone and shows here.
+    pub phone: bool,
 }
 
 impl App {
     pub fn new(name: String, argv: Vec<String>) -> App {
-        App { name, generic: String::new(), argv, dir: None, terminal: false }
+        App { name, generic: String::new(), argv, dir: None, terminal: false, phone: false }
     }
 }
 
@@ -64,7 +66,8 @@ fn in_path(cmd: &str) -> bool {
 }
 
 fn parse(text: &str) -> Option<App> {
-    let (mut name, mut generic, mut exec, mut dir, mut terminal, mut app) = (None, "", None, None, false, false);
+    let (mut name, mut generic, mut exec, mut dir) = (None, "", None, None);
+    let (mut terminal, mut app, mut phone) = (false, false, false);
     let mut here = false;
     for line in text.lines() {
         if line.starts_with('[') {
@@ -79,6 +82,7 @@ fn parse(text: &str) -> Option<App> {
             "Exec" => exec = Some(v),
             "Path" if !v.is_empty() => dir = Some(v.to_string()),
             "Terminal" => terminal = v == "true",
+            "X-LinkAgent" => phone = v == "1",
             "Type" => app = v == "Application",
             "NoDisplay" | "Hidden" if v == "true" => return None,
             "TryExec" if !in_path(v) => return None,
@@ -87,7 +91,7 @@ fn parse(text: &str) -> Option<App> {
     }
     let name = name?.to_string();
     let argv = split_exec(&exec?.replace("\\\\", "\\"), &name)?;
-    app.then(|| App { generic: generic.into(), argv, dir, terminal, name })
+    app.then(|| App { generic: generic.into(), argv, dir, terminal, phone, name })
 }
 
 fn dirs() -> Vec<PathBuf> {
@@ -130,6 +134,8 @@ pub fn installed() -> Vec<App> {
     if let Some(h) = std::env::var_os("HOME") {
         apps.extend(crate::games::installed(Path::new(&h)));
     }
+    // What the laptop has itself wins over the phone's app of the same name.
+    apps.sort_by_key(|a| a.phone);
     let mut names = HashSet::new();
     apps.retain(|a| names.insert(a.name.to_lowercase()));
     apps
@@ -176,7 +182,7 @@ mod tests {
     use super::*;
 
     fn app(name: &str) -> App {
-        App { name: name.into(), generic: String::new(), argv: vec!["x".into()], dir: None, terminal: false }
+        App { name: name.into(), generic: String::new(), argv: vec!["x".into()], dir: None, terminal: false, phone: false }
     }
 
     #[test]

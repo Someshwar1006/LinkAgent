@@ -6,7 +6,7 @@ use linkagent_core::{Error, Kind, PhoneAct, ToLaptop, ToPhone};
 use std::time::Instant;
 
 fn ringing(id: &str, name: &str) -> ToLaptop {
-    ToLaptop::Ringing { id: id.into(), name: name.into(), kind: Kind::Alarm, snooze: true }
+    ToLaptop::Ringing { id: id.into(), name: name.into(), kind: Kind::Alarm, snooze: true, pause: false }
 }
 
 fn note(l: &Laptop, text: &str) -> u32 {
@@ -73,7 +73,7 @@ fn calls() {
     let l = Laptop::start("calls");
     let (key, code) = l.paired("Note");
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
-    let call = |id: &str, kind| ToLaptop::Ringing { id: id.into(), name: "Mum".into(), kind, snooze: false };
+    let call = |id: &str, kind| ToLaptop::Ringing { id: id.into(), name: "Mum".into(), kind, snooze: false, pause: true };
     assert!(l.cli(&["do", "answer"]).contains("No phone has reported a call"));
     std::thread::scope(|s| {
         let held = s.spawn(|| c.ask(&call("c1", Kind::Call)));

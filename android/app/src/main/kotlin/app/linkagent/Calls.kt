@@ -29,6 +29,8 @@ class CallReceiver : BroadcastReceiver() {
         val app = c.applicationContext
         val store = Store.get(app)
         if (store.laptop == null) return
+        // Switched off in the settings. A call that is on already still ends properly.
+        if (store["calls"] == "0" && store["call"] == null) return
         when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 // Android sends this twice, first without the number, if this app may see numbers.

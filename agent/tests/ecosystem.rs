@@ -1,0 +1,270 @@
+//! What the laptop shows and plays of the phone, and the phone of the laptop.
+mod common;
+use common::*;
+use linkagent_core::client::Conn;
+use linkagent_core::{base64, Error, Kind, PhoneApp, ToLaptop, ToPhone};
+use std::io::Write;
+use std::sync::mpsc;
+use std::time::Duration;
+
+fn note(id: &str, title: &str, code: Option<&str>) -> ToLaptop {
+    ToLaptop::Note {
+        id: id.into(),
+        app: "com.example.chat".into(),
+        name: "Chat".into(),
+        title: title.into(),
+        text: "Are you <b>there</b>?\nCall me".into(),
+        reply: true,
+        code: code.map(Into::into),
+    }
+}
+
+#[test]
+fn notifications() {
+    let l = Laptop::start("notes");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    assert!(result(c.ask(&note("n1", "Mum", None))).0);
+    assert!(l.output().contains("notification 1000002 from the phone: Chat: Mum"), "{}", l.output());
+    assert!(l.output().contains(r#""inline-reply", "Reply", "open", "Open here"]"#));
+    // The same one again takes its place, with a button for the code.
+    assert!(result(c.ask(&note("n1", "Bank", Some("482913")))).0);
+    assert!(l.output().contains(r#"notification 1000002 from the phone: Chat: Bank: 29 chars, buttons ["default", "Open", "code", "Copy 482913""#), "{}", l.output());
+    // What is no code gets no button.
+    assert!(result(c.ask(&note("n2", "Odd", Some("; rm -rf")))).0);
+    assert!(!l.output().contains("rm -rf"));
+    assert!(!result(c.ask(&note("", "Nameless", None))).0);
+    assert!(result(c.ask(&ToLaptop::Gone { id: "n1".into() })).0);
+    assert!(result(c.ask(&ToLaptop::Gone { id: "never".into() })).0);
+    until("closed", || l.output().contains("close notification 1000002"));
+    // What people write to each other stays out of the log.
+    assert!(!l.log().contains("Mum") && !l.log().contains("482913"));
+}
+
+#[test]
+fn apps_in_the_menu() {
+    let l = Laptop::start("menu");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let app = |package: &str, name: &str| PhoneApp { package: package.into(), name: name.into(), icon: base64(b"RIFF\0\0\0\0WEBPVP8 ") };
+    let part = |first, last, list| ToLaptop::Apps { id: "a".into(), first, last, list };
+    assert!(result(c.ask(&part(true, false, vec![app("com.whatsapp", "WhatsApp"), app("com.old", "Old")]))).0);
+    let dir = l.home.join("data/phone/menu/share/applications");
+    assert!(!dir.exists(), "only once the list is complete");
+    assert!(result(c.ask(&part(false, true, vec![app("org.maps", "Maps 100%")]))).0);
+    let text = std::fs::read_to_string(dir.join("linkagent-com.whatsapp.desktop")).unwrap();
+    assert!(text.contains("\nName=WhatsApp\n") && text.contains(" app com.whatsapp\n") && text.contains("com.whatsapp.webp\n"), "{text}");
+    assert!(l.home.join("data/phone/menu/config/menus/applications-merged/linkagent.menu").is_file());
+    // Uninstalled on the phone, and a file of somebody else with a similar name.
+    std::fs::write(dir.join("linkagent-mine.desktop"), "[Desktop Entry]\nName=Mine\n").unwrap();
+    assert!(result(c.ask(&part(true, true, vec![app("com.whatsapp", "WhatsApp")]))).0);
+    let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, ["linkagent-com.whatsapp.desktop", "linkagent-mine.desktop"]);
+    let out = l.cli(&["app", "com.whatsapp"]);
+    assert!(out.contains("--start-app=com.whatsapp --window-title=WhatsApp"), "{out}");
+    assert!(l.cli(&["app", "--help me.x"]).contains("not the name of an app"));
+}
+
+#[test]
+fn photos() {
+    let l = Laptop::start("photos");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let pic = vec![7u8; 90_000];
+    let said = c.upload("p1", "IMG_1.jpg", pic.len() as u64, &mut pic.as_slice(), "photo").unwrap();
+    assert_eq!(said, "Saved on the laptop as data/received/photos/IMG_1.jpg");
+    assert_eq!(std::fs::read(l.home.join("data/received/photos/IMG_1.jpg")).unwrap(), pic);
+    assert!(!l.output().contains("File from"), "pictures come quietly");
+}
+
+/// Counts what arrives, and closes after `most` pieces.
+struct Ears(mpsc::Sender<usize>, usize);
+
+impl Write for Ears {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.1 == 0 {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.1 -= 1;
+        let _ = self.0.send(b.len());
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn hears_the_laptop() {
+    let l = Laptop::start("hear");
+    let (key, code) = l.paired("Note");
+    let conn = || Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let wait = Duration::from_secs(5);
+    // Ended on the phone.
+    let (tx, rx) = mpsc::channel();
+    assert!(matches!(conn().hear("h1", &mut Ears(tx, 5)), Ok(None)));
+    assert_eq!(rx.iter().collect::<Vec<_>>(), [3842; 5], "20 ms of stereo and its length");
+    until("closed", || l.log().contains("Stopped on the phone."));
+
+    std::thread::scope(|s| {
+        // A second one of the same phone takes over, as after the Wi-Fi was away.
+        let (tx, rx) = mpsc::channel();
+        let old = s.spawn(move || conn().hear("h2", &mut Ears(tx, usize::MAX)));
+        rx.recv_timeout(wait).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let new = s.spawn(move || conn().hear("h3", &mut Ears(tx, usize::MAX)));
+        assert_eq!(old.join().unwrap().unwrap().as_deref(), Some("Stopped on the laptop."));
+        rx.recv_timeout(wait).unwrap();
+        // Another phone has to wait.
+        let (key, code) = l.paired("Tab");
+        let r = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap().hear("h4", &mut Ears(mpsc::channel().0, 1));
+        assert!(matches!(r, Err(Error::Refused(m)) if m.contains("already shares sound with Note")));
+        // Ended on the laptop.
+        assert!(l.cli(&["do", "stop listening"]).contains("Stopped"));
+        assert_eq!(new.join().unwrap().unwrap().as_deref(), Some("Stopped on the laptop."));
+    });
+    assert!(l.cli(&["do", "stop listening"]).contains("No sound"));
+}
+
+#[test]
+fn music_waits_for_calls() {
+    let l = Laptop::start("hold");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let mut call = |id: &str, kind, pause| {
+        std::thread::scope(|s| {
+            let m = ToLaptop::Ringing { id: id.into(), name: "Mum".into(), kind, snooze: false, pause };
+            let c = &mut c;
+            let held = s.spawn(move || c.ask(&m));
+            until("shown", || l.log().matches("\"ringing\"").count() >= 1);
+            until("decided", || l.cli(&["do", "hang up"]).contains("Told the phone"));
+            assert!(matches!(held.join().unwrap(), Ok(ToPhone::Act { .. })));
+        });
+        c.ask(&ToLaptop::Quiet { id: id.into() }).unwrap();
+    };
+    call("k0", Kind::Call, false);
+    assert!(!l.log().contains("pause the music"));
+    call("k1", Kind::Call, true);
+    call("k1-on", Kind::Talking, true);
+    assert_eq!(l.log().matches("pause the music for a call").count(), 1);
+    assert!(!l.log().contains("music goes on"), "not between ringing and talking");
+    until("goes on", || l.log().contains("music goes on"));
+}
+
+/// A desktop's notification service on a bus of its own. Remembers what it was told to show.
+struct Desk(mpsc::Sender<(u32, String, Vec<String>)>, u32);
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Desk {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &mut self,
+        _app: String,
+        old: u32,
+        _icon: String,
+        title: String,
+        body: String,
+        buttons: Vec<String>,
+        _hints: std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+        _time: i32,
+    ) -> u32 {
+        let n = if old > 0 { old } else { self.1 + 1 };
+        self.1 = self.1.max(n);
+        let _ = self.0.send((n, format!("{title}: {body}"), buttons));
+        n
+    }
+    fn close_notification(&self, id: u32) {
+        let _ = self.0.send((id, "closed".into(), Vec::new()));
+    }
+}
+
+/// Buttons, a written answer and the X, as KDE reports them. Needs dbus-daemon, which every desktop has.
+#[test]
+fn buttons_on_a_real_bus() {
+    use std::io::BufRead;
+    let mut d = std::process::Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut bus = String::new();
+    std::io::BufReader::new(d.stdout.take().unwrap()).read_line(&mut bus).unwrap();
+    let bus = bus.trim().to_string();
+    let (tx, shown) = mpsc::channel();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let c = rt.block_on(async {
+        let b = zbus::connection::Builder::address(bus.as_str()).unwrap().name("org.freedesktop.Notifications").unwrap();
+        b.serve_at("/org/freedesktop/Notifications", Desk(tx, 0)).unwrap().build().await.unwrap()
+    });
+    let press = |what: &str, body: &dyn Fn() -> zbus::Message| {
+        let _ = what;
+        rt.block_on(c.send(&body())).unwrap();
+    };
+    let signal = |name: &'static str, n: u32, arg: &str| {
+        let (n, arg) = (n, arg.to_string());
+        move || {
+            let b = zbus::Message::signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", name).unwrap();
+            match arg.parse::<u32>() {
+                Ok(r) if name == "NotificationClosed" => b.build(&(n, r)).unwrap(),
+                _ => b.build(&(n, arg.as_str())).unwrap(),
+            }
+        }
+    };
+    // Not a dry run, but on a bus where nothing else is.
+    let env = [("DBUS_SESSION_BUS_ADDRESS", bus.as_str()), ("DBUS_SYSTEM_BUS_ADDRESS", &bus), ("LINKAGENT_DRY_RUN", "0")];
+    let l = Laptop::with_env("buttons", &[("config.json", r#"{"lan_port":0}"#)], &env);
+    let wait = Duration::from_secs(5);
+    let next = || shown.recv_timeout(wait).unwrap();
+    let (key, code) = l.paired("Note");
+    assert!(next().1.starts_with("Phone paired"));
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    // The phone listens for what to do, as the app does after each notification.
+    let mut rev = 0;
+    let mut orders = |c: &mut Conn| {
+        for _ in 0..50 {
+            let m = ToLaptop::Chat { id: "q".into(), since: rev, wait: true, phone: Default::default() };
+            let ToPhone::Chat { news, .. } = c.ask(&m).unwrap() else { panic!() };
+            rev = news.rev;
+            if !news.orders.is_empty() {
+                return news.orders;
+            }
+        }
+        panic!("no order came");
+    };
+    let tell = |c: &mut Conn, id: &str, title: &str| {
+        assert!(result(c.ask(&note(id, title, Some("482913")))).0);
+        let (n, text, buttons) = next();
+        assert_eq!(text, format!("{title}: Are you &lt;b&gt;there&lt;/b&gt;?\nCall me"));
+        assert!(buttons.contains(&"inline-reply".to_string()));
+        n
+    };
+
+    let n = tell(&mut c, "m1", "Mum");
+    press("reply", &signal("NotificationReplied", n, "on my way"));
+    press("closed", &signal("NotificationClosed", n, "2"));
+    let o = orders(&mut c);
+    assert_eq!((o.len(), o[0].act, o[0].ring.as_str(), o[0].text.as_str()), (1, linkagent_core::PhoneAct::Reply, "m1", "on my way"));
+
+    // It left the screen by itself: still there to be answered or closed.
+    let n = tell(&mut c, "m2", "Dad");
+    press("gone", &signal("NotificationClosed", n, "1"));
+    press("closed", &signal("NotificationClosed", n, "2"));
+    let o = orders(&mut c);
+    assert_eq!((o.len(), o[0].act, o[0].ring.as_str()), (1, linkagent_core::PhoneAct::Dismiss, "m2"));
+
+    // There is no clipboard on this bus, and that is said instead of nothing.
+    let n = tell(&mut c, "m3", "Bank");
+    press("code", &signal("ActionInvoked", n, "code"));
+    let (_, text, _) = next();
+    assert!(text.starts_with("Chat: "), "{text}");
+    assert!(!l.log().contains("482913") && !l.log().contains("on my way"));
+
+    // Read on the phone.
+    let n = tell(&mut c, "m4", "Ann");
+    assert!(result(c.ask(&ToLaptop::Gone { id: "m4".into() })).0);
+    assert_eq!(next(), (n, "closed".into(), Vec::new()));
+    drop(l);
+    let _ = d.kill();
+    let _ = d.wait();
+}

@@ -1,89 +1,65 @@
 package app.linkagent
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
+import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
-import android.text.format.DateUtils
-import android.text.format.Formatter
 import android.util.Log
-import android.view.ContextThemeWrapper
-import android.view.View
-import android.view.ViewGroup
-import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
-import android.widget.BaseAdapter
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ListView
-import android.widget.PopupMenu
-import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
-class MainActivity : Activity() {
-    private val work = Executors.newSingleThreadExecutor()
+class MainActivity : ComponentActivity(), Acts {
+    private val view = View()
     private lateinit var store: Store
     private lateinit var laptop: Laptop
-    private var entries: List<Entry> = emptyList()
-    private val asked = HashSet<String>()
-
-    private fun <T : View> id(i: Int): T = findViewById(i)
-    private val quick = listOf(
-        "Volume −" to "volume down", "Volume +" to "volume up", "Mute" to "mute", "Unmute" to "unmute",
-        "Lock" to "lock", "Reminders" to "reminders", "Play/pause" to "play pause", "Next" to "next",
-        "Brighter" to "brighter", "Dimmer" to "dimmer", "Battery" to "battery", "Screenshot" to "screenshot",
-    )
+    private lateinit var talk: Talk
 
     override fun onCreate(saved: Bundle?) {
+        val dark = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(dark, dark)
         super.onCreate(saved)
         store = Store.get(this)
         laptop = Laptop.get(this)
-        setContentView(R.layout.main)
-        window.setDecorFitsSystemWindows(false)
-        id<View>(R.id.root).setOnApplyWindowInsetsListener { v, all ->
-            val i = all.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            v.setPadding(i.left, i.top, i.right, i.bottom)
-            WindowInsets.CONSUMED
-        }
-
-        id<Button>(R.id.scan).setOnClickListener { scan() }
-        id<Button>(R.id.paste).setOnClickListener { paste() }
-        id<Button>(R.id.back).setOnClickListener { show(false) }
-        id<Button>(R.id.menu).setOnClickListener(::menu)
-        id<Button>(R.id.send).setOnClickListener { sendTyped() }
-        id<EditText>(R.id.input).setOnEditorActionListener { _, action, _ ->
-            (action == EditorInfo.IME_ACTION_SEND).also { if (it) sendTyped() }
-        }
-        for ((label, command) in quick) {
-            val b = Button(ContextThemeWrapper(this, R.style.Chip), null, 0, R.style.Chip)
-            b.text = label
-            b.setOnClickListener { if (command == "reminders") reminders() else send(command) }
-            val size = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, resources.getDimensionPixelSize(R.dimen.touch))
-            size.marginEnd = resources.getDimensionPixelSize(R.dimen.gap)
-            id<LinearLayout>(R.id.quick).addView(b, size)
-        }
-        id<View>(R.id.speak).setOnClickListener { speak() }
-        id<ListView>(R.id.history).apply {
-            adapter = rows
-            setOnItemClickListener { _, _, i, _ -> question(entries[i]) }
-        }
-        show(store.laptop == null)
+        talk = Talk.get(this)
+        view.paired = store.laptop != null
+        // Turning the phone makes a new screen, which must not ask for the finger again.
+        view.locked = store["lock"] == "1" && saved?.getBoolean("open") != true
+        shade()
+        setContent { App(talk, view, this) }
         if (saved == null) came(intent)
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putBoolean("open", !view.locked && isChangingConfigurations)
     }
 
     override fun onNewIntent(i: Intent) {
@@ -91,35 +67,138 @@ class MainActivity : Activity() {
         came(i)
     }
 
-    /** From the Quick Settings tile or a home screen shortcut. They only open the command box: other apps can start this too. */
+    /** From the Quick Settings tile, the home screen or another app's "Share". They only open something here, because other apps can start this too. */
     private fun came(i: Intent) {
         if (store.laptop == null) return
+        view.page = Page.MAIN
         when (i.action) {
             SPEAK -> speak()
-            LISTEN -> sound()
-            // Another app's "Share" button. Only content that app may hand out, never a path.
+            LISTEN -> { view.page = Page.SOUND }
+            DOWNLOADS -> view.tab = Tab.DOWNLOADS
+            // Only content that app may hand out, never a path.
             Intent.ACTION_SEND -> {
                 @Suppress("DEPRECATION")
                 val uri = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                val text = i.getStringExtra(Intent.EXTRA_TEXT)?.trim()
                 if (uri?.scheme == "content") offerFile(uri)
+                else if (!text.isNullOrEmpty()) shared(text)
             }
-            TYPE -> {
-                id<EditText>(R.id.input).requestFocus()
-                window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            TYPE -> { view.tab = Tab.CHAT; view.type = true }
+        }
+        i.action = null
+    }
+
+    /** Text from another app: a link can be downloaded or opened there, anything can go to the clipboard. */
+    private fun shared(text: String) {
+        val link = Regex("https?://\\S+").find(text)?.value
+        ask(Ask(if (link != null) "Send this link to the laptop?" else "Send this text to the laptop?", text.take(300), listOfNotNull(
+            link?.let { "Open it there" to { say("open $it") } },
+            link?.let { "Download it there" to { say("download $it"); view.tab = Tab.DOWNLOADS } },
+            "Copy it to its clipboard" to { laptop.sendClipboard(link ?: text) },
+        )))
+    }
+
+    private fun toast(s: String) = runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_LONG).show() }
+    private fun ask(a: Ask) = runOnUiThread { if (!isDestroyed) view.asks.add(a) }
+
+    /** Runs [job] off the main thread and hands its result back, unless the screen is gone by then. */
+    private fun <T> later(job: () -> T, then: (T) -> Unit) = Laptop.pool.execute {
+        val r = job()
+        runOnUiThread { if (!isDestroyed) then(r) }
+    }
+
+    // ---- What the screens ask for
+
+    override fun say(text: String) {
+        val id = text.removePrefix("revoke ")
+        when {
+            text.matches(Regex("(?i)(send|copy) (my |the )?clipboard to (my |the )?(laptop|computer|pc)")) -> sendClipboard()
+            id != text && id.matches(Regex("[0-9a-f]{12}")) -> revoke(id, id)
+            else -> {
+                val p = Native.ask("parse", "text" to text)
+                when {
+                    p.getString("state") == "list" -> reminders()
+                    p.optString("act") == "listen" -> view.page = Page.SOUND
+                    else -> laptop.send(text)
+                }
             }
         }
     }
 
+    private val waiting = AtomicReference<String?>()
+
+    /** While a finger moves over a slider only the newest value counts. */
+    override fun quietly(text: String) {
+        if (waiting.getAndSet(text) != null) return
+        Laptop.pool.execute {
+            val next = waiting.getAndSet(null) ?: return@execute
+            runCatching {
+                val r = synchronized(waiting) { laptop.command(next) }
+                if (r != null && !r.optBoolean("ok")) toast(r.optString("msg").ifEmpty { "The laptop did not answer." })
+                if (r == null && talk.way != Way.RELAY) toast("The laptop cannot be reached.")
+            }.onFailure { Log.w("LinkAgent", "quietly: $it") }
+        }
+    }
+
+    override fun pick(q: Question, n: Int?) = laptop.pick(q, n)
+
+    override fun job(id: String, act: String) = later({
+        runCatching { laptop.quiet(JSONObject().put("t", "job").put("id", "j").put("job", id).put("act", act)) }.getOrNull()
+    }) { r ->
+        if (r != null && !r.optBoolean("ok")) toast(r.optString("msg"))
+        else if (r == null && talk.way != Way.RELAY) toast("The laptop cannot be reached.")
+    }
+
     /** Android's own speech recognition. The words land in the box, to be checked before sending. */
-    private fun speak() {
+    override fun speak() {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.hint))
-        @Suppress("DEPRECATION")
-        try { startActivityForResult(i, 3) } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, R.string.no_speech, Toast.LENGTH_LONG).show()
+        try { speech.launch(i) } catch (e: ActivityNotFoundException) { toast(getString(R.string.no_speech)) }
+    }
+
+    private val speech = registerForActivityResult(StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
+            view.tab = Tab.CHAT
+            view.draft = TextFieldValue(it, TextRange(it.length))
         }
     }
+
+    override fun add() = ask(Ask("Send something", options = listOf(
+        "A photo or file" to { file.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")) },
+        "What I copied on this phone" to { sendClipboard() },
+        "Get what I copied on the laptop" to { laptop.send("send my clipboard to my phone") },
+    ), strong = false))
+
+    private val file = registerForActivityResult(StartActivityForResult()) { r -> r.data?.data?.let(::offerFile) }
+
+    override fun load(name: String, size: Long): ImageBitmap? = laptop.picture(name, size)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
+
+    override fun scan() = code.launch(Intent(this, ScanActivity::class.java))
+    private val code = registerForActivityResult(StartActivityForResult()) { r ->
+        r.data?.getStringExtra("code")?.let(::pair)
+        r.data?.getStringExtra("error")?.let { view.pairing = it; view.pairBad = true }
+    }
+
+    override fun paste() = ask(Ask("Type or paste the code", "./linkagent pair --text shows it as text.", listOf("Pair" to {}), field = "LINKAGENT:1:…", typed = ::pair))
+
+    private fun pair(code: String) {
+        view.pairing = getString(R.string.pairing)
+        view.pairBad = false
+        val name = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+        later({ laptop.pair(code, name) }) { error ->
+            if (error != null) { view.pairing = error; view.pairBad = true; return@later }
+            view.pairing = ""
+            view.paired = true
+            view.page = Page.MAIN
+            refresh()
+            // Needed from Android 13 on, for progress and late answers.
+            if (Build.VERSION.SDK_INT >= 33) allow.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            check()
+        }
+    }
+
+    // ---- Files and clipboard
 
     /** Asks before sending the file. */
     private fun offerFile(uri: Uri) {
@@ -133,11 +212,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (size > Laptop.MAX_FILE) return Toast.makeText(this, R.string.file_big, Toast.LENGTH_LONG).show()
-        val what = if (size < 0) name else "$name (${Formatter.formatShortFileSize(this, size)})"
-        AlertDialog.Builder(this).setMessage(getString(R.string.file_send_q, what, store.laptop?.getString("name")))
-            .setPositiveButton(R.string.send) { _, _ -> laptop.sendFile(uri, name) }
-            .setNegativeButton(R.string.cancel, null).show()
+        if (size > Laptop.MAX_FILE) return toast(getString(R.string.file_big))
+        ask(Ask("Send this to ${store.laptop?.getString("name")}?", if (size < 0) name else "$name, ${Job.size(size)}", listOf("Send" to { laptop.sendFile(uri, name) })))
     }
 
     private val offers = HashSet<String>()
@@ -145,130 +221,77 @@ class MainActivity : Activity() {
     /** The laptop has a file for this phone. Leaving the question open asks again next time. */
     private fun offered(o: JSONObject) {
         if (isDestroyed || !offers.add(o.getString("id"))) return
-        val what = "${o.getString("name")} (${Formatter.formatShortFileSize(this, o.getLong("size"))})"
-        AlertDialog.Builder(this).setMessage(getString(R.string.file_get_q, what))
-            .setPositiveButton(R.string.file_yes) { _, _ -> laptop.fetch(o) }
-            .setNegativeButton(R.string.no) { _, _ -> laptop.decline(o) }
-            .setOnCancelListener { offers.remove(o.getString("id")) }.show()
-    }
-
-    private var asking: String? = null
-
-    /** Shows the laptop's question in [e], if it is still open. */
-    private fun question(e: Entry) {
-        val ask = e.ask ?: return
-        if (!e.open || asking != null) return
-        asking = ask.getString("id")
-        val options = ask.getJSONArray("options").let { a -> Array(a.length()) { a.getString(it) } }
-        val d = AlertDialog.Builder(this).setOnDismissListener { asking = null }
-        if (options.size == 1) d.setMessage(e.answer).setPositiveButton(options[0]) { _, _ -> laptop.pick(e, 0) }
-        else d.setTitle(e.answer).setItems(options) { _, i -> laptop.pick(e, i) }
-        d.setNegativeButton(R.string.no) { _, _ -> laptop.pick(e, null) }.show()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        store.changed = { runOnUiThread { refresh() } }
-        laptop.reached = { w -> runOnUiThread { reached(w) } }
-        laptop.offered = { o -> runOnUiThread { offered(o) } }
-        refresh()
-        if (store.laptop != null) {
-            check()
-            laptop.follow()
-        }
-    }
-
-    override fun onPause() {
-        store.changed = null
-        laptop.reached = null
-        laptop.offered = null
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        work.shutdown()
-        super.onDestroy()
-    }
-
-    /** Runs [job] off the main thread and hands its result back, unless the screen is gone by then. */
-    private fun <T> later(job: () -> T, then: (T) -> Unit) = work.execute {
-        val r = job()
-        runOnUiThread { if (!isDestroyed) then(r) }
-    }
-
-    private fun show(pairing: Boolean) {
-        id<View>(R.id.pairing).visibility = if (pairing) View.VISIBLE else View.GONE
-        id<View>(R.id.control).visibility = if (pairing) View.GONE else View.VISIBLE
-        id<View>(R.id.back).visibility = if (store.laptop != null) View.VISIBLE else View.GONE
-        id<TextView>(R.id.pair_status).text = ""
-        id<TextView>(R.id.laptop).text = store.laptop?.getString("name")
-        refresh()
-    }
-
-    private fun refresh() {
-        entries = store.entries()
-        rows.notifyDataSetChanged()
-        id<View>(R.id.empty).visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
-        // The newest question opens by itself, once. Tapping it in the history brings it back.
-        entries.lastOrNull { it.open }?.takeIf { it.id !in asked && store.changed != null }?.let { asked.add(it.id); question(it) }
-    }
-
-    private fun status(text: Int, color: Int) {
-        val more = laptop.status.takeIf { color == R.color.good && it.isNotEmpty() }
-        id<TextView>(R.id.status).text = if (more == null) getString(text) else getString(text) + " · " + more
-        id<View>(R.id.dot).background.mutate().setTint(getColor(color))
-    }
-
-    private fun reached(w: Way) = when (w) {
-        Way.LOCAL -> status(R.string.connected, R.color.good)
-        Way.RELAY -> status(R.string.by_relay, R.color.good)
-        Way.OFFLINE -> status(R.string.offline, R.color.bad)
-        Way.NO_RELAY -> status(R.string.away, R.color.bad)
-        Way.NO_NETWORK -> status(R.string.no_network, R.color.bad)
-        Way.REFUSED -> status(R.string.refused, R.color.bad)
-    }
-
-    private fun check() {
-        status(R.string.looking, R.color.soft)
-        Laptop.pool.execute {
-            Reminders.get(this).ring()
-            runCatching { laptop.check() }.onFailure { Log.w("LinkAgent", "check: $it") }
-            SyncJob.schedule(this)
-            runCatching { PushReceiver.register(this) }.onFailure { Log.w("LinkAgent", "push: $it") }
-        }
-    }
-
-    private fun sendTyped() {
-        val box = id<EditText>(R.id.input)
-        val text = box.text.toString().trim()
-        if (text.isEmpty()) return
-        box.text.clear()
-        send(text)
-    }
-
-    private fun send(text: String) {
-        val id = text.removePrefix("revoke ")
-        when {
-            text.matches(Regex("(?i)(send|copy) (my |the )?clipboard to (my |the )?(laptop|computer|pc)")) -> sendClipboard()
-            id != text && id.matches(Regex("[0-9a-f]{12}")) -> revoke(id, id)
-            else -> typed(text)
-        }
-    }
-
-    private fun typed(text: String) {
-        val p = Native.ask("parse", "text" to text)
-        when {
-            p.getString("state") == "list" -> reminders()
-            p.optString("act") == "listen" -> sound()
-            else -> laptop.send(text)
-        }
+        ask(Ask("Save this file from the laptop?", "${o.getString("name")}, ${Job.size(o.getLong("size"))}",
+            listOf("Save" to { laptop.fetch(o); Unit }, "No, thanks" to { laptop.decline(o); Unit }), no = null, gone = { offers.remove(o.getString("id")) }))
     }
 
     private fun sendClipboard() {
         val text = getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-        if (text.isNullOrEmpty()) Toast.makeText(this, R.string.clip_empty, Toast.LENGTH_LONG).show()
-        else if (text.toByteArray().size > 30_000) Toast.makeText(this, R.string.clip_big, Toast.LENGTH_LONG).show()
+        if (text.isNullOrEmpty()) toast(getString(R.string.clip_empty))
+        else if (text.toByteArray().size > 30_000) toast(getString(R.string.clip_big))
         else laptop.sendClipboard(text)
+    }
+
+    // ---- Everything else
+
+    override fun more(what: More) {
+        when (what) {
+            More.REMINDERS -> reminders()
+            More.SOUND -> view.page = Page.SOUND
+            More.CLIP_SEND -> sendClipboard()
+            More.CLIP_GET -> ask(Ask("Clipboard", options = listOf(
+                "Get what I copied on the laptop" to { laptop.send("send my clipboard to my phone"); view.tab = Tab.CHAT },
+                "Send what I copied here" to { sendClipboard(); view.tab = Tab.CHAT }), strong = false))
+            More.FIND_FILE -> ask(Ask("Find a file on the laptop", options = listOf("Find" to {}), field = "Part of its name", typed = { say("find file $it"); view.tab = Tab.CHAT }))
+            More.CALLS -> if (view.switches[what] == true) flip("calls", false) else {
+                store["calls"] = null
+                if (CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }) refresh()
+                else ask(Ask(getString(R.string.calls), getString(R.string.calls_text), listOf("Go on" to { allow.launch(CallReceiver.NEEDED) })))
+            }
+            More.ALARMS -> if (listening()) flip("alarms", view.switches[what] != true) else access("alarms", R.string.alarms, R.string.alarms_text)
+            More.NOTES -> if (listening()) flip("notes", view.switches[what] != true) else access("notes", R.string.notes, R.string.notes_text)
+            More.FILE -> flip("auto_files", view.switches[what] != true)
+            More.PHOTOS -> if (view.switches[what] == true) flip("photos", false) else ask(Ask(getString(R.string.photos), getString(R.string.photos_text), listOf("Turn on" to {
+                store["photos"] = "1"
+                allow.launch(arrayOf(PhotoJob.NEEDED))
+            })))
+            More.AI -> { view.page = Page.MAIN; view.tab = Tab.CHAT; laptop.send("ai usage") }
+            More.PHONES -> phones()
+            More.PAIR -> { view.pairing = ""; view.page = Page.PAIR }
+            More.CLEAR -> ask(Ask("Clear the conversation?", "Only on this phone. The laptop keeps its own.", listOf("Clear" to { talk.clear(); view.page = Page.MAIN })))
+            More.FORGET -> ask(Ask("Forget ${store.laptop?.getString("name")}?", getString(R.string.forget_q, store.laptop?.getString("name")), listOf("Forget" to {
+                store.laptop = null; Reminders.get(this).clear(); talk.forget(); SyncJob.schedule(this); view.paired = false; view.name = ""; view.page = Page.MAIN
+            })))
+            More.LOCK -> if (view.locked) unlock { view.locked = false } else unlock { flip("lock", view.switches[what] != true); shade() }
+            More.DESK -> ask(Ask("Charger display", "Android shows it by itself while the phone charges, if LinkAgent is chosen as the screen saver.", listOf(
+                "Choose it as screen saver" to { open(Intent(Settings.ACTION_DREAM_SETTINGS)) },
+                "Show it now" to { startActivity(Intent(this, DeskActivity::class.java)) })))
+            More.WALLPAPER -> open(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+                .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, ScenePaper::class.java)))
+        }
+    }
+
+    private fun open(i: Intent) { runCatching { startActivity(i) }.onFailure { toast("This phone has no such setting.") } }
+    private fun flip(name: String, on: Boolean) { store[name] = if (on) "1" else "0"; refresh() }
+    private fun listening() = AlarmListener.allowed(this)
+
+    /** Android's own switch for reading notifications. */
+    private fun access(name: String, title: Int, text: Int) = ask(Ask(getString(title), getString(text), listOf(getString(R.string.open_settings) to {
+        store[name] = "1"
+        open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    })))
+
+    private val allow = registerForActivityResult(RequestMultiplePermissions()) { refresh(); PhotoJob.schedule(this) }
+
+    private fun refresh() {
+        view.name = store.laptop?.getString("name") ?: ""
+        view.switches = mapOf(
+            More.CALLS to (store["calls"] != "0" && CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }),
+            More.ALARMS to (listening() && store["alarms"] != "0"), More.NOTES to (listening() && store["notes"] == "1"),
+            More.FILE to (store["auto_files"] == "1"), More.LOCK to (store["lock"] == "1"),
+            More.PHOTOS to (store["photos"] == "1" && CallReceiver.allowed(this, PhotoJob.NEEDED)),
+        )
+        Share.look(this)
     }
 
     /** The reminders this phone knows. Works without a connection. */
@@ -276,178 +299,137 @@ class MainActivity : Activity() {
         val r = Reminders.get(this)
         val list = r.upcoming()
         val lines = Native.ask("describe", "list" to JSONArray(list)).getJSONArray("lines")
-        list.mapIndexed { i, it ->
-            it.getString("id") to if (r.waiting(it.getString("id"))) getString(R.string.not_yet, lines.getString(i)) else lines.getString(i)
-        }
+        list.mapIndexed { i, it -> it.getString("id") to if (r.waiting(it.getString("id"))) getString(R.string.not_yet, lines.getString(i)) else lines.getString(i) }
     }) { list ->
-        val d = AlertDialog.Builder(this).setTitle(R.string.reminders).setPositiveButton(R.string.close, null)
-        if (list.isEmpty()) d.setMessage(R.string.no_reminders)
-        else d.setItems(list.map { it.second }.toTypedArray()) { _, i ->
-            AlertDialog.Builder(this).setMessage(getString(R.string.cancel_q, list[i].second))
-                .setPositiveButton(R.string.cancel_yes) { _, _ ->
+        ask(Ask("Reminders", if (list.isEmpty()) "None yet. Write for example: remind me at 6pm to call home" else "Tap one to cancel it.", list.map { (id, line) ->
+            line to {
+                ask(Ask("Cancel this reminder on all devices?", line, listOf(getString(R.string.cancel_yes) to {
                     Laptop.pool.execute {
-                        Reminders.get(this).cancel(list[i].first)
+                        Reminders.get(this).cancel(id)
                         SyncJob.schedule(this)
                         runCatching { laptop.sync() }.onFailure { Log.i("LinkAgent", "sync later: $it") }
                     }
-                }.setNegativeButton(R.string.keep_it, null).show()
-        }
-        d.show()
+                }), no = getString(R.string.keep_it)))
+            }
+        }, strong = false, no = getString(R.string.close)))
     }
 
     /** Lists the phones the laptop trusts, so a lost one can be locked out from here. */
-    private fun phones() = laptop.send("paired phones") { e ->
-        val list = e.answer.lines().map { it.split("  ") }.filter { it.size >= 2 && it[0].length == 12 }
-        runOnUiThread {
-            if (!e.ok || list.isEmpty() || isDestroyed || store.changed == null) return@runOnUiThread
-            val names = list.map { if (it[0] == store["id"]) getString(R.string.this_phone, it[1]) else it[1] }
-            AlertDialog.Builder(this).setTitle(R.string.remove_which)
-                .setItems(names.toTypedArray()) { _, i -> revoke(list[i][0], names[i]) }
-                .setNegativeButton(R.string.cancel, null).show()
-        }
+    private fun phones() = later({ runCatching { laptop.command("paired phones") }.getOrNull() }) { r ->
+        val list = r?.optString("msg").orEmpty().lines().map { it.split("  ") }.filter { it.size >= 2 && it[0].length == 12 }
+        if (list.isEmpty()) return@later toast("This works on the same Wi-Fi as the laptop.")
+        val names = list.map { if (it[0] == store["id"]) getString(R.string.this_phone, it[1]) else it[1] }
+        ask(Ask("Paired phones", "Tap one to lock it out.", list.indices.map { i -> names[i] to { revoke(list[i][0], names[i]) } }, strong = false))
     }
 
-    private fun revoke(id: String, name: String) {
-        AlertDialog.Builder(this).setMessage(getString(R.string.remove_q, name))
-            .setPositiveButton(R.string.remove_yes) { _, _ -> laptop.send("revoke $id") }
-            .setNegativeButton(R.string.cancel, null).show()
-    }
+    private fun revoke(id: String, name: String) =
+        ask(Ask("Lock out $name?", getString(R.string.remove_q, name), listOf(getString(R.string.remove_yes) to { laptop.send("revoke $id"); Unit })))
 
-    private fun scan() {
-        @Suppress("DEPRECATION") // the replacement needs the AndroidX libraries
-        startActivityForResult(Intent(this, ScanActivity::class.java), 1)
-    }
+    // ---- Sound
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
-        if (request == 6) {
-            if (result == RESULT_OK && data != null) SoundService.start(this, result, data)
-            return
-        }
-        if (request == 4) return data?.data?.let(::offerFile) ?: Unit
-        data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
-            id<EditText>(R.id.input).apply { setText(it); setSelection(it.length) }
-        }
-        data?.getStringExtra("code")?.let(::pair)
-        data?.getStringExtra("error")?.let { id<TextView>(R.id.pair_status).text = it }
-    }
-
-    private fun paste() {
-        val box = EditText(this).apply { hint = "LINKAGENT:1:…" }
-        AlertDialog.Builder(this).setTitle(R.string.paste).setView(box)
-            .setPositiveButton(R.string.pair_button) { _, _ -> pair(box.text.toString()) }
-            .setNegativeButton(R.string.cancel, null).show()
-    }
-
-    private fun pair(code: String) {
-        val line = id<TextView>(R.id.pair_status)
-        line.setText(R.string.pairing)
-        line.setTextColor(getColor(R.color.soft))
-        val name = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
-        later({ laptop.pair(code, name) }) { error ->
-            line.setTextColor(getColor(R.color.bad))
-            if (error != null) line.text = error else {
-                show(false)
-                status(R.string.connected, R.color.good)
-                // Needed from Android 13 on, for messages and late answers.
-                if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
-                Laptop.pool.execute { runCatching { PushReceiver.register(this) } }
+    override fun hear(what: Hear) {
+        Share.alone = what != Hear.BOTH
+        if (Share.at == Side.PHONE) when {
+            what == Hear.PHONE -> HearService.stop(this)
+            Share.toPhone -> HearService.focus(this)
+            else -> HearService.start(this)
+        } else when {
+            what == Hear.LAPTOP -> SoundService.stop(this)
+            else -> {
+                if (what == Hear.PHONE) quietly("pause")
+                if (!SoundService.on) record(true)
             }
         }
     }
 
-    private fun menu(anchor: View) = PopupMenu(this, anchor).run {
-        menu.add(R.string.clip_send).setOnMenuItemClickListener { sendClipboard(); true }
-        menu.add(R.string.clip_get).setOnMenuItemClickListener { laptop.send("send my clipboard to my phone"); true }
-        menu.add(R.string.file_pick).setOnMenuItemClickListener {
-            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-            @Suppress("DEPRECATION")
-            startActivityForResult(i, 4)
-            true
-        }
-        menu.add(R.string.alarms).setOnMenuItemClickListener { alarms(); true }
-        menu.add(R.string.calls).setOnMenuItemClickListener { calls(); true }
-        if (SoundService.on) menu.add(R.string.sound_stop).setOnMenuItemClickListener { SoundService.stop(this@MainActivity); true }
-        else menu.add(R.string.sound).setOnMenuItemClickListener { sound(); true }
-        menu.add(R.string.ai_usage).setOnMenuItemClickListener { laptop.send("ai usage"); true }
-        menu.add(R.string.repair).setOnMenuItemClickListener { show(true); true }
-        menu.add(R.string.clear).setOnMenuItemClickListener {
-            store.clear(); true
-        }
-        menu.add(R.string.phones).setOnMenuItemClickListener { phones(); true }
-        menu.add(R.string.forget).setOnMenuItemClickListener { forget(); true }
-        show()
+    override fun share(on: Boolean) {
+        Share.setAuto(this, on)
+        // Android tells only apps with this permission that headphones connected.
+        if (on && Build.VERSION.SDK_INT >= 31) allow.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
     }
 
-    /** Android's own switch for reading notifications. Without it the laptop does not hear about alarms. */
-    private fun alarms() {
-        AlertDialog.Builder(this).setTitle(R.string.alarms).setMessage(R.string.alarms_text)
-            .setPositiveButton(R.string.open_settings) { _, _ -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-            .setNegativeButton(R.string.cancel, null).show()
+    override fun mic() { if (SoundService.on) SoundService.stop(this) else record(false) }
+
+    private fun record(apps: Boolean) {
+        // Turning the phone meanwhile makes a new screen, which must not fall back to the microphone.
+        store["record"] = if (apps) "apps" else "mic"
+        if (CallReceiver.allowed(this, Manifest.permission.RECORD_AUDIO)) capture() else micAllowed.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
     }
 
-    /** Asked every time, also when the laptop wished for it. */
-    private fun sound() {
-        if (SoundService.on) return Toast.makeText(this, R.string.sound_on, Toast.LENGTH_LONG).show()
-        val which = arrayOf(getString(R.string.sound_mic), getString(R.string.sound_apps))
-        AlertDialog.Builder(this).setTitle(getString(R.string.sound_q, store.laptop?.getString("name")))
-            .setItems(which) { _, i ->
-                apps = i == 1
-                if (CallReceiver.allowed(this, Manifest.permission.RECORD_AUDIO)) capture()
-                else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), if (apps) 8 else 7)
-            }.setNegativeButton(R.string.cancel, null).show()
-    }
-
-    private var apps = false
+    private val micAllowed = registerForActivityResult(RequestMultiplePermissions()) { if (it.values.all { ok -> ok } && it.isNotEmpty()) capture() else toast(getString(R.string.sound_denied)) }
 
     private fun capture() {
-        if (!apps) return SoundService.start(this)
-        @Suppress("DEPRECATION")
-        startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 6)
+        if (store["record"] != "apps") return SoundService.start(this)
+        projection.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
     }
 
-    override fun onRequestPermissionsResult(request: Int, names: Array<out String>, results: IntArray) {
-        if (request != 7 && request != 8) return
-        // Turning the phone meanwhile makes a new screen, which must not fall back to the microphone.
-        apps = request == 8
-        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) capture()
-        else Toast.makeText(this, R.string.sound_denied, Toast.LENGTH_LONG).show()
+    private val projection = registerForActivityResult(StartActivityForResult()) { r -> r.data?.takeIf { _ -> r.resultCode == RESULT_OK }?.let { SoundService.start(this, r.resultCode, it) } }
+
+    // ---- The lock
+
+    private var left = 0L
+
+    /** Nothing of the conversation shows in the list of recent apps while the lock is on. */
+    private fun shade() {
+        val on = store["lock"] == "1"
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!on)
+        else if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
-    private fun calls() {
-        if (CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }) return Toast.makeText(this, R.string.calls_on, Toast.LENGTH_LONG).show()
-        AlertDialog.Builder(this).setTitle(R.string.calls).setMessage(R.string.calls_text)
-            .setPositiveButton(R.string.next) { _, _ -> requestPermissions(CallReceiver.NEEDED, 5) }
-            .setNegativeButton(R.string.cancel, null).show()
+    private fun unlock(then: () -> Unit) {
+        val prompt = BiometricPrompt.Builder(this).setTitle("LinkAgent").setSubtitle("Your laptop is behind this")
+            .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL).build()
+        prompt.authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(r: BiometricPrompt.AuthenticationResult) = then()
+            override fun onAuthenticationError(code: Int, why: CharSequence) {
+                // Without a screen lock on the phone there is nothing to ask for, and nobody must be locked out by that.
+                if (code == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL || code == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS) {
+                    store["lock"] = null; view.locked = false; refresh(); toast("Set a screen lock on this phone first.")
+                }
+            }
+        })
     }
 
-    private fun forget() {
-        AlertDialog.Builder(this).setMessage(getString(R.string.forget_q, store.laptop?.getString("name")))
-            .setPositiveButton(R.string.forget_yes) { _, _ -> store.laptop = null; Reminders.get(this).clear(); SyncJob.schedule(this); show(true) }
-            .setNegativeButton(R.string.cancel, null).show()
+    // ---- Coming and going
+
+    override fun onStart() {
+        super.onStart()
+        if (store["lock"] == "1" && left > 0 && SystemClock.elapsedRealtime() - left > 30_000) view.locked = true
+        store.visible = true
+        talk.watch()
+        laptop.offered = { o -> runOnUiThread { offered(o) } }
+        if (view.locked) unlock { view.locked = false }
+        if (store.laptop != null) check()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refresh()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        left = SystemClock.elapsedRealtime()
+        store.visible = false
+        talk.leave()
+        laptop.offered = null
+        if (!isChangingConfigurations && talk.way == Way.LOCAL) WatchService.start(this)
+    }
+
+    private fun check() = Laptop.pool.execute {
+        Reminders.get(this).ring()
+        // Mail, reminders and offered files. The conversation itself comes with Talk.
+        runCatching { laptop.check() }.onFailure { Log.w("LinkAgent", "check: $it") }
+        SyncJob.schedule(this)
+        PhotoJob.schedule(this)
+        runCatching { PushReceiver.register(this) }.onFailure { Log.w("LinkAgent", "push: $it") }
+        runCatching { Apps.tell(this) }.onFailure { Log.w("LinkAgent", "apps: $it") }
     }
 
     companion object {
         const val TYPE = "app.linkagent.TYPE"
         const val LISTEN = "app.linkagent.LISTEN"
         const val SPEAK = "app.linkagent.SPEAK"
-    }
-
-    private val rows = object : BaseAdapter() {
-        override fun getCount() = entries.size
-        override fun getItem(i: Int) = entries[i]
-        override fun getItemId(i: Int) = i.toLong()
-        override fun isEnabled(i: Int) = entries[i].open
-        override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-            val v = old ?: layoutInflater.inflate(R.layout.row, parent, false)
-            val e = entries[i]
-            val time = DateUtils.formatDateTime(this@MainActivity, e.at, DateUtils.FORMAT_SHOW_TIME)
-            v.findViewById<TextView>(R.id.said).text = "$time  ${e.said}"
-            v.findViewById<TextView>(R.id.answer).apply {
-                text = e.answer
-                setTextColor(getColor(if (e.waiting) R.color.soft else if (e.ok) R.color.text else R.color.bad))
-            }
-            return v
-        }
+        const val DOWNLOADS = "app.linkagent.DOWNLOADS"
     }
 }

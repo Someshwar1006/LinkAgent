@@ -265,6 +265,12 @@ pub enum ToLaptop {
         #[serde(default)]
         id: String,
     },
+    /// Pauses, resumes or cancels a job in the laptop's list.
+    Job {
+        id: String,
+        job: String,
+        act: chat::JobAct,
+    },
     /// A change to the reminders. Answered with a Result.
     Rem { id: String, change: Change },
     /// Asks for the reminders.
@@ -280,7 +286,16 @@ pub enum ToLaptop {
     /// Text for the laptop's clipboard.
     Clip { id: String, text: String },
     /// Part of a file for the laptop, in order. Files only travel over the local network, never through the relay.
-    Put { id: String, name: String, size: u64, at: u64, data: String },
+    Put {
+        id: String,
+        name: String,
+        size: u64,
+        at: u64,
+        data: String,
+        /// "photo" for a new picture that the phone sends by itself.
+        #[serde(default)]
+        kind: String,
+    },
     /// Asks for the part of an offered file that starts at `at`.
     Get { id: String, at: u64 },
     /// An alarm rings on the phone, or the phone rings to be found. Over the local network the answer is held back
@@ -291,10 +306,34 @@ pub enum ToLaptop {
         #[serde(default)]
         kind: Kind,
         snooze: bool,
+        /// Whether the laptop's music pauses for a call.
+        #[serde(default = "yes")]
+        pause: bool,
     },
     /// Starts live sound on this connection. After "ok" the phone only sends sound frames, see `SOUND`.
     /// Only over the local network.
     Sound { id: String, name: String, channels: u8 },
+    /// Starts the other direction: after "ok" the laptop only sends sound frames, with its own sound as samples.
+    /// Only over the local network.
+    Hear { id: String },
+    /// A notification on the phone, to show it here too. Only over the local network. The same id replaces it.
+    Note {
+        id: String,
+        /// The app's package name.
+        app: String,
+        name: String,
+        title: String,
+        text: String,
+        /// It takes a written answer.
+        reply: bool,
+        /// A one-time code found in it.
+        #[serde(default)]
+        code: Option<String>,
+    },
+    /// That notification is gone from the phone.
+    Gone { id: String },
+    /// Part of the list of the phone's apps, in order. Only over the local network.
+    Apps { id: String, first: bool, last: bool, list: Vec<PhoneApp> },
     /// That ringing has ended.
     Quiet { id: String },
     /// Something to show on the laptop, such as how an Act went.
@@ -327,6 +366,19 @@ pub enum Kind {
     Sound,
 }
 
+fn yes() -> bool {
+    true
+}
+
+/// An app on the phone, with its icon as WebP in Base64.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhoneApp {
+    pub package: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+}
+
 /// What a phone can be told to do.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -347,6 +399,10 @@ pub enum PhoneAct {
     Listen,
     /// Ends the live sound.
     Unlisten,
+    /// Answers the message in a notification.
+    Reply,
+    /// Removes a notification.
+    Dismiss,
 }
 
 /// A file the laptop has for a phone.

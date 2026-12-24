@@ -56,6 +56,7 @@ class SoundService : Service() {
             val recorder = recorder(channels)
             val (from, to) = ParcelFileDescriptor.createPipe().let { it[0] to it[1] }
             Thread({ send(recorder, channels, to) }, "sound").start()
+            if (consent != null) { Share.toLaptop = true; Share.silence(this, true) }
             Laptop.pool.execute {
                 val said = runCatching { Laptop.get(this).sound(name, channels, from) }.getOrElse { it.message ?: "$it" }
                 live = false
@@ -71,6 +72,8 @@ class SoundService : Service() {
     private fun end(said: String?) = Handler(Looper.getMainLooper()).post {
         projection?.stop()
         if (running === this) running = null
+        Share.toLaptop = false
+        Share.silence(this, false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         // The user may be looking elsewhere, and silence alone does not say why.
@@ -84,7 +87,7 @@ class SoundService : Service() {
 
     private fun note(name: String): Notification {
         getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel("sound", getString(R.string.sound), NotificationManager.IMPORTANCE_LOW))
+            .createNotificationChannel(NotificationChannel("sound", getString(R.string.channel_sound), NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 7, Intent(this, SoundService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, "sound").setSmallIcon(R.drawable.ic_mic).setColor(getColor(R.color.accent))
             .setContentTitle(getString(R.string.sound_live, Store.get(this).laptop?.getString("name"))).setContentText(name).setOngoing(true)
@@ -126,6 +129,13 @@ class SoundService : Service() {
                 while (live) {
                     val n = recorder.read(pcm, 0, pcm.size)
                     if (n <= 0) throw IOException("The microphone stopped ($n).")
+                    // The "Phone" slider. The laptop's own volume stays as it is.
+                    val g = Share.sent
+                    if (channels == 2 && g < 1f) for (k in 0 until n - 1 step 2) {
+                        val v = (((pcm[k + 1].toInt() shl 8) or (pcm[k].toInt() and 255)) * g).toInt()
+                        pcm[k] = v.toByte()
+                        pcm[k + 1] = (v shr 8).toByte()
+                    }
                     val i = c.dequeueInputBuffer(20_000)
                     if (i >= 0) {
                         c.getInputBuffer(i)!!.put(pcm, 0, n)

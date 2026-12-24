@@ -1,10 +1,12 @@
 //! The background process. It sleeps until the socket, the reminder timer or D-Bus wakes it.
 use crate::agent::{Agent, Answer, Next, Reply, Request, CHAT};
+use crate::apps::App;
 use crate::bus::{self, Wish};
 use crate::chat::{button, Chat};
 use crate::devices::Device;
 use crate::jobs::{self, describe, Event, Jobs};
 use crate::lan::{host_name, Config, Lan, Msg};
+use crate::mirror::{Note, PhoneApps};
 use crate::paths::Paths;
 use crate::relay::{Relay, Setup};
 use crate::reminders::pretty;
@@ -13,7 +15,7 @@ use crate::transfer::Transfers;
 use futures_util::StreamExt;
 use jiff::Zoned;
 use linkagent_core::chat::{Button, Card, Job as Task, JobAct, Laptop, Line, News, Order, Phase, Phone, State};
-use linkagent_core::intent::Power;
+use linkagent_core::intent::{Media, Power};
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
 use linkagent_core::{unhex, Kind, PhoneAct, ToLaptop, ToPhone};
@@ -135,6 +137,8 @@ enum Press {
     Button(u32, String),
     /// With the reason: 2 means the user closed it.
     Closed(u32, u32),
+    /// The user wrote an answer into it. Only KDE has this.
+    Replied(u32, String),
 }
 
 async fn press(s: &mut Option<MessageStream>) -> Option<Press> {
@@ -147,6 +151,7 @@ async fn press(s: &mut Option<MessageStream>) -> Option<Press> {
     let h = msg.header();
     match h.member()?.as_str() {
         "ActionInvoked" => msg.body().deserialize::<(u32, String)>().ok().map(|(i, a)| Press::Button(i, a)),
+        "NotificationReplied" => msg.body().deserialize::<(u32, String)>().ok().map(|(i, t)| Press::Replied(i, t)),
         "NotificationClosed" => msg.body().deserialize::<(u32, u32)>().ok().map(|(i, r)| Press::Closed(i, r)),
         _ => None,
     }
@@ -227,6 +232,8 @@ struct Ring {
     todo: Option<ToPhone>,
     /// Ends live sound.
     stop: Option<Rc<Notify>>,
+    /// The live sound goes to the phone, not from it.
+    out: bool,
     at: i64,
 }
 
@@ -264,6 +271,10 @@ fn pressed(button: &str) -> PhoneAct {
     }
 }
 
+/// How many of the phone's pictures the widget shows.
+const PHOTOS: usize = 8;
+/// The music goes on this long after a call.
+const AFTER_CALL: Duration = Duration::from_secs(3);
 /// Late news about ringing helps nobody.
 const RING_TTL: i64 = 120;
 
@@ -347,6 +358,13 @@ struct Phones {
     shared_rev: i64,
     files: Transfers,
     rings: Vec<Ring>,
+    /// The phone's notifications that are on the screen here.
+    notes: Vec<Note>,
+    apps: PhoneApps,
+    /// The newest pictures from the phone.
+    photos: Vec<std::path::PathBuf>,
+    /// The music was paused for a call. It goes on at this time, once that is known.
+    paused: Option<Option<tokio::time::Instant>>,
 }
 
 fn act(what: PhoneAct, ring: &str) -> ToPhone {
@@ -374,9 +392,12 @@ impl Phones {
         let source = d.source();
         let short = |s: &str| s.chars().filter(|c| !c.is_control()).take(200).collect::<String>();
         match m {
-            ToLaptop::Ringing { id, name, kind, snooze } => {
+            ToLaptop::Ringing { id, name, kind, snooze, pause } => {
                 let mut i = self.rings.iter().position(|r| r.device.id == d.id && r.id == id);
                 if i.is_none() && self.rings.len() < 10 && self.first(d, &id) {
+                    if matches!(kind, Kind::Call | Kind::Talking) {
+                        self.hold_music(pause).await;
+                    }
                     let name = short(&name);
                     let buttons: &[&str] = match kind {
                         Kind::Alarm if snooze => &["stop", "Stop", "snooze", "Snooze"],
@@ -410,6 +431,7 @@ impl Phones {
                         hold: None,
                         todo: None,
                         stop: None,
+                        out: false,
                         at: now,
                     });
                 }
@@ -427,6 +449,10 @@ impl Phones {
                 if let Some(i) = self.rings.iter().position(|r| r.device.id == d.id && r.id == id) {
                     let r = self.rings.remove(i);
                     self.agent.exec.close(r.note).await;
+                    if matches!(r.kind, Kind::Call | Kind::Talking) && self.paused.is_some() {
+                        // An answered call starts to talk right after it stopped ringing.
+                        self.paused = Some(Some(tokio::time::Instant::now() + AFTER_CALL));
+                    }
                     let how = match r.kind {
                         Kind::Talking => format!("call with {} ended after {} min", r.name, (now - r.at) / 60),
                         _ => format!("{} stopped", r.name),
@@ -455,9 +481,7 @@ impl Phones {
 
     /// A phone wants to play live sound here. The notification stays as long as it does.
     async fn sound(&mut self, d: Device, id: String, name: String) -> Result<Rc<Notify>, String> {
-        if self.rings.iter().any(|r| r.kind == Kind::Sound) {
-            return Err("The laptop already plays sound from a phone.".into());
-        }
+        self.one_sound(&d)?;
         let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
         let title = format!("Playing sound from {}", d.name);
         let note = self.agent.exec.notify(&title, &name, &["unlisten", "Stop"], true).await?;
@@ -474,19 +498,171 @@ impl Phones {
             hold: None,
             todo: None,
             stop: Some(stop.clone()),
+            out: false,
             at,
         });
+        self.chat.touch();
         Ok(stop)
     }
 
+    /// Live sound goes one way at a time, or the two would feed each other. The same phone may change its mind.
+    fn one_sound(&mut self, d: &Device) -> Result<(), String> {
+        for r in self.rings.iter().filter(|r| r.kind == Kind::Sound) {
+            if r.device.id != d.id {
+                return Err(format!("The laptop already shares sound with {}.", r.device.name));
+            }
+            if let Some(s) = &r.stop {
+                s.notify_one();
+            }
+        }
+        Ok(())
+    }
+
+    /// A phone wants to hear this laptop. No notification: the desktop shows an output with the phone's name on it.
+    fn hear(&mut self, d: Device, id: String) -> Result<Rc<Notify>, String> {
+        self.one_sound(&d)?;
+        self.agent.log(&d.source(), "live sound", true, "the phone plays this laptop's sound");
+        let stop = Rc::new(Notify::new());
+        self.rings.push(Ring {
+            device: d,
+            id,
+            kind: Kind::Sound,
+            name: "This laptop".into(),
+            snooze: false,
+            note: 0,
+            hold: None,
+            todo: None,
+            stop: Some(stop.clone()),
+            out: true,
+            at: Zoned::now().timestamp().as_second(),
+        });
+        self.chat.touch();
+        Ok(stop)
+    }
+
+    /// Pauses the music when a call comes in.
+    async fn hold_music(&mut self, pause: bool) {
+        if let Some(until) = &mut self.paused {
+            *until = None;
+            return;
+        }
+        if !pause {
+            return;
+        }
+        // A player that hangs must not keep the call from showing.
+        let r = tokio::time::timeout(Duration::from_millis(1500), self.agent.exec.media(Media::Pause)).await;
+        if matches!(r, Ok(Ok(m)) if !m.starts_with("Nothing")) {
+            self.agent.log("calls", "pause the music for a call", true, "");
+            self.paused = Some(None);
+        }
+    }
+
+    /// A notification of the phone, shown here with the app's own icon.
+    async fn note(&mut self, d: &Device, m: ToLaptop) -> Result<(), String> {
+        let ToLaptop::Note { id, app, name, title, text, reply, code } = m else { unreachable!("only notes come here") };
+        let short = |s: &str, n| s.chars().filter(|c| !c.is_control() || *c == '\n').take(n).collect::<String>().trim().to_string();
+        let (name, mut title, text) = (short(&name, 60).replace('\n', " "), short(&title, 120).replace('\n', " "), short(&text, 1000));
+        if id.is_empty() || id.len() > 64 {
+            return Err("That notification has no valid id.".into());
+        }
+        if title.is_empty() {
+            title.clone_from(&name);
+        }
+        let code = code.filter(|c| (4..=10).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let copy = code.as_ref().map(|c| format!("Copy {c}"));
+        let mut buttons = vec!["default", "Open"];
+        if let Some(c) = &copy {
+            buttons.extend(["code", c]);
+        }
+        if reply {
+            buttons.extend(["inline-reply", "Reply"]);
+        }
+        buttons.extend(["open", "Open here"]);
+        let old = self.notes.iter().position(|n| n.device == d.id && n.id == id).map(|i| self.notes.remove(i).number);
+        let icon = self.apps.icon(&app);
+        let number = self.agent.exec.phone_note(old.unwrap_or(0), &name, &title, &text, &buttons, icon.as_deref()).await?;
+        // The desktop forgets old ones too.
+        if self.notes.len() >= 50 {
+            self.notes.remove(0);
+        }
+        self.notes.push(Note { number, device: d.id.clone(), id, app, name, code });
+        Ok(())
+    }
+
+    /// Something was done with a notification on the desktop. Gives it back if it is not one of the phone's.
+    async fn noted(&mut self, b: Press) -> Option<Press> {
+        let (Press::Button(number, _) | Press::Closed(number, _) | Press::Replied(number, _)) = &b;
+        let Some(i) = self.notes.iter().position(|n| n.number == *number) else { return Some(b) };
+        // One that only left the screen by itself is still in the desktop's list, where its buttons work.
+        if matches!(b, Press::Closed(_, 1)) {
+            return None;
+        }
+        let n = self.notes.remove(i);
+        let r = match b {
+            Press::Replied(_, text) => {
+                let text: String = text.trim().chars().take(MAX_TEXT).collect();
+                if text.is_empty() {
+                    return None;
+                }
+                let r = match self.heard.get(&n.device).is_some_and(|(t, _)| t.elapsed() < HERE) {
+                    true => {
+                        self.order(&n.device, PhoneAct::Reply, &n.id, &text);
+                        Ok(())
+                    }
+                    false => Err(format!("The phone does not listen right now, so this was not sent:\n{text}")),
+                };
+                self.agent.log("notification", &format!("answer in {}", n.name), r.is_ok(), "");
+                r
+            }
+            Press::Button(_, a) if a == "code" => {
+                let r = self.agent.exec.set_clipboard(n.code.as_deref().unwrap_or_default()).await;
+                self.agent.log("notification", "copy a code", r.is_ok(), "");
+                r.map(|_| ())
+            }
+            Press::Button(..) => {
+                let app = App::new(n.name.clone(), vec![self.bin(), "app".into(), n.app.clone()]);
+                self.agent.exec.open(&app).map(|_| ())
+            }
+            Press::Closed(_, 2) => {
+                self.order(&n.device, PhoneAct::Dismiss, &n.id, "");
+                Ok(())
+            }
+            Press::Closed(..) => Ok(()),
+        };
+        if let Err(e) = r {
+            if let Err(e) = self.agent.exec.notify(&n.name, &e, &[], false).await {
+                eprintln!("{e}");
+            }
+        }
+        None
+    }
+
+    fn bin(&self) -> String {
+        self.agent.paths.root.join("linkagent").display().to_string()
+    }
+
+    /// For a phone that listens: it goes along with the next news.
+    fn order(&mut self, device: &str, act: PhoneAct, ring: &str, text: &str) {
+        let at = Zoned::now().timestamp().as_second();
+        let o = Order { id: self.new_id(), act, ring: ring.into(), text: text.into() };
+        self.orders.push((device.into(), at, o));
+        self.chat.touch();
+    }
+
     async fn sound_over(&mut self, d: Device, id: String, why: String) {
+        let mut out = false;
         if let Some(i) = self.rings.iter().position(|r| r.device.id == d.id && r.id == id) {
-            let note = self.rings.remove(i).note;
-            self.agent.exec.close(note).await;
+            let r = self.rings.remove(i);
+            out = r.out;
+            if !out {
+                self.agent.exec.close(r.note).await;
+            }
+            self.chat.touch();
         }
         self.agent.log(&d.source(), "live sound", true, &why);
         if !why.starts_with("Stopped") {
-            if let Err(e) = self.agent.exec.notify(&format!("Sound from {} ended", d.name), &why, &[], false).await {
+            let title = if out { format!("{} stopped playing this laptop's sound", d.name) } else { format!("Sound from {} ended", d.name) };
+            if let Err(e) = self.agent.exec.notify(&title, &why, &[], false).await {
                 eprintln!("{e}");
             }
         }
@@ -546,17 +722,13 @@ impl Phones {
             return fail("No phone has reported a call.");
         }
         if what == PhoneAct::Unlisten {
-            return fail("No sound from a phone is playing.");
+            return fail("No sound is shared right now.");
         }
         let near: Vec<&Device> = list.iter().filter(|d| self.follows.iter().any(|f| f.device.id == d.id)).collect();
         if !near.is_empty() {
-            let at = Zoned::now().timestamp().as_second();
-            for d in &near {
-                let ToPhone::Act { id, act, ring } = act(what, "") else { unreachable!() };
-                self.orders.push((d.id.clone(), at, Order { id, act, ring }));
-            }
-            self.chat.touch();
             let names = near.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+            let near: Vec<String> = near.iter().map(|d| d.id.clone()).collect();
+            near.iter().for_each(|d| self.order(d, what, "", ""));
             let msg = match what {
                 PhoneAct::Find => format!("{names} is ringing at full volume. It stops when you pick it up."),
                 PhoneAct::Listen => format!("Asked {names}. Somebody has to allow it there each time."),
@@ -957,6 +1129,7 @@ impl Phones {
         self.orders.retain(|(_, at, _)| *at > now - RING_TTL);
         let mine = |(d, _, o): &(String, i64, Order)| (d == device).then(|| o.clone());
         n.orders = self.orders.iter().filter_map(mine).collect();
+        n.files = !device.is_empty() && !self.files.offers(device, now).is_empty();
         self.orders.retain(|(d, ..)| d != device);
         // The newest lines are the ones to keep if it is too much.
         while n.lines.len() > 1 && serde_json::to_vec(&n).map_or(0, |v| v.len()) > most {
@@ -1016,10 +1189,22 @@ impl Phones {
                         serde_json::json!({"name": d.name, "here": here, "battery": p.battery, "charging": p.charging})
                     })
                     .collect();
-                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected"});
+                let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);
+                let sound = sound.map(|r| serde_json::json!({"phone": r.device.name, "name": r.name, "out": r.out}));
+                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound});
                 let _ = back.send(all.to_string());
                 if since == 0 {
                     self.glance();
+                }
+            }
+            Wish::Apps(back) => drop(back.send(self.apps.list())),
+            Wish::App(package) => {
+                let app = App::new(self.apps.name(&package).unwrap_or_default(), vec![self.bin(), "app".into(), package]);
+                if app.name.is_empty() {
+                    return;
+                }
+                if let Err(e) = self.agent.exec.open(&app) {
+                    self.announce(&e, State::Failed, None, Vec::new());
                 }
             }
             Wish::Say(text) if text.trim().is_empty() || text.len() > MAX_TEXT => {}
@@ -1103,8 +1288,14 @@ impl Phones {
                 }
                 (id, true, String::new())
             }
-            ToLaptop::Put { id, name, size, at, data } => match self.files.put(&d.id, &id, &name, size, at, &data, now) {
+            ToLaptop::Put { id, name, size, at, data, kind } => match self.files.put_as(kind == "photo", &d.id, &id, &name, size, at, &data, now) {
                 Ok(None) => (id, true, String::new()),
+                Ok(Some(p)) if kind == "photo" => {
+                    let msg = format!("Saved on the laptop as {}", p.strip_prefix(&self.agent.paths.root).unwrap_or(&p).display());
+                    self.photos = self.files.photos(PHOTOS);
+                    self.chat.touch();
+                    (id, true, msg)
+                }
                 Ok(Some(p)) => {
                     let p = p.strip_prefix(&self.agent.paths.root).unwrap_or(&p).display().to_string();
                     let msg = format!("Saved on the laptop as {p}");
@@ -1122,6 +1313,28 @@ impl Phones {
             _ => unreachable!("only parts of files come here"),
         };
         ToPhone::Result { id, ok, msg, ask: None }
+    }
+
+    /// What the laptop shows of the phone: its notifications and its apps.
+    async fn mirrored(&mut self, d: &Device, m: ToLaptop) -> (String, Result<(), String>) {
+        match m {
+            ToLaptop::Gone { id } => {
+                if let Some(i) = self.notes.iter().position(|n| n.device == d.id && n.id == id) {
+                    let n = self.notes.remove(i).number;
+                    self.agent.exec.close(n).await;
+                }
+                (id, Ok(()))
+            }
+            ToLaptop::Apps { id, first, last, list } => {
+                let r = self.apps.take(first, last, list);
+                if let Ok(Some(n)) = r {
+                    self.agent.log(&d.source(), "phone apps", true, &format!("{n} apps are in the menu under Phone"));
+                }
+                (id, r.map(|_| ()))
+            }
+            ToLaptop::Note { ref id, .. } => (id.clone(), self.note(d, m).await),
+            _ => unreachable!("only these come here"),
+        }
     }
 
     /// Offers a file to all phones, or the one named. They are told through the relay if there is one.
@@ -1146,6 +1359,8 @@ impl Phones {
         };
         let (ok, msg) = r.map_or_else(|e| (false, e), |m| (true, m));
         self.agent.log("cli", "send a file", ok, &msg);
+        // A phone that listens hears of it at once.
+        self.chat.touch();
         Reply { ask: None, ok, msg }
     }
 
@@ -1170,7 +1385,11 @@ impl Phones {
             }
             ToLaptop::Chat { id, since, wait, phone } => {
                 if letter.is_none() {
-                    self.heard.insert(d.id.clone(), (Instant::now(), phone.clone()));
+                    let was = self.heard.insert(d.id.clone(), (Instant::now(), phone.clone()));
+                    if was.is_none_or(|(t, p)| t.elapsed() > HERE || p != phone) {
+                        // The widget shows it.
+                        self.chat.touch();
+                    }
                 }
                 match back(id.clone()) {
                     // The next turn of the loop answers if there is news already.
@@ -1190,9 +1409,23 @@ impl Phones {
                 let m = self.picture(id.clone(), &name, at);
                 return self.reply(back(id), m);
             }
+            ToLaptop::Job { id, job, act } => {
+                // Doing it twice does no harm, so it needs no protection against that. But not from yesterday's mail.
+                let r = if age(self.ttl) == Age::Fresh { self.job(&job, act).await } else { Err("That came too late.".into()) };
+                let (ok, msg) = r.map_or_else(|e| (false, e), |()| (true, String::new()));
+                return self.reply(back(id.clone()), ToPhone::Result { id, ok, msg, ask: None });
+            }
+            m @ (ToLaptop::Note { .. } | ToLaptop::Gone { .. } | ToLaptop::Apps { .. }) => {
+                if letter.is_some() {
+                    return self.reply(back(String::new()), ToPhone::Refused { why: "That only goes over the local network.".into() });
+                }
+                let (id, r) = self.mirrored(d, m).await;
+                let (ok, msg) = r.map_or_else(|e| (false, e), |()| (true, String::new()));
+                return self.reply(back(id.clone()), ToPhone::Result { id, ok, msg, ask: None });
+            }
             ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. } => unreachable!("goes to ringing()"),
             // Only means something at the start of a direct connection.
-            ToLaptop::Sound { .. } => {
+            ToLaptop::Sound { .. } | ToLaptop::Hear { .. } => {
                 return self
                     .reply(back(String::new()), ToPhone::Refused { why: "Sound only goes over the local network.".into() })
             }
@@ -1433,7 +1666,12 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let agent = Rc::new(Agent::new(paths)?);
     let files = Transfers::new(agent.paths.root.join("data/received"));
     let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
+    let apps = PhoneApps::new(&agent.paths.root, agent.exec.dry);
     let mut p = Phones {
+        photos: files.photos(PHOTOS),
+        apps,
+        notes: Vec::new(),
+        paused: None,
         agent,
         jobs: Jobs::default(),
         desk: String::new(),
@@ -1476,12 +1714,12 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         p.stay_awake().await;
         p.next_look();
         p.spread().await;
-        if presses.is_none() && !p.rings.is_empty() {
+        if presses.is_none() && !(p.rings.is_empty() && p.notes.is_empty()) {
             if let Ok(b) = p.agent.exec.bus().await {
                 presses = signals(&b).await.ok();
             }
         }
-        let (look, going) = (p.look, p.going);
+        let (look, going, music) = (p.look, p.going, p.paused.flatten());
         let Phones { agent, lan, shown, rung, .. } = &mut p;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
@@ -1545,6 +1783,11 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     p.announce(&e, State::Failed, None, Vec::new());
                 }
             }
+            _ = tokio::time::sleep_until(music.unwrap_or_else(tokio::time::Instant::now)), if music.is_some() => {
+                p.paused = None;
+                let _ = tokio::time::timeout(Duration::from_millis(1500), p.agent.exec.media(Media::Play)).await;
+                p.agent.log("calls", "the music goes on", true, "");
+            }
             Some(w) = wishes.recv() => p.wish(w).await,
             Some(msg) = rx.recv() => {
                 let (req, source, back) = match msg {
@@ -1603,6 +1846,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         let _ = back.send(p.sound(d, id, name).await);
                         continue;
                     }
+                    Msg::Hear(d, id, back) => {
+                        let _ = back.send(p.hear(d, id));
+                        continue;
+                    }
                     Msg::SoundOver(d, id, why) => {
                         p.sound_over(d, id, why).await;
                         continue;
@@ -1643,6 +1890,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 }
             }
             b = press(&mut presses) => {
+                let b = match b {
+                    Some(b) => p.noted(b).await,
+                    None => None,
+                };
                 if let Some(Press::Button(n, a)) = &b {
                     if let Some(i) = p.rings.iter().position(|r| r.note == *n) {
                         p.decide(i, pressed(a));
@@ -1657,7 +1908,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         p.shown.remove(&n);
                         continue;
                     }
-                    None => continue,
+                    Some(Press::Replied(..)) | None => continue,
                 };
                 let Some(s) = p.shown.remove(&n) else { continue };
                 let now = Zoned::now();

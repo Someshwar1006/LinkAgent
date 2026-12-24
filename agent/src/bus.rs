@@ -22,6 +22,10 @@ pub enum Wish {
     /// KDE's jobs, from the program with this name on the bus.
     Jobs(String, String),
     Job(String, JobAct),
+    /// The phone's apps, as a list in JSON.
+    Apps(oneshot::Sender<String>),
+    /// Show this app of the phone in a window.
+    App(String),
 }
 
 struct Service(mpsc::Sender<Wish>);
@@ -69,6 +73,16 @@ impl Service {
             _ => return Err(fdo::Error::InvalidArgs("pause, resume or cancel".into())),
         };
         self.0.send(Wish::Job(id, what)).await.map_err(gone)
+    }
+
+    async fn apps(&self) -> fdo::Result<String> {
+        let (tx, rx) = oneshot::channel();
+        self.0.send(Wish::Apps(tx)).await.map_err(gone)?;
+        rx.await.map_err(gone)
+    }
+
+    async fn open_app(&self, package: String) -> fdo::Result<()> {
+        self.0.send(Wish::App(package)).await.map_err(gone)
     }
 
     /// Something is new: ask for the state.

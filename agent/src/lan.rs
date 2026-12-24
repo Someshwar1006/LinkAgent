@@ -3,7 +3,7 @@ use crate::agent::{Reply, Request};
 use crate::devices::{Device, Devices};
 use crate::paths::{append, Paths};
 use crate::relay;
-use crate::sound::Player;
+use crate::sound::{Player, Tap};
 use jiff::Zoned;
 use linkagent_core::chat::News;
 use linkagent_core::{
@@ -73,6 +73,8 @@ pub enum Msg {
     Paired(Device),
     /// A phone wants to play live sound: its id, what it is. The answer is how to tell that it was stopped here.
     Sound(Device, String, String, oneshot::Sender<Result<Rc<Notify>, String>>),
+    /// A phone wants to hear this laptop. Ends with SoundOver as well.
+    Hear(Device, String, oneshot::Sender<Result<Rc<Notify>, String>>),
     SoundOver(Device, String, String),
     /// A sealed message from the relay: its number there, the claimed sender, the content.
     Mail(u64, String, Vec<u8>),
@@ -106,6 +108,8 @@ pub struct Shared {
     port: Cell<u16>,
     ttl: i64,
     dry: bool,
+    /// Held while the laptop's own sound goes to a phone.
+    tap: tokio::sync::Mutex<()>,
 }
 
 pub struct Lan {
@@ -165,6 +169,7 @@ impl Lan {
             port: Cell::new(config.lan_port),
             ttl: config.command_ttl,
             dry: std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1"),
+            tap: Default::default(),
         };
         Ok(Lan { shared: Rc::new(shared), listener: None, port: config.lan_port, announced: None, complained: false })
     }
@@ -360,16 +365,22 @@ impl Shared {
                 Ok(m) => m,
                 Err(e) => return self.failed(ip, &e.to_string()),
             };
-            if let (ToLaptop::Sound { id, name, channels }, Some(d)) = (&m, self.device(&key)) {
+            if let (ToLaptop::Sound { id, .. } | ToLaptop::Hear { id }, Some(d)) = (&m, self.device(&key)) {
                 let (otx, orx) = oneshot::channel();
-                let _ = tx.send(Msg::Sound(d.clone(), id.clone(), name.clone(), otx)).await;
+                let _ = tx
+                    .send(match &m {
+                        ToLaptop::Sound { name, .. } => Msg::Sound(d.clone(), id.clone(), name.clone(), otx),
+                        _ => Msg::Hear(d.clone(), id.clone(), otx),
+                    })
+                    .await;
                 let Ok(go) = orx.await else { return };
                 let (ok, msg) = go.as_ref().map_or_else(|e| (false, e.clone()), |_| (true, String::new()));
                 let told = tell(&mut s, &mut ch, &ToPhone::Result { id: id.clone(), ok, msg, ask: None }).await;
                 if let Ok(stop) = go {
-                    let why = match told {
-                        Ok(()) => self.sound(&mut s, &mut ch, &key, *channels, &stop).await,
-                        Err(e) => e,
+                    let why = match (told, &m) {
+                        (Ok(()), ToLaptop::Sound { channels, .. }) => self.sound(&mut s, &mut ch, &key, *channels, &stop).await,
+                        (Ok(()), _) => self.hear(&mut s, &mut ch, &key, &stop).await,
+                        (Err(e), _) => e,
                     };
                     let _ = tx.send(Msg::SoundOver(d, id.clone(), why)).await;
                 }
@@ -400,6 +411,48 @@ impl Shared {
                 let r = self.listen_to(s, ch, key, &mut player, stop).await;
                 player.finish().await;
                 r
+            }
+        };
+        if !told {
+            let m = ToPhone::Result { id: String::new(), ok, msg: why.clone(), ask: None };
+            let _ = timeout(HANDSHAKE, tell(s, ch, &m)).await;
+        }
+        why
+    }
+
+    /// Sends this laptop's sound until either side stops it. Returns how it ended.
+    async fn hear(&self, s: &mut TcpStream, ch: &mut Channel, key: &Key, stop: &Notify) -> String {
+        const LOST: &str = "The connection to the phone was lost.";
+        // An older one has to put the laptop's output back first.
+        let turn = timeout(Duration::from_secs(4), self.tap.lock()).await;
+        let (ok, why, told) = match if turn.is_ok() { Tap::start(self.dry).await } else { Err("The laptop is still busy with other sound.".into()) } {
+            Err(e) => (false, e, false),
+            Ok(mut tap) => {
+                let mut any = [0u8];
+                let r = loop {
+                    let piece = tokio::select! {
+                        p = tap.next() => p,
+                        _ = stop.notified() => break (true, "Stopped on the laptop.", false),
+                        // The phone only speaks to say that it has enough.
+                        r = s.peek(&mut any) => break match r {
+                            Ok(n) if n > 0 => (true, "Stopped on the phone.", true),
+                            _ => (false, LOST, true),
+                        },
+                    };
+                    let Some(piece) = piece else { break (false, "The laptop's sound system ended it.", false) };
+                    if self.device(key).is_none() {
+                        break (false, "This phone was removed.", true);
+                    }
+                    let mut plain = vec![SOUND; 1 + piece.len()];
+                    plain[1..].copy_from_slice(&piece);
+                    let Ok(sealed) = ch.seal_raw(&plain) else { break (false, LOST, true) };
+                    // Sound that is seconds late is worthless.
+                    if !matches!(timeout(Duration::from_secs(3), send(s, &sealed)).await, Ok(Ok(()))) {
+                        break (false, LOST, true);
+                    }
+                };
+                tap.finish().await;
+                (r.0, r.1.to_string(), r.2)
             }
         };
         if !told {

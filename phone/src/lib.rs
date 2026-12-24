@@ -69,6 +69,17 @@ enum Op {
         id: String,
         name: String,
         path: String,
+        #[serde(default)]
+        kind: String,
+    },
+    /// Plays the laptop's sound into a pipe, whose writing end now belongs to this call.
+    Hear {
+        key: String,
+        laptop: String,
+        addrs: Vec<String>,
+        port: u16,
+        id: String,
+        fd: i32,
     },
     /// Sends live sound from a pipe, whose reading end now belongs to this call. Returns when either side ends it.
     Stream {
@@ -190,6 +201,8 @@ fn run(op: Op) -> Result<Value, Error> {
                     json!({"state": "done", "ok": true, "name": name, "relay": relay, "addr": addr, "status": status, "offers": offers})
                 }
                 Ok(m @ ToPhone::Act { .. }) => json!({"state": "done", "ok": true, "act": m, "addr": addr}),
+                Ok(ToPhone::Chat { news, .. }) => json!({"state": "done", "ok": true, "chat": news, "addr": addr}),
+                Ok(ToPhone::Part { data, .. }) => json!({"state": "done", "ok": true, "data": data, "addr": addr}),
                 Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
                 Err(Error::Refused(why)) => state("refused", why),
@@ -201,11 +214,21 @@ fn run(op: Op) -> Result<Value, Error> {
             c.fetch(&id, size, &mut std::io::BufWriter::new(std::fs::File::create(path)?))?;
             state("done", "")
         }
-        Op::Put { key, laptop, addrs, port, id, name, path } => {
+        Op::Put { key, laptop, addrs, port, id, name, path, kind } => {
             let mut f = std::fs::File::open(path)?;
             let size = f.metadata()?.len();
             let mut c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
-            state("done", c.upload(&id, &name, size, &mut f)?)
+            state("done", c.upload(&id, &name, size, &mut f, &kind)?)
+        }
+        Op::Hear { key, laptop, addrs, port, id, fd } => {
+            use std::os::fd::FromRawFd;
+            if fd < 3 {
+                return Err(Error::Format("Bad pipe.".into()));
+            }
+            // SAFETY: the app detached this descriptor and gave it to us; nothing else closes it.
+            let mut to = unsafe { std::fs::File::from_raw_fd(fd) };
+            let c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+            state("done", c.hear(&id, &mut to)?.unwrap_or_default())
         }
         Op::Stream { key, laptop, addrs, port, id, name, channels, fd } => {
             use std::os::fd::FromRawFd;
@@ -326,6 +349,12 @@ mod tests {
         let broken = json!({"id": "a", "text": "x", "due": due, "rule": {"Interval": {"secs": 0}}});
         assert_eq!(v(json!({"op": "next", "r": broken, "due": due, "tz": ""}))["next"], Value::Null);
         // What the app sends and what the laptop reads are the same thing.
+        let msg = json!({"t": "do", "id": "x", "at": 1, "text": "volume 5", "chat": true});
+        assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Do { chat: true, .. }));
+        let msg = json!({"t": "chat", "id": "x", "since": 5, "wait": true, "phone": {"battery": 64, "charging": false}});
+        assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Chat { since: 5, wait: true, .. }));
+        let msg = json!({"t": "picture", "id": "x", "name": "a.jpg", "at": 0});
+        assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Picture { .. }));
         let msg = json!({"t": "rem", "id": "x", "change": {"op": "add", "r": daily["r"]}});
         assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Rem { .. }));
         let msg = json!({"t": "rem", "id": "x", "change": {"op": "snooze", "rid": "a", "due": 1, "until": 2}});

@@ -319,7 +319,7 @@ fn find_my_phone() {
     };
     assert_eq!(act(p.wait_for(|m| matches!(m, ToPhone::Act { .. }))), (PhoneAct::Find, String::new()));
     let ringing = p.sealed(
-        ToLaptop::Ringing { id: "f1".into(), name: "Find my phone".into(), kind: Default::default(), snooze: false },
+        ToLaptop::Ringing { id: "f1".into(), name: "Find my phone".into(), kind: Default::default(), snooze: false, pause: false },
         now(),
         60,
     );

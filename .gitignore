@@ -18,6 +18,7 @@ run/
 google-services.json
 local.properties
 .gradle/
+.kotlin/
 build/
 node_modules/
 .wrangler/

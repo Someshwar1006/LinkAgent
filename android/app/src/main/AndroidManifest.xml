@@ -19,12 +19,26 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Follows a running download on the same Wi-Fi after the app is left -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Plays the laptop's sound here -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Only asked for when sound is to be shared by itself: notice that headphones connect -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Only asked for when new photos are to go to the laptop -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Only for scanning the pairing code -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <!-- Names and icons of the apps, for the laptop's menu -->
+    <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent></queries>
     <application
         android:label="LinkAgent"
         android:icon="@mipmap/ic_launcher"
@@ -99,6 +113,27 @@
         </service>
         <!-- Runs only while sound is live -->
         <service android:name=".SoundService" android:exported="false" android:foregroundServiceType="microphone|mediaProjection" />
+        <service android:name=".HearService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service android:name=".WatchService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <receiver android:name=".ActReceiver" android:exported="false" />
+        <!-- Does nothing unless sharing sound by itself is switched on -->
+        <receiver android:name=".HeadphoneReceiver" android:exported="true" android:permission="android.permission.BLUETOOTH_PRIVILEGED">
+            <intent-filter><action android:name="android.bluetooth.device.action.ACL_CONNECTED" /></intent-filter>
+        </receiver>
+        <receiver android:name=".HomeWidget" android:exported="false" android:label="LinkAgent">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/home" />
+        </receiver>
+        <activity android:name=".DeskActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:excludeFromRecents="true" />
+        <service android:name=".DeskDream" android:exported="true" android:label="@string/dream" android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter><action android:name="android.service.dreams.DreamService" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
+            <meta-data android:name="android.service.dream" android:resource="@xml/dream" />
+        </service>
+        <service android:name=".ScenePaper" android:exported="true" android:label="@string/paper" android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter><action android:name="android.service.wallpaper.WallpaperService" /></intent-filter>
+            <meta-data android:name="android.service.wallpaper" android:resource="@xml/paper" />
+        </service>
+        <service android:name=".PhotoJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <!-- Hears the laptop's answer while something rings -->
         <service android:name=".AwakeJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name=".SyncJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />

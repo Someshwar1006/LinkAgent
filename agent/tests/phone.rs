@@ -258,8 +258,8 @@ fn a_hostile_phone_cannot_stop_it() {
                 ToLaptop::Sync { id: id() },
                 ToLaptop::Pick { id: id(), ask: text.clone(), n: Some(num as usize), chat: false },
                 ToLaptop::Clip { id: id(), text: text.clone() },
-                ToLaptop::Put { id: id(), name: text.clone(), size: big, at: 0, data: "AAAA".into() },
-                ToLaptop::Put { id: id(), name: text.clone(), size: 3, at: big, data: "AAAA".into() },
+                ToLaptop::Put { id: id(), name: text.clone(), size: big, at: 0, data: "AAAA".into(), kind: String::new() },
+                ToLaptop::Put { id: id(), name: text.clone(), size: 3, at: big, data: "AAAA".into(), kind: String::new() },
                 ToLaptop::Get { id: text.clone(), at: big },
                 ToLaptop::Drop { id: text.clone(), got: false },
                 ToLaptop::Said { id: id(), text: text.clone() },
@@ -276,7 +276,7 @@ fn a_hostile_phone_cannot_stop_it() {
     }
     // Held back until somebody decides, so nobody waits for an answer.
     for t in ["", long.as_str()] {
-        let _ = c.ask(&ToLaptop::Ringing { id: t.into(), name: t.into(), kind: Kind::Call, snooze: true });
+        let _ = c.ask(&ToLaptop::Ringing { id: t.into(), name: t.into(), kind: Kind::Call, snooze: true, pause: false });
         c = open();
     }
     assert!(l.cli(&["status"]).contains("Running"), "{}", l.output());

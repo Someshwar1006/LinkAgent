@@ -1,0 +1,404 @@
+package app.linkagent
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Paint
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Calendar
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/** The colours of the wallpaper's night, and what is drawn with them. */
+object Ink {
+    val back = Color(0xFF0B0D18)
+    val text = Color(0xFFF2F5F8)
+    val soft = Color(0xFFC9CFE0)
+    val dim = Color(0xFFA9B0C6)
+    val card = Color(0xFF15182B)
+    val field = Color(0xFF1D2138)
+    val button = Color(0xFF262B4A)
+    val unlit = Color(0xFF2B3052)
+    val bubble = Color(0xFF2D2956)
+    val line = Color(0xFF3A3F66)
+    val hair = Color(0xFF1D2138)
+    val accent = Color(0xFFB9A7F5)
+    val ink = Color(0xFF14112A)
+    val good = Color(0xFF8EE3B0)
+    val bad = Color(0xFFFFB3A1)
+    private val dawn = listOf(Color(0xFF8F86E6), Color(0xFFE9A9D6), Color(0xFFFFC56B))
+    private val fire = listOf(Color(0xFFE98BA6), Color(0xFFF4A888), Color(0xFFFFC56B))
+    fun shade(t: Float, warm: Boolean = false): Color {
+        val l = if (warm) fire else dawn
+        return if (t < 0.5f) lerp(l[0], l[1], t * 2) else lerp(l[1], l[2], t * 2 - 1)
+    }
+}
+
+@OptIn(ExperimentalTextApi::class)
+private fun cut(w: Int) = Font(R.font.ui, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
+val Face = FontFamily(cut(400), cut(500), cut(600), cut(650))
+
+fun style(size: Float = 16f, weight: Int = 400, color: Color = Ink.text, align: TextAlign = TextAlign.Start) = TextStyle(
+    color = color, fontFamily = Face, fontSize = size.sp, fontWeight = FontWeight(weight), lineHeight = (size * if (size > 22) 1.25f else 1.45f).sp, textAlign = align,
+)
+
+@Composable
+fun T(text: String, m: Modifier = Modifier, size: Float = 16f, weight: Int = 400, color: Color = Ink.text, lines: Int = Int.MAX_VALUE, align: TextAlign = TextAlign.Start) =
+    BasicText(text, m, style(size, weight, color, align), maxLines = lines, overflow = if (lines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis)
+
+/** A light veil over whatever is pressed. */
+object Veil : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = Node(interactionSource)
+    override fun hashCode() = 1
+    override fun equals(other: Any?) = other === this
+    private class Node(val from: InteractionSource) : Modifier.Node(), DrawModifierNode {
+        var down = false
+        override fun onAttach() {
+            coroutineScope.launch {
+                from.interactions.collect {
+                    down = when (it) { is PressInteraction.Press -> true; is PressInteraction.Release, is PressInteraction.Cancel -> false; else -> down }
+                    invalidateDraw()
+                }
+            }
+        }
+        override fun ContentDrawScope.draw() { drawContent(); if (down) drawRect(Color.White, alpha = 0.12f) }
+    }
+}
+
+@Composable
+fun Modifier.press(label: String? = null, shape: Shape = RoundedCornerShape(14.dp), on: Boolean = true, act: () -> Unit): Modifier =
+    clip(shape).clickable(remember { MutableInteractionSource() }, Veil, on, label, Role.Button, act)
+
+/** A line drawing on a 22 by 22 grid, given as an SVG path. */
+@Composable
+fun Icon(path: String, m: Modifier = Modifier, color: Color = Ink.soft, size: Dp = 22.dp, box: Float = 22f, stroke: Float = 1.8f, solid: Boolean = false) {
+    val p = remember(path) { PathParser().parsePathString(path).toPath() }
+    Canvas(m.size(size)) {
+        val s = this.size.minDimension / box
+        scale(s, s, Offset.Zero) { if (solid) drawPath(p, color); drawPath(p, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+    }
+}
+
+object Draw {
+    const val CHAT = "M4 4.500h14a1.500 1.500 0 0 1 1.500 1.500v8a1.500 1.500 0 0 1-1.500 1.500H10L6 19v-3.500H4A1.500 1.500 0 0 1 2.500 14V6A1.500 1.500 0 0 1 4 4.500Z"
+    const val SLIDERS = "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"
+    const val DOWN = "M11 3v11M6.500 9.500 11 14l4.500-4.500M4 18.500h14"
+    const val PLUS = "M11 4v14M4 11h14"
+    const val MIC = "M11 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3ZM5 10.500a6 6 0 0 0 12 0M11 16.500V19.500"
+    const val SEND = "M11 18V4M5 10l6-6 6 6"
+    const val MORE = "M11 5v.010M11 11v.010M11 17v.010"
+    const val BACK = "M13.500 4.500 7 11l6.500 6.500"
+    const val NEXT = "M8.500 4.500 15 11l-6.500 6.500"
+    const val CLOSE = "M5.500 5.500l11 11M16.500 5.500l-11 11"
+    const val PAUSE = "M8 5v12M14 5v12"
+    const val PLAY = "M7 4.500v13l10-6.500Z"
+    const val PREV = "M16 5v12L7 11ZM6 5v12"
+    const val SKIP = "M6 5v12l9-6ZM16 5v12"
+    const val VOLUME = "M3 8.500v5h3.500L11 17.500v-13L6.500 8.500ZM14 8a4.500 4.500 0 0 1 0 6M16.500 5.500a8 8 0 0 1 0 11"
+    const val SUN = "M11 7.500a3.500 3.500 0 1 0 .010 0M11 2v2M11 18v2M2 11h2M18 11h2M4.600 4.600 6 6M16 16l1.400 1.400M4.600 17.400 6 16M16 6l1.400-1.400"
+    const val SCREEN = "M3 4h16v10H3ZM8 18h6M11 14v4"
+    const val FIND = "M10 4a6 6 0 1 0 .010 0M14.500 14.500 19 19"
+    const val GAMES = "M7 6h8a5 5 0 0 1 5 6l-.500 2a2.500 2.500 0 0 1-4.500 1l-1.500-2h-5L7 15a2.500 2.500 0 0 1-4.500-1L2 12a5 5 0 0 1 5-6ZM7 8.500v3M5.500 10h3M15 10h.010"
+    const val CLIP = "M7 5H5.500A1.500 1.500 0 0 0 4 6.500v11A1.500 1.500 0 0 0 5.500 19h11a1.500 1.500 0 0 0 1.500-1.500v-11A1.500 1.500 0 0 0 16.500 5H15M8 3h6v4H8Z"
+    const val LOCK = "M5 10h12v9H5ZM7.500 10V7a3.500 3.500 0 0 1 7 0v3"
+    const val MOON = "M18.500 13A8 8 0 0 1 9 3.500a8 8 0 1 0 9.500 9.500Z"
+    const val HEAD = "M4 13v-2a7 7 0 0 1 14 0v2M4 12.500h2.500v5H5a1 1 0 0 1-1-1ZM18 12.500h-2.500v5H17a1 1 0 0 0 1-1Z"
+    const val BELL = "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"
+    const val PHONE = "M7 2.500h8A1.500 1.500 0 0 1 16.500 4v14a1.500 1.500 0 0 1-1.500 1.500H7A1.500 1.500 0 0 1 5.500 18V4A1.500 1.500 0 0 1 7 2.500ZM10 16.500h2"
+    const val CALL = "M5 3.500h3l1.500 4-2 1.500a10 10 0 0 0 5 5l1.500-2 4 1.500v3a2 2 0 0 1-2 2A14 14 0 0 1 3 5.500a2 2 0 0 1 2-2Z"
+    const val FINGER = "M6 17c1-2 1-4 1-6a4 4 0 0 1 8 0c0 3 0 5-1 7.500M11 11c0 3.500-.500 5.500-1.500 8M4 13.500c.300-1 .300-2 .300-3a6.700 6.700 0 0 1 13.400 0c0 1.500 0 3-.300 4.500"
+    const val SPARK = "M11 3l1.800 5.200L18 10l-5.200 1.800L11 17l-1.800-5.200L4 10l5.200-1.800Z"
+    const val APPS = "M4 4h5v5H4ZM13 4h5v5h-5ZM4 13h5v5H4ZM13 13h5v5h-5Z"
+    const val CLOCK = "M11 3a8 8 0 1 0 .010 0M11 6.500V11l3 2"
+    const val IMAGE = "M3.500 4.500h15v13h-15ZM7.500 8a1 1 0 1 0 .010 0M3.500 15l4.500-4 3.500 3 2.500-2 4.500 3.500"
+    const val FILE = "M6 3h6.500L17 7.500V19H6ZM12.500 3v4.500H17"
+    const val CHECK = "M4.500 11.500 9 16l8.500-10"
+    const val TICKS = "M1.500 6.500 5 10l6.500-8M8.500 9.500 9 10l6.500-8"
+    const val TICK = "M1.500 6.500 5 10l6.500-8"
+    const val LAPTOP = "M4.500 5h13v9.500h-13ZM2.500 17.500h17"
+}
+
+enum class Kind { STRONG, SOLID, OUTLINE, PLAIN }
+
+@Composable
+fun Btn(text: String, m: Modifier = Modifier, kind: Kind = Kind.SOLID, icon: String? = null, height: Dp = 48.dp, on: Boolean = true, act: () -> Unit) {
+    val shape = RoundedCornerShape(if (kind == Kind.OUTLINE) height / 2 else 16.dp)
+    val ink = when { !on -> Ink.dim; kind == Kind.STRONG -> Ink.ink; else -> Ink.text }
+    Row(
+        m.heightIn(min = height)
+            .then(when (kind) {
+                Kind.STRONG -> Modifier.background(if (on) Ink.accent else Ink.button, shape)
+                Kind.SOLID -> Modifier.background(Ink.button, shape)
+                Kind.OUTLINE -> Modifier.border(1.dp, Ink.line, shape)
+                Kind.PLAIN -> Modifier
+            })
+            .press(null, shape, on, act).padding(horizontal = 18.dp),
+        Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+    ) {
+        if (icon != null) Icon(icon, color = ink, size = 20.dp)
+        T(text, size = 15f, weight = 600, color = ink, lines = 1)
+    }
+}
+
+@Composable
+fun Round(icon: String, label: String, m: Modifier = Modifier, size: Dp = 48.dp, back: Color = Ink.button, ink: Color = Ink.text, solid: Boolean = false, act: () -> Unit) =
+    Box(m.size(size).background(back, CircleShape).press(label, CircleShape, act = act).semantics { contentDescription = label }, Alignment.Center) { Icon(icon, color = ink, solid = solid) }
+
+/** A hundred dots are a hundred percent. */
+@Composable
+fun Dots(value: Float, m: Modifier = Modifier, columns: Int = 50, warm: Boolean = false, off: Boolean = false, tween: Boolean = true) {
+    val v by animateFloatAsState(value.coerceIn(0f, 100f), if (tween) spring(stiffness = 120f) else spring(stiffness = 4000f), label = "dots")
+    val rows = 100 / columns
+    Canvas(m.fillMaxWidth().aspectRatio(columns / rows.toFloat()).semantics { progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..100f) }) {
+        val cell = size.width / columns
+        for (x in 0 until columns) {
+            val on = if (off) Color(0xFF4A5078) else Ink.shade(x / (columns - 1f), warm)
+            for (y in 0 until rows) {
+                // The dot in progress shows how far it is.
+                val part = (v - (x * rows + y)).coerceIn(0f, 1f)
+                drawCircle(lerp(Ink.unlit, on, part), cell * 0.36f, Offset((x + 0.5f) * cell, (y + 0.5f) * cell))
+            }
+        }
+    }
+}
+
+private val SHAPES = mapOf(
+    '0' to "01110100011000110001100011000101110", '1' to "00100011000010000100001000010001110", '2' to "01110100010000100010001000100011111",
+    '3' to "11110000010000101110000010000111110", '4' to "00010001100101010010111110001000010", '5' to "11111100001111000001000011000101110",
+    '6' to "01110100001000011110100011000101110", '7' to "11111000010001000100010000100001000", '8' to "01110100011000101110100011000101110",
+    '9' to "01110100011000101111000010000101110", ':' to "0010100",
+)
+
+/** Calls [dot] for each dot of a number: its column and row. Returns how many columns it takes. */
+fun digits(text: String, dot: (Int, Int) -> Unit): Int {
+    var left = 0
+    for (ch in text) {
+        val s = SHAPES[ch] ?: continue
+        val w = s.length / 7
+        for (i in s.indices) if (s[i] == '1') dot(left + i % w, i / w)
+        left += w + 1
+    }
+    return (left - 1).coerceAtLeast(0)
+}
+
+@Composable
+fun Digits(text: String, cell: Dp, m: Modifier = Modifier, color: Color = Ink.text) {
+    val wide = remember(text) { digits(text) { _, _ -> } }
+    Canvas(m.size(cell * wide, cell * 7).semantics { contentDescription = text }) {
+        val c = cell.toPx()
+        digits(text) { x, y -> drawCircle(color, c * 0.44f, Offset((x + 0.5f) * c, (y + 0.5f) * c)) }
+    }
+}
+
+@Composable
+fun Percent(value: Float, cell: Dp, m: Modifier = Modifier, color: Color = Ink.text) = Row(m, Arrangement.spacedBy(5.dp), Alignment.Bottom) {
+    Digits(value.roundToInt().toString(), cell, color = color)
+    BasicText("%", style = style(if (cell > 6.dp) 24f else 14f, 600, Ink.soft).copy(lineHeight = (if (cell > 6.dp) 24 else 14).sp))
+}
+
+/** Drag across the dots, or tap where it should be. */
+@Composable
+fun DotSlider(name: String, icon: String?, value: Int?, sub: String = "", warm: Boolean = false, off: Boolean = false, set: (Int, Boolean) -> Unit) {
+    var held by remember { mutableFloatStateOf(-1f) }
+    val shown = if (held >= 0) held else (value ?: 0).toFloat()
+    val touch = LocalHapticFeedback.current
+    val send by rememberUpdatedState(set)
+    // After letting go the finger's value stays until the laptop answers, so that it does not jump back.
+    androidx.compose.runtime.LaunchedEffect(held, value) { if (held >= 0) { delay(1500); held = -1f } }
+    androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().height(30.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            if (icon != null) Icon(icon)
+            T(name, weight = 600, lines = 1)
+            T(sub, Modifier.weight(1f), size = 13f, color = Ink.dim, lines = 1)
+            if (value != null || held >= 0) Percent(shown, 3.9.dp, color = if (off) Ink.dim else Ink.text)
+        }
+        Box(Modifier.fillMaxWidth().semantics(true) {
+            contentDescription = name; role = Role.Button
+            progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..100f)
+            setProgress { send(it.roundToInt(), true); true }
+        }.pointerInput(Unit) {
+            awaitEachGesture {
+                val d = awaitFirstDown()
+                fun at(x: Float) {
+                    val v = (x / size.width * 100).coerceIn(0f, 100f)
+                    if ((v / 5).toInt() != (held / 5).toInt()) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    held = v
+                    send(v.roundToInt(), false)
+                }
+                val start = awaitHorizontalTouchSlopOrCancellation(d.id) { c, _ -> c.consume(); at(c.position.x) }
+                if (start != null) horizontalDrag(start.id) { it.consume(); at(it.position.x) }
+                else if (currentEvent.changes.none { it.pressed || it.isConsumed }) at(d.position.x)
+                if (held >= 0) send(held.roundToInt(), true)
+            }
+        }) { Dots(shown, columns = 25, warm = warm, off = off, tween = held < 0) }
+    }
+}
+
+@Composable
+fun Switch(on: Boolean, label: String, set: (Boolean) -> Unit) {
+    val x by animateFloatAsState(if (on) 1f else 0f, label = "switch")
+    Canvas(Modifier.size(56.dp, 32.dp).press(label, CircleShape) { set(!on) }.semantics { contentDescription = "$label, ${if (on) "on" else "off"}" }) {
+        drawRoundRect(lerp(Ink.line, Ink.accent, x), cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2))
+        drawCircle(lerp(Ink.text, Ink.ink, x), 12.dp.toPx(), Offset(16.dp.toPx() + x * 24.dp.toPx(), size.height / 2))
+    }
+}
+
+/**
+ * The wallpaper's landscape. The app holds the colour of every dot at eight times of the day and draws the dots itself,
+ * so it is sharp on every screen and always shows the light of right now.
+ */
+object Scene {
+    private val HOURS = floatArrayOf(1f, 5.4f, 6.4f, 8f, 13f, 17.2f, 18.4f, 19.6f)
+
+    fun hour(): Float = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) + it.get(Calendar.MINUTE) / 60f }
+
+    /** The time as dots, which stand in the sky but behind the mountain. For the wide landscape only. */
+    private fun clock(c: Context, text: String, cols: Int, rows: Int): FloatArray {
+        val b = Bitmap.createBitmap(cols, rows, Bitmap.Config.ARGB_8888)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = -1; textAlign = Paint.Align.CENTER; textSize = 21.5f
+            typeface = c.resources.getFont(R.font.ui); fontVariationSettings = "'wght' 500"
+        }
+        android.graphics.Canvas(b).drawText(text, 78.5f, 24.8f, p)
+        val sky = BitmapFactory.decodeResource(c.resources, R.drawable.scene_mask, BitmapFactory.Options().apply { inScaled = false })
+        return FloatArray(cols * rows) { i -> if (sky.getPixel(i % cols, i / cols) and 255 > 128) (b.getPixel(i % cols, i / cols) ushr 24) / 255f else 0f }
+    }
+
+    /** [clear] leaves the space between the dots see-through. [light] below 1 dims everything. */
+    fun draw(c: Context, which: Int, width: Int, height: Int, hour: Float, clear: Boolean, light: Float = 1f, time: String? = null): Bitmap {
+        val all = BitmapFactory.decodeResource(c.resources, which, BitmapFactory.Options().apply { inScaled = false })
+        val cols = all.width
+        val rows = all.height / HOURS.size
+        val h = if (hour < HOURS[0]) hour + 24 else hour
+        val i = HOURS.indexOfLast { it <= h }.coerceAtLeast(0)
+        val j = (i + 1) % HOURS.size
+        val next = if (j == 0) HOURS[0] + 24 else HOURS[j]
+        val part = (h - HOURS[i]) / (next - HOURS[i])
+        val a = IntArray(cols * rows).also { all.getPixels(it, 0, cols, 0, i * rows, cols, rows) }
+        val b = IntArray(cols * rows).also { all.getPixels(it, 0, cols, 0, j * rows, cols, rows) }
+        all.recycle()
+        val clock = time?.let { clock(c, it, cols, rows) }
+        val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val g = android.graphics.Canvas(out)
+        if (!clear) g.drawColor(0xFF010103.toInt())
+        val cell = maxOf(width / cols.toFloat(), height / rows.toFloat())
+        val dx = (width - cols * cell) / 2
+        val dy = (height - rows * cell) / 2
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        for (y in 0 until rows) {
+            val cy = dy + (y + 0.5f) * cell
+            if (cy < -cell || cy > height + cell) continue
+            for (x in 0 until cols) {
+                val k = y * cols + x
+                fun mix(s: Int) = (((a[k] shr s) and 255) * (1 - part) + ((b[k] shr s) and 255) * part) / 255f * light
+                val on = clock?.get(k) ?: 0f
+                val r = mix(16) * (1 - on) + on * light; val e = mix(8) * (1 - on) + 0.93f * on * light; val u = mix(0) * (1 - on) + on * light
+                val l = maxOf(r, e, u)
+                if (l < 0.012f) continue
+                // Brighter dots are bigger, in steps, with a fine pattern in between, like a printed picture.
+                val ax = x % 2; val ay = y % 2; val bx = x / 2 % 2; val by = y / 2 % 2
+                val bay = (4 * (2 * kotlin.math.abs(ax - ay) + ay) + 2 * kotlin.math.abs(bx - by) + by) / 16f
+                val q = (floor(l * 6 + bay * 0.9f + 0.05f) / 6).coerceIn(0f, 1f)
+                val f = (0.46f + 0.54f * q) / l * 255
+                p.color = android.graphics.Color.rgb((r * f).toInt().coerceAtMost(255), (e * f).toInt().coerceAtMost(255), (u * f).toInt().coerceAtMost(255))
+                g.drawCircle(dx + (x + 0.5f) * cell, cy, cell * (0.11f + 0.39f * sqrt(q)), p)
+            }
+        }
+        return out
+    }
+}
+
+@Composable
+fun Landscape(which: Int, m: Modifier = Modifier, hour: Float? = null, clear: Boolean = false) = BoxWithConstraints(m) {
+    val c = LocalContext.current
+    val (w, h) = with(LocalDensity.current) { maxWidth.roundToPx() to maxHeight.roundToPx() }
+    val pic by produceState<Bitmap?>(null, w, h, hour) {
+        while (w > 0 && h > 0) {
+            value = withContext(Dispatchers.Default) { Scene.draw(c, which, w, h, hour ?: Scene.hour(), clear) }
+            if (hour != null) return@produceState
+            delay(10 * 60_000)
+        }
+    }
+    pic?.let { Image(it.asImageBitmap(), null, Modifier.size(maxWidth, maxHeight), contentScale = ContentScale.Crop) }
+}

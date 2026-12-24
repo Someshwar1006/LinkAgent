@@ -56,12 +56,14 @@ fn live_sound() {
     until("closed", || l.log().contains("Stopped on the phone."));
     assert!(l.output().contains("Playing sound from Note: Microphone"));
 
-    // Ended on the laptop. Meanwhile a second one is refused.
+    // Ended on the laptop. Another phone has to wait for that.
     std::thread::scope(|s| {
         let c = conn();
         let first = s.spawn(move || c.stream("s2", "Microphone", 2, &mut mic(2000)));
         until("started", || l.log().matches("started: Microphone").count() == 2);
-        assert!(matches!(conn().stream("s3", "x", 1, &mut mic(5)), Err(Error::Refused(m)) if m.contains("already")));
+        let (key, code) = l.paired("Tab");
+        let other = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+        assert!(matches!(other.stream("s3", "x", 1, &mut mic(5)), Err(Error::Refused(m)) if m.contains("already")));
         let t = Instant::now();
         assert!(l.cli(&["do", "stop listening"]).contains("Stopped"));
         assert_eq!(first.join().unwrap().unwrap().as_deref(), Some("Stopped on the laptop."));

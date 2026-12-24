@@ -206,10 +206,16 @@ impl Exec {
         Ok(format!("Opened {}", app.name))
     }
 
+    /// Dry runs number their notifications like real ones.
+    pub fn next_number(&self) -> u32 {
+        self.shown.set(self.shown.get() + 1);
+        self.shown.get()
+    }
+
     pub async fn notify(&self, title: &str, body: &str, buttons: &[&str], sticky: bool) -> Res<u32> {
         if self.dry {
             // Numbered like real ones, so tests can press their buttons with a D-Bus signal.
-            self.shown.set(self.shown.get() + 1);
+            self.next_number();
             println!("[dry run] notification {}: {title}: {body}", self.shown.get());
             return Ok(self.shown.get());
         }

@@ -10,8 +10,9 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::process::{ExitCode, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 const RATE: u32 = 48_000;
@@ -90,6 +91,137 @@ impl Player {
         if timeout(Duration::from_secs(1), self.decoder.wait()).await.is_err() {
             let _ = self.decoder.kill().await;
         }
+    }
+}
+
+/// The name of the output that stands for the phone's headphones.
+const PHONE: &str = "linkagent_phone";
+/// 20 ms of stereo.
+const PIECE: usize = RATE as usize / 50 * 4;
+const CONFIGURED: &str = "default.configured.audio.sink";
+
+/// The laptop's own sound, on its way to the phone. While this exists there is an output called "Phone headphones" that
+/// everything plays to, so the speakers are silent and the volume keys work as always. The output belongs to the pw-cat
+/// started here: if anything goes wrong it vanishes, and the sound is back where it was.
+pub struct Tap {
+    child: Option<Child>,
+    pieces: mpsc::Receiver<Vec<u8>>,
+    /// The output the user had chosen.
+    before: Option<String>,
+}
+
+/// Gives the laptop its own output back.
+fn back_to(before: &Option<String>) -> Vec<String> {
+    match before {
+        Some(name) => vec!["0".into(), CONFIGURED.into(), serde_json::json!({"name": name}).to_string(), "Spa:String:JSON".into()],
+        None => vec!["-d".into(), "0".into(), CONFIGURED.into()],
+    }
+}
+
+impl Drop for Tap {
+    /// Also when the agent stops in the middle.
+    fn drop(&mut self) {
+        if self.child.take().is_none() {
+            return;
+        }
+        let mut c = std::process::Command::new("pw-metadata");
+        c.args(back_to(&self.before)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        user_env(&mut c);
+        if let Ok(mut c) = c.spawn() {
+            std::thread::spawn(move || c.wait());
+        }
+    }
+}
+
+async fn metadata(args: &[&str]) -> Option<String> {
+    let mut c = std::process::Command::new("pw-metadata");
+    c.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    user_env(&mut c);
+    let out = timeout(Duration::from_secs(2), Command::from(c).kill_on_drop(true).output()).await.ok()?.ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The name in a line like: key:'default.configured.audio.sink' value:'{"name":"alsa_output.x"}' type:'...'
+fn sink_name(text: &str) -> Option<String> {
+    let v = text.lines().find(|l| l.contains(CONFIGURED))?.split_once("value:'")?.1.split_once("' type:")?.0;
+    serde_json::from_str::<serde_json::Value>(v).ok()?["name"].as_str().map(String::from)
+}
+
+async fn choose(name: &str) {
+    metadata(&["0", CONFIGURED, &serde_json::json!({"name": name}).to_string(), "Spa:String:JSON"]).await;
+}
+
+impl Tap {
+    pub async fn start(dry: bool) -> Result<Tap, String> {
+        let (tx, pieces) = mpsc::channel(8);
+        if dry {
+            tokio::task::spawn_local(async move {
+                for n in 0u8.. {
+                    let _ = tx.try_send(vec![n; PIECE]);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if tx.is_closed() {
+                        break;
+                    }
+                }
+            });
+            return Ok(Tap { child: None, pieces, before: None });
+        }
+        let mut c = std::process::Command::new("pw-cat");
+        // Target 0: never the microphone, which is what a recording would otherwise get.
+        c.args(["--record", "--raw", "--rate", "48000", "--format", "s16", "--channels", "2", "--latency", "20ms", "--target", "0"]);
+        c.args(["-P", &format!("{{ media.class=Audio/Sink node.name={PHONE} node.description=\"Phone headphones\" node.virtual=true }}"), "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        user_env(&mut c);
+        let no = |e: io::Error| format!("Could not start pw-cat, which belongs to PipeWire: {e}");
+        let mut child = Command::from(c).kill_on_drop(true).spawn().map_err(no)?;
+        let mut from = child.stdout.take().ok_or("pw-cat gives no sound.")?;
+        let before = metadata(&["0", CONFIGURED]).await.as_deref().and_then(sink_name).filter(|n| n != PHONE);
+        choose(PHONE).await;
+        tokio::task::spawn_local(async move {
+            let (mut b, mut n, mut silent) = (vec![0u8; PIECE], 0, 0u32);
+            loop {
+                match timeout(Duration::from_secs(1), from.read(&mut b[n..])).await {
+                    // Nothing plays at all. A sign of life, so that the phone knows the connection is fine.
+                    Err(_) => {
+                        let _ = tx.try_send(Vec::new());
+                        if tx.is_closed() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Ok(Ok(k)) if k > 0 => n += k,
+                    _ => return,
+                }
+                if n < PIECE {
+                    continue;
+                }
+                n = 0;
+                silent = if b.iter().all(|x| *x == 0) { silent + 1 } else { 0 };
+                // Silence is not worth the phone's battery.
+                let piece = match silent {
+                    0..50 => b.clone(),
+                    s if s % 50 == 0 => Vec::new(),
+                    _ => continue,
+                };
+                // If the Wi-Fi cannot keep up, this piece is left out.
+                if matches!(tx.try_send(piece), Err(mpsc::error::TrySendError::Closed(_))) {
+                    return;
+                }
+            }
+        });
+        Ok(Tap { child: Some(child), pieces, before })
+    }
+
+    /// The next 20 ms, or nothing as a sign of life. None when there is no more.
+    pub async fn next(&mut self) -> Option<Vec<u8>> {
+        self.pieces.recv().await
+    }
+
+    pub async fn finish(mut self) {
+        let Some(mut c) = self.child.take() else { return };
+        let _ = c.kill().await;
+        let args = back_to(&self.before);
+        metadata(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;
     }
 }
 
@@ -194,6 +326,13 @@ fn play(rx: Receiver<Vec<u8>>, mut decoder: OpusDecoder, channels: usize, mut ou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_chosen_output() {
+        let t = "Found \"default\" metadata 38\nupdate: id:0 key:'default.configured.audio.sink' value:'{\"name\":\"alsa_output.pci-0000_00_1f.3.analog-stereo\"}' type:'Spa:String:JSON'\n";
+        assert_eq!(sink_name(t).as_deref(), Some("alsa_output.pci-0000_00_1f.3.analog-stereo"));
+        assert_eq!(sink_name("Found \"default\" metadata 38\n"), None);
+    }
 
     #[test]
     fn strange_packets_do_no_harm() {

@@ -12,6 +12,7 @@ mod files;
 mod games;
 mod jobs;
 mod lan;
+mod mirror;
 mod paths;
 mod relay;
 mod reminders;
@@ -47,6 +48,8 @@ const HELP: &str = "LinkAgent
   linkagent tell \"<text>\"             show a message on the phone, wherever it is
   linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
   linkagent do \"find my phone\"        ring it at full volume. Also \"stop alarm\", \"snooze\", \"mute my phone\"
+  linkagent app <package>             show an app of the phone in a window, such as: app com.whatsapp
+  linkagent phone-apps remove         take the phone's apps out of the menu again
   linkagent undo                      put back the files that were sorted last
   linkagent ai-usage                  how often the AI was asked
   linkagent logs [count]              recent actions
@@ -276,6 +279,18 @@ fn main() -> ExitCode {
         ["send", file, to @ ..] => go(&|p| {
             let to = (!to.is_empty()).then(|| to.join(" "));
             command(p, Request::SendFile { path: std::fs::canonicalize(file)?, to })
+        }),
+        ["app", package] => go(&|p| {
+            mirror::open_app(&p.root, package).map(|()| Reply { ask: None, ok: true, msg: String::new() }).or_else(|e| {
+                // Started from the menu there is no terminal to read this in.
+                let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
+                let _ = block_on(async { exec::Exec::new(dry).notify("Phone app", &e, &[], false).await });
+                Ok(Reply { ask: None, ok: false, msg: e })
+            })
+        }),
+        ["phone-apps", "remove"] => go(&|_| {
+            let n = mirror::remove_menu()?;
+            Ok(Reply { ask: None, ok: true, msg: format!("Removed {n} phone apps from the menu.") })
         }),
         ["install-autostart"] => go(&autostart::install),
         ["remove-autostart"] => autostart::remove(),

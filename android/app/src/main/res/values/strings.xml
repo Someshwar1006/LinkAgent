@@ -104,4 +104,23 @@
     <string name="pair_button">Pair</string>
     <string name="scan_hint">Point the camera at the code on the laptop</string>
     <string name="no_camera">The camera is not available. Allow it in the app\'s settings, or run ./linkagent pair --text and paste the code.</string>
+    <string name="not_now">Not now</string>
+    <string name="channel_progress">Downloads and other work on the laptop</string>
+    <string name="channel_sound">Shared sound</string>
+    <string name="write">Tell the laptop</string>
+    <string name="music">Play or pause the music</string>
+    <string name="home_text">Your laptop at a glance: downloads, battery and music</string>
+    <string name="paper">Dotted landscape</string>
+    <string name="paper_text">A dotted landscape with the light of right now</string>
+    <string name="dream">Clock and laptop</string>
+    <string name="hear_failed">This phone could not start playing.</string>
+    <string name="hear_wifi">Shared sound needs the same Wi-Fi as the laptop, and the laptop did not answer there.</string>
+    <string name="hear_lost">The connection to the laptop was lost. Start it again when both are on the same Wi-Fi.</string>
+    <string name="hear_over">The laptop\'s sound ended here</string>
+    <string name="hear_live">You also hear %s</string>
+    <string name="hear_text">Its sound plays here, next to this phone\'s own</string>
+    <string name="notes">Notifications on the laptop</string>
+    <string name="notes_text">For this LinkAgent needs Android\'s \"notification access\". Android gives access to all notifications or none.\n\nThey go straight to your laptop over your Wi-Fi, encrypted, and nowhere else. Silent ones stay here.\n\nTurn on LinkAgent in the list that opens next.</string>
+    <string name="photos">New photos on the laptop</string>
+    <string name="photos_text">Each picture you take from now on goes to the laptop when both are on the same Wi-Fi, into its LinkAgent folder. The newest ones show in the widget there.</string>
 </resources>

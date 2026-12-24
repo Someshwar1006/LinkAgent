@@ -12,6 +12,10 @@ Item {
     property var laptop: ({})
     property var phones: []
     property string pictures: ""
+    // The phone's newest photos, its apps, and whether sound is shared.
+    property var photos: []
+    property var apps: []
+    property var sound: null
     property bool away: false
     property bool busy: false
     property bool again: false
@@ -33,6 +37,8 @@ Item {
     function pick(ask, n) { call("Pick", "(si)", [ask, n]) }
     function run(text, done) { call("Run", "(s)", [text], v => { if (done) done(v[0], v[1]) }) }
     function job(id, what) { call("Job", "(ss)", [id, what]) }
+    function loadApps() { call("Apps", "", [], v => { apps = JSON.parse(v) }) }
+    function openApp(name) { call("OpenApp", "(s)", [name]) }
     function sendFile(url) { call("SendFile", "(s)", [decodeURIComponent(String(url).replace(/^file:\/\//, ""))]) }
     function told(list) { call("Jobs", "(s)", [JSON.stringify(list)]) }
 
@@ -60,6 +66,8 @@ Item {
         if (n.laptop) laptop = n.laptop
         phones = s.phones
         pictures = s.pictures
+        if (JSON.stringify(s.photos ?? []) !== JSON.stringify(photos)) photos = s.photos ?? []
+        sound = s.sound ?? null
         away = s.away
         rev = n.rev
         if (more || n.lines.length) grown()

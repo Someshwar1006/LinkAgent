@@ -125,6 +125,20 @@ pub fn running() -> Res<String> {
     Ok(format!("Using the most memory:\n{}", l.iter().take(8).map(line).collect::<Vec<_>>().join("\n")))
 }
 
+/// Finds the default output in pactl's list and says what it is called if it is a pair of headphones.
+fn ears(list: &str, default: &str) -> Option<String> {
+    let all: serde_json::Value = serde_json::from_str(list).ok()?;
+    let s = all.as_array()?.iter().find(|s| s["name"] == default)?;
+    let p = |k: &str| s["properties"][k].as_str().unwrap_or("").to_lowercase();
+    let port = s["active_port"].as_str().unwrap_or("").to_lowercase();
+    let form = p("device.form_factor");
+    let on = port.contains("headphone") || port.contains("headset") || ["headphone", "headset", "hands-free", "earbud"].contains(&form.as_str());
+    // Bluetooth devices that do not say what they are could be a loudspeaker, but those do say so.
+    let on = on || (p("device.bus") == "bluetooth" && form.is_empty());
+    let name = s["description"].as_str().unwrap_or("Headphones");
+    on.then(|| if p("device.bus") == "bluetooth" { name.chars().take(60).collect() } else { "Headphones".into() })
+}
+
 impl Exec {
     /// `change` is a percentage, relative or not.
     pub async fn brightness(&self, change: Option<(i32, bool)>) -> Res<String> {
@@ -203,11 +217,13 @@ impl Exec {
             let (rank, player) = players(&bus).await.ok()?.into_iter().next()?;
             (rank < 2).then_some((track(&bus, &player).await, rank == 0))
         };
-        let (sound, bright, song) = tokio::join!(
+        let (sound, bright, song, ears) = tokio::join!(
             tokio::time::timeout(quick, self.loudness()),
             tokio::time::timeout(quick, self.set_brightness(None)),
             tokio::time::timeout(quick, song),
+            tokio::time::timeout(quick, self.headphones()),
         );
+        l.headphones = ears.ok().flatten().unwrap_or_default();
         if let Ok(Ok((v, muted))) = sound {
             (l.volume, l.muted) = (Some(v), muted);
         }
@@ -216,6 +232,20 @@ impl Exec {
             (l.song, l.playing) = (s.chars().take(200).collect(), playing);
         }
         l
+    }
+
+    /// What the headphones are called that sound goes to right now, if it goes to some.
+    async fn headphones(&self) -> Option<String> {
+        let mut c = std::process::Command::new("pactl");
+        c.args(["--format=json", "list", "sinks"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        crate::exec::user_env(&mut c);
+        let list = tokio::process::Command::from(c).kill_on_drop(true).output();
+        let mut c = std::process::Command::new("pactl");
+        c.arg("get-default-sink").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        crate::exec::user_env(&mut c);
+        let name = tokio::process::Command::from(c).kill_on_drop(true).output();
+        let (list, name) = tokio::join!(list, name);
+        ears(&String::from_utf8_lossy(&list.ok()?.stdout), String::from_utf8_lossy(&name.ok()?.stdout).trim())
     }
 
     /// `later` leaves time for the answer to reach the phone first.
@@ -320,6 +350,18 @@ impl Exec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_headphones() {
+        let l = r#"[{"name":"spk","description":"Built-in","active_port":"analog-output-speaker","properties":{"device.bus":"pci"}},
+            {"name":"jack","description":"Built-in","active_port":"analog-output-headphones","properties":{"device.bus":"pci"}},
+            {"name":"buds","description":"My earbuds","active_port":"headset-output","properties":{"device.bus":"bluetooth","device.form_factor":"headset"}},
+            {"name":"box","description":"Party box","active_port":"speaker-output","properties":{"device.bus":"bluetooth","device.form_factor":"speaker"}}]"#;
+        assert_eq!((ears(l, "spk"), ears(l, "box"), ears(l, "none")), (None, None, None));
+        assert_eq!(ears(l, "jack").as_deref(), Some("Headphones"));
+        assert_eq!(ears(l, "buds").as_deref(), Some("My earbuds"));
+        assert_eq!(ears("", "x"), None);
+    }
 
     #[test]
     fn batteries() {

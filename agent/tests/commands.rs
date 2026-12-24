@@ -274,9 +274,9 @@ fn files_both_ways() {
     assert!(l.cli(&["send", "/etc"]).contains("not a file"));
 
     // From the phone. The name cannot lead out of the folder, and nothing is overwritten.
-    let msg = c.upload("u1", "../../evil.bin", big.len() as u64, &mut big.as_slice()).unwrap();
+    let msg = c.upload("u1", "../../evil.bin", big.len() as u64, &mut big.as_slice(), "").unwrap();
     assert_eq!(msg, "Saved on the laptop as data/received/evil.bin");
-    assert_eq!(c.upload("u2", "evil.bin", 0, &mut [].as_slice()).unwrap(), "Saved on the laptop as data/received/evil (2).bin");
+    assert_eq!(c.upload("u2", "evil.bin", 0, &mut [].as_slice(), "").unwrap(), "Saved on the laptop as data/received/evil (2).bin");
     assert!(std::fs::read(l.home.join("data/received/evil.bin")).unwrap() == big);
-    assert!(c.upload("u3", "x", MAX_FILE + 1, &mut std::io::repeat(0)).unwrap_err().to_string().contains("limit"));
+    assert!(c.upload("u3", "x", MAX_FILE + 1, &mut std::io::repeat(0), "").unwrap_err().to_string().contains("limit"));
 }

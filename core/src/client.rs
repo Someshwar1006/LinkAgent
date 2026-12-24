@@ -100,7 +100,7 @@ impl Conn {
     }
 
     /// Sends a file. Returns what the laptop says about it.
-    pub fn upload(&mut self, id: &str, name: &str, size: u64, from: &mut impl Read) -> Result<String, Error> {
+    pub fn upload(&mut self, id: &str, name: &str, size: u64, from: &mut impl Read, kind: &str) -> Result<String, Error> {
         let mut at = 0;
         loop {
             let mut part = Vec::with_capacity(PART);
@@ -109,12 +109,45 @@ impl Conn {
             if part.is_empty() && !last {
                 return Err(Error::Format("The file got shorter while it was being sent.".into()));
             }
-            let m = ToLaptop::Put { id: id.into(), name: name.into(), size, at, data: base64(&part) };
+            let m = ToLaptop::Put { id: id.into(), name: name.into(), size, at, data: base64(&part), kind: kind.into() };
             match self.ask(&m)? {
                 ToPhone::Result { ok: true, msg, .. } if last => return Ok(msg),
                 ToPhone::Result { ok: true, .. } => at += part.len() as u64,
                 ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
                 _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+            }
+        }
+    }
+
+    /// Hears the laptop until either side ends it. Writes the length (two bytes) before each piece of sound: stereo,
+    /// 48000 samples a second of 16 bits. Returns what the laptop said if it was the one to stop.
+    pub fn hear(mut self, id: &str, to: &mut impl Write) -> Result<Option<String>, Error> {
+        match self.ask(&ToLaptop::Hear { id: id.into() })? {
+            ToPhone::Result { ok: true, .. } => {}
+            ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
+            _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+        }
+        // Also while nothing plays, the laptop is heard once a second.
+        self.s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        loop {
+            let f = recv(&mut self.s)?;
+            let plain = self.ch.open_raw(&f)?;
+            let Some((&SOUND, sound)) = plain.split_first() else {
+                return Ok(match serde_json::from_slice(&plain)? {
+                    ToPhone::Result { msg, .. } | ToPhone::Refused { why: msg } => Some(msg),
+                    _ => None,
+                });
+            };
+            if sound.is_empty() {
+                continue;
+            }
+            let mut b = (sound.len() as u16).to_be_bytes().to_vec();
+            b.extend_from_slice(sound);
+            if to.write_all(&b).is_err() {
+                // Nobody listens any more.
+                let end = self.ch.seal_raw(&[SOUND + 1])?;
+                send(&mut self.s, &end)?;
+                return Ok(None);
             }
         }
     }

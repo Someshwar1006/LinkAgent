@@ -57,6 +57,7 @@ object Ringing {
     fun act(c: Context, m: JSONObject) {
         val what = m.getString("act")
         if (what == "wait" || !Store.get(c).firstTime(m.getString("id"))) return
+        if (what == "reply" || what == "dismiss") return AlarmListener.answer(m.getString("ring"), if (what == "reply") m.optString("text") else null)
         val (ok, text) = run(c, what, m.getString("ring"))
         // Good news about ringing arrives there by itself.
         if (!ok || what == "mute" || what == "unmute") say(c, text)
@@ -191,7 +192,8 @@ class FindReceiver : BroadcastReceiver() {
 
 /**
  * Notices alarms of the phone's clock app, if the user allows it. Android has no other way for an app to learn that an
- * alarm rings. It looks at nothing but alarms, and stops them by pressing the notification's own buttons.
+ * alarm rings. It stops them by pressing the notification's own buttons. If the user also switched that on, it shows the
+ * phone's other notifications on the laptop, straight over the Wi-Fi and never through the relay.
  */
 class AlarmListener : NotificationListenerService() {
     /** Notification key to the ringing's id. */
@@ -211,6 +213,7 @@ class AlarmListener : NotificationListenerService() {
     private fun button(n: Notification, words: Regex) = n.actions?.firstOrNull { words.containsMatchIn(it.title ?: "") }?.actionIntent
 
     override fun onListenerConnected() {
+        it = this
         // If Android stopped this app while an alarm was turned down, the next alarm must be loud again.
         if (runCatching { activeNotifications.forEach(::onNotificationPosted) }.isSuccess) loud()
     }
@@ -223,8 +226,51 @@ class AlarmListener : NotificationListenerService() {
         }
     }
 
+    override fun onListenerDisconnected() { it = null }
+
+    /** What the laptop shows: notification key to its short id there. */
+    private val told = HashMap<String, String>()
+
+    private fun tell(s: StatusBarNotification) {
+        val store = Store.get(this)
+        if (store["notes"] != "1" || store.laptop == null || s.packageName == packageName) return
+        val n = s.notification
+        // What stays, sums up others, or plays music is no news.
+        if (s.isOngoing || n.flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE) != 0 || n.category == Notification.CATEGORY_TRANSPORT) return
+        val rank = Ranking()
+        if (currentRanking.getRanking(s.key, rank) && (rank.importance < NotificationManager.IMPORTANCE_DEFAULT || rank.isSuspended)) return
+        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty().take(600)
+        if (title.isEmpty() && text.isEmpty()) return
+        val again = "$title\n$text"
+        // Apps post the same again and again, for example to change an icon.
+        if (last[s.key] == again) return
+        last[s.key] = again
+        if (last.size > 60) last.remove(last.keys.first())
+        val id = told.getOrPut(s.key) { UUID.randomUUID().toString().take(12) }
+        val name = runCatching { packageManager.run { getApplicationLabel(getApplicationInfo(s.packageName, 0)).toString() } }.getOrDefault(s.packageName)
+        val m = JSONObject().put("t", "note").put("id", id).put("app", s.packageName).put("name", name).put("title", title).put("text", text)
+            .put("reply", reply(n) != null).put("code", code(again))
+        Laptop.pool.execute { if (runCatching { Laptop.get(this).near(m) }.getOrDefault(false)) Talk.get(this).listen(if (reply(n) != null) 600_000 else 120_000) }
+    }
+
+    private val last = LinkedHashMap<String, String>()
+
+    private fun reply(n: Notification) = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
+
+    /** From the laptop: an answer to a message, or "I have seen it" if there is no [text]. */
+    private fun answered(id: String, text: String?) {
+        val key = told.entries.find { it.value == id }?.key ?: return
+        val s = runCatching { getActiveNotifications(arrayOf(key)) }.getOrNull()?.firstOrNull() ?: return
+        if (text == null) return cancelNotification(key)
+        val a = reply(s.notification) ?: return
+        val i = Intent()
+        android.app.RemoteInput.addResultsToIntent(a.remoteInputs, i, android.os.Bundle().apply { a.remoteInputs.forEach { putCharSequence(it.resultKey, text) } })
+        runCatching { a.actionIntent.send(this, 0, i) }.onFailure { Log.w("LinkAgent", "reply: $it") }
+    }
+
     override fun onNotificationPosted(s: StatusBarNotification) {
-        if (!ringing(s)) return onNotificationRemoved(s)
+        if (Store.get(this)["alarms"] == "0" || !ringing(s)) { tell(s); return onNotificationRemoved(s, true) }
         if (s.key in seen) return
         val id = UUID.randomUUID().toString()
         seen[s.key] = id
@@ -255,13 +301,33 @@ class AlarmListener : NotificationListenerService() {
         Ringing.say(applicationContext, getString(R.string.turned_down))
     }
 
-    override fun onNotificationRemoved(s: StatusBarNotification) {
+    override fun onNotificationRemoved(s: StatusBarNotification) = onNotificationRemoved(s, false)
+
+    /** With [stays] it only stopped ringing. */
+    private fun onNotificationRemoved(s: StatusBarNotification, stays: Boolean) {
+        if (!stays) told.remove(s.key)?.let { id ->
+            last.remove(s.key)
+            Laptop.pool.execute { runCatching { Laptop.get(this).near(JSONObject().put("t", "gone").put("id", id)) } }
+        }
         val id = seen.remove(s.key) ?: return
         loud()
         Ringing.ended(applicationContext, id)
     }
 
     companion object {
+        @Volatile private var it: AlarmListener? = null
+
+        /** Whether the user switched on Android's "notification access". */
+        fun allowed(c: Context) = c.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(ComponentName(c, AlarmListener::class.java))
+
+        fun answer(id: String, text: String?) { it?.let { l -> l.mainExecutor.execute { l.answered(id, text) } } }
+
+        private val CODE = Regex("(?<![\\d.,/:-])(?:[A-Z]{1,3}-)?(\\d{3}[ -]\\d{3}|\\d{4,8})(?![\\d.,/:-]\\d|\\d)")
+        private val ABOUT = Regex("\\b(code|otp|passcode|one.?time|verification|verify|2fa|pin)\\b", RegexOption.IGNORE_CASE)
+
+        /** A one-time code in a message, so that the laptop can offer to copy it. */
+        fun code(s: String): String? = if (ABOUT.containsMatchIn(s)) CODE.find(s)?.groupValues?.get(1)?.filter { it.isDigit() } else null
+
         private val STOP = Regex("dismiss|stop|turn off|^off$|^end$|^ok$|^done$", RegexOption.IGNORE_CASE)
         private val SNOOZE = Regex("snooze|later", RegexOption.IGNORE_CASE)
     }

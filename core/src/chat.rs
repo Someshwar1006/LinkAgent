@@ -117,6 +117,8 @@ pub struct Laptop {
     /// Title and artist of what plays, or is paused.
     pub song: String,
     pub playing: bool,
+    /// What the headphones are called, if sound goes to some.
+    pub headphones: String,
 }
 
 /// The phone at a glance, as it last said.
@@ -134,6 +136,9 @@ pub struct Order {
     pub id: String,
     pub act: crate::PhoneAct,
     pub ring: String,
+    /// The answer to a message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 /// Everything that is newer than what the other side has.
@@ -149,4 +154,6 @@ pub struct News {
     pub laptop: Option<Laptop>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<Order>,
+    /// A file waits to be fetched.
+    pub files: bool,
 }

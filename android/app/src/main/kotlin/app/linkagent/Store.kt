@@ -34,8 +34,13 @@ class Store private constructor(c: Context) {
     private val p = c.getSharedPreferences("linkagent", Context.MODE_PRIVATE)
     private val list = load()
 
-    /** Set by the screen while it is visible. */
-    @Volatile var changed: (() -> Unit)? = null
+    @Volatile private var changed: (() -> Unit)? = null
+
+    /** [f] is told of every change of the history. */
+    fun listen(f: () -> Unit) { changed = f }
+
+    /** Someone looks at the app right now. */
+    @Volatile var visible = false
 
     private fun wrapper(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

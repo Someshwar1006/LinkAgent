@@ -23,7 +23,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 enum class Way { LOCAL, RELAY, OFFLINE, NO_RELAY, NO_NETWORK, REFUSED }
 
@@ -36,9 +35,6 @@ class Laptop private constructor(private val context: Context) {
     private val relay = Relay(store)
     private val reminders = Reminders.get(context)
 
-    /** Set by the screen while it is visible: told how the laptop was last reached. */
-    @Volatile var reached: ((Way) -> Unit)? = null
-
     /** Set by the screen while it is visible: told about a file the laptop offers {id, name, size}. */
     @Volatile var offered: ((JSONObject) -> Unit)? = null
 
@@ -47,10 +43,11 @@ class Laptop private constructor(private val context: Context) {
         private set
 
     private fun hasRelay() = store.laptop?.optJSONObject("relay") != null
+    private val talk get() = Talk.get(context)
     private fun said(w: Way) = w.also {
-        reached?.invoke(it)
-        // A phone that was locked out, perhaps because it was lost, must not go on showing reminders.
-        if (w == Way.REFUSED) reminders.clear()
+        talk.way = it
+        // A phone that was locked out, perhaps because it was lost, must not go on showing anything.
+        if (w == Way.REFUSED) { reminders.clear(); talk.forget() }
     }
 
     /** Pairs from the text of a QR code. Returns an error message, or null when paired. */
@@ -72,6 +69,7 @@ class Laptop private constructor(private val context: Context) {
                 store["id"] = r.getString("me")
                 store["ack"] = null
                 reminders.clear()
+                talk.forget()
                 store.laptop = c
                 null
             }
@@ -103,7 +101,7 @@ class Laptop private constructor(private val context: Context) {
             store.laptop = l.put("relay", r.optJSONObject("relay")).put("name", r.getString("name"))
             status = r.optString("status")
             r.optJSONArray("offers")?.let { a ->
-                for (i in 0 until a.length()) a.getJSONObject(i).let { if (it.getBoolean("ready")) fetch(it) else offered?.invoke(it) }
+                for (i in 0 until a.length()) a.getJSONObject(i).let { if (it.getBoolean("ready") || store["auto_files"] == "1") fetch(it) else offered?.invoke(it) }
             }
         }
         return r
@@ -180,6 +178,87 @@ class Laptop private constructor(private val context: Context) {
         return r.getString("sealed")
     }
 
+    /** Looks for files the laptop has for this phone. */
+    fun offers() { if (onLocalNetwork()) direct("", null, false) }
+
+    /**
+     * Fetches news of the conversation and of downloads. The [first] time it asks for everything new; after that it waits
+     * until there is something. Returns false if the laptop was not reached.
+     */
+    fun follow(first: Boolean): Boolean {
+        val m = talk.request(!first)
+        if (onLocalNetwork()) {
+            val r = direct("", null, first && !hasRelay(), m)
+            when (r.getString("state")) {
+                "done" -> {
+                    r.optJSONObject("chat")?.let { talk.take(it, true) }
+                    // Once in a while there is also mail that was sent while this phone was away.
+                    said(Way.LOCAL)
+                    return true
+                }
+                "refused" -> { said(Way.REFUSED); return false }
+            }
+        }
+        if (!hasRelay()) { said(if (onLocalNetwork()) Way.OFFLINE else Way.NO_RELAY); return false }
+        return try {
+            val online = if (first) collect(3, letter = seal("s", null, m)) else collect(25)
+            said(if (online) Way.RELAY else Way.OFFLINE)
+            true
+        } catch (e: Relay.Refused) {
+            said(Way.REFUSED); false
+        } catch (e: IOException) {
+            said(Way.NO_NETWORK); false
+        }
+    }
+
+    /** A message that does not belong into the conversation, such as from a slider. Returns the answer if there is one at once. */
+    fun quiet(m: JSONObject): JSONObject? {
+        val id = m.optString("id")
+        if (onLocalNetwork()) direct(id, null, false, m).let { if (it.getString("state") != "unreachable") return it }
+        if (hasRelay()) runCatching { collect(0, false, seal(id, null, m)) }.onFailure { Log.w("LinkAgent", "quiet: $it") }
+        return null
+    }
+
+    fun command(text: String) = quiet(JSONObject().put("t", "do").put("id", UUID.randomUUID().toString())
+        .put("at", System.currentTimeMillis() / 1000).put("text", text))
+
+    private val parts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** A picture of the laptop's screen, from this phone's cache or from the laptop. Slow when away from home. */
+    fun picture(name: String, size: Long): File? = synchronized(parts) {
+        val f = File(File(context.cacheDir, "pictures").apply { mkdirs() }, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        if (f.length() == size) return f
+        val new = File(f.path + ".part")
+        new.outputStream().use { out ->
+            var at = 0L
+            while (at < size) {
+                val id = UUID.randomUUID().toString()
+                val m = JSONObject().put("t", "picture").put("id", id).put("name", name).put("at", at)
+                var data = if (onLocalNetwork()) direct(id, null, false, m).optString("data").ifEmpty { null } else null
+                if (data == null && hasRelay()) {
+                    collect(5, false, seal(id, null, m))
+                    for (i in 0 until 4) { data = parts.remove(id); if (data != null) break; collect(5, false) }
+                }
+                val b = android.util.Base64.decode(data ?: return null, android.util.Base64.DEFAULT)
+                if (b.isEmpty()) return null
+                out.write(b)
+                at += b.size
+            }
+        }
+        // Old ones go, so that they do not pile up.
+        f.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(20)?.forEach { it.delete() }
+        new.renameTo(f)
+        f
+    }
+
+    /** For a broadcast, which only lives as long as its thread works: returns when the command is on its way. */
+    fun sendNow(text: String) {
+        val e = entry(text)
+        store.add(e)
+        CheckReceiver.at(context, e.until + AFTER)
+        runCatching { deliver(e) }.onFailure { store.settle(e.id, false, it.message ?: "$it") }
+    }
+
     /** Sends a command and settles its entry in the history, now or later. */
     fun send(text: String, then: ((Entry) -> Unit)? = null) {
         val now = System.currentTimeMillis()
@@ -203,19 +282,19 @@ class Laptop private constructor(private val context: Context) {
         start(entry(text).also { it.then = then })
     }
 
+    /** Something said, as a message for the conversation that all devices show. */
     private fun entry(said: String): Entry {
         val now = System.currentTimeMillis()
-        return Entry(UUID.randomUUID().toString(), said, context.getString(R.string.sending), true, now, now + ttl() * 1000)
+        val e = Entry(UUID.randomUUID().toString(), said, context.getString(R.string.sending), true, now, now + ttl() * 1000)
+        e.msg = JSONObject().put("t", "do").put("id", e.id).put("at", now / 1000).put("text", said).put("chat", true)
+        return e
     }
 
-    /** Answers the laptop's question in [e]: the number of an option, or null for "no". */
-    fun pick(e: Entry, n: Int?) {
-        val ask = e.ask ?: return
-        e.ask = null
-        store.save()
-        val options = ask.getJSONArray("options")
-        val said = if (n == null) context.getString(R.string.no) else options.getString(n)
-        start(entry(said).apply { msg = JSONObject().put("t", "pick").put("id", id).put("ask", ask.getString("id")).put("n", n) })
+    /** Answers the laptop's question: the number of an option, or null for "no". */
+    fun pick(ask: Question, n: Int?) {
+        store.entries().find { it.ask?.optString("id") == ask.id }?.let { it.ask = null; store.save() }
+        talk.picked(ask.id, if (n == null) context.getString(R.string.not_now) else ask.options[n])
+        start(entry("").apply { msg = JSONObject().put("t", "pick").put("id", id).put("ask", ask.id).put("n", n).put("chat", true) })
     }
 
     fun sendClipboard(text: String) = start(entry(context.getString(R.string.clip_send)).apply {
@@ -239,7 +318,7 @@ class Laptop private constructor(private val context: Context) {
     private fun deliver(e: Entry) {
         var unsure: String? = null
         fun tryDirect(search: Boolean): Boolean {
-            val r = direct(e.id, e.said.takeIf { e.msg == null }, search, e.msg)
+            val r = direct(e.id, null, search, e.msg)
             when (r.getString("state")) {
                 "done" -> {
                     said(Way.LOCAL)
@@ -262,7 +341,7 @@ class Laptop private constructor(private val context: Context) {
         }
         try {
             // The same id: if the direct attempt did arrive, the laptop answers again instead of running it twice.
-            val online = collect(20, letter = seal(e.id, e.said, e.msg))
+            val online = collect(if (store.visible) 1 else 20, letter = seal(e.id, null, e.msg))
             said(if (online) Way.RELAY else Way.OFFLINE)
             if (!e.waiting) return
             e.offline = !online
@@ -270,12 +349,11 @@ class Laptop private constructor(private val context: Context) {
             e.answer = if (online) "Waiting for the laptop's answer…"
             else "The laptop is offline. This runs if it is back by $time, otherwise it expires."
             store.save()
-            follow()
         } catch (x: Relay.Refused) {
             said(Way.REFUSED)
             store.settle(e.id, false, x.message!!)
         } catch (x: Relay.Unsure) {
-            follow()
+            // The answer comes with the next mail.
         } catch (x: IOException) {
             // No internet. The laptop may still be on this Wi-Fi under a new address.
             if (local && tryDirect(true)) return
@@ -286,7 +364,7 @@ class Laptop private constructor(private val context: Context) {
 
     /** Tells the laptop that something rings here, as long as [active] says so, and acts on its answers. */
     fun ringing(id: String, name: String, kind: String, snooze: Boolean, active: () -> Boolean) {
-        val m = JSONObject().put("t", "ringing").put("id", id).put("name", name).put("kind", kind).put("snooze", snooze)
+        val m = JSONObject().put("t", "ringing").put("id", id).put("name", name).put("kind", kind).put("snooze", snooze).put("pause", store["call_pause"] != "0")
         var told = false
         while (active()) {
             val start = System.currentTimeMillis()
@@ -371,7 +449,15 @@ class Laptop private constructor(private val context: Context) {
         direct("", null, false, JSONObject().put("t", "drop").put("id", o.getString("id")).put("got", false))
     }
 
-    fun sendFile(from: Uri, name: String) = transfer(context.getString(R.string.file_send, name)) { tmp ->
+    fun sendFile(from: Uri, name: String) = transfer(context.getString(R.string.file_send, name)) { tmp -> upload(from, name, tmp) }
+
+    /** A new picture for the widget on the laptop. Not worth a line in the conversation. */
+    fun sendPhoto(from: Uri, name: String) {
+        val tmp = File.createTempFile("photo", null, context.cacheDir)
+        try { upload(from, name, tmp, "photo") } finally { tmp.delete() }
+    }
+
+    private fun upload(from: Uri, name: String, tmp: File, kind: String = ""): String {
         val input = context.contentResolver.openInputStream(from) ?: throw IOException("That file cannot be read.")
         input.use { i ->
             tmp.outputStream().use { o ->
@@ -387,7 +473,7 @@ class Laptop private constructor(private val context: Context) {
                 }
             }
         }
-        file("put", "id" to UUID.randomUUID().toString(), "name" to name, "path" to tmp.path).getString("msg")
+        return file("put", "id" to UUID.randomUUID().toString(), "name" to name, "path" to tmp.path, "kind" to kind).getString("msg")
     }
 
     /** Sends live sound from [pipe] until either side ends it. Returns what to tell the user, or null if they stopped it here. */
@@ -412,32 +498,28 @@ class Laptop private constructor(private val context: Context) {
         }
     }
 
-    private val following = AtomicBoolean()
+    /** Whether the laptop answers on this Wi-Fi. */
+    fun near() = onLocalNetwork() && direct("", null, true).getString("state") == "done"
 
-    /** Waits for answers while the screen is visible. In the background a push does this. */
-    fun follow() {
-        if (!following.compareAndSet(false, true)) return
-        pool.execute {
-            try {
-                while (store.changed != null && store.entries().any { it.waiting }) {
-                    val start = System.currentTimeMillis()
-                    val left = store.entries().filter { it.waiting }.minOf { it.until } + AFTER - start
-                    try {
-                        said(if (collect((left / 1000).coerceIn(1, 25).toInt())) Way.RELAY else Way.OFFLINE)
-                    } catch (e: Relay.Refused) {
-                        said(Way.REFUSED)
-                        break
-                    } catch (e: IOException) {
-                        said(Way.NO_NETWORK)
-                        Thread.sleep(5000)
-                    }
-                    if (System.currentTimeMillis() - start < 1000) Thread.sleep(1000)
-                }
-            } finally {
-                following.set(false)
-            }
+    /** Plays the laptop's sound into [pipe] until either side ends it. Returns what to tell the user, if anything. */
+    fun hear(pipe: ParcelFileDescriptor): String? {
+        val fd: Int
+        val l = pipe.use {
+            if (!near()) return context.getString(R.string.hear_wifi)
+            fd = it.detachFd()
+            store.laptop!!
+        }
+        val r = Native.ask("hear", "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to l.getJSONArray("addrs"),
+            "port" to l.getInt("port"), "id" to UUID.randomUUID().toString(), "fd" to fd)
+        Log.i("LinkAgent", "hear: $r")
+        return when (r.getString("state")) {
+            "done", "refused" -> r.getString("msg").ifEmpty { null }
+            else -> context.getString(R.string.hear_lost)
         }
     }
+
+    /** Sends [m] if the laptop is on this Wi-Fi, and says whether it arrived. */
+    fun near(m: JSONObject): Boolean = onLocalNetwork() && direct("", null, false, m).let { it.getString("state") == "done" && it.optBoolean("ok", true) }
 
     /** Fetches mail, acts on it, and settles commands that ran out of time. Returns whether the laptop is online. */
     fun collect(wait: Int, settle: Boolean = true, letter: String? = null, ttl: Long = ttl()): Boolean {
@@ -447,10 +529,14 @@ class Laptop private constructor(private val context: Context) {
             "reminders" -> reminders.update(m)
             "act" -> Ringing.act(context, m)
             "dismiss" -> reminders.dismissed(m.getString("rid"), m.getLong("due"))
+            "chat" -> talk.take(m.getJSONObject("news"), m.getString("id").isNotEmpty())
+            "part" -> parts[m.getString("id")] = m.getString("data")
             "result" -> if (!reminders.settled(m.getString("id"), m.getBoolean("ok"))) {
                 // A repeated or very late answer finds nothing left to settle.
+                val asked = store.entries().find { it.id == m.getString("id") }
                 settle(m.getString("id"), m)?.let {
-                    if (store.changed == null) Notes.show(context, it.id, it.said, it.answer)
+                    // What belongs to the conversation is told by Talk.
+                    if (!store.visible && asked?.msg?.optBoolean("chat") != true && asked?.copy == true) Notes.show(context, it.id, it.said, it.answer)
                 }
             }
             "pong" -> store.laptop?.let { l ->
@@ -459,7 +545,7 @@ class Laptop private constructor(private val context: Context) {
                     .put("name", m.getString("name")).put("relay", m.optJSONObject("relay"))
             }
             "notice" -> if (store.firstTime(m.getString("id"))) {
-                store.add(Entry(m.getString("id"), m.getString("title"), m.getString("text"), true, System.currentTimeMillis()))
+                store.add(Entry(m.getString("id"), "", "${m.getString("title")}\n${m.getString("text")}", true, System.currentTimeMillis()))
                 Notes.show(context, m.getString("id"), m.getString("title"), m.getString("text"))
             }
         }
@@ -468,7 +554,7 @@ class Laptop private constructor(private val context: Context) {
             for (e in store.entries()) if (e.waiting && asked > e.until + AFTER / 2) {
                 val text = if (e.offline) "Expired. The laptop was offline, so this did not run."
                 else "No answer from the laptop in time. This probably did not run."
-                store.settle(e.id, false, text)?.let { if (store.changed == null) Notes.show(context, it.id, it.said, it.answer) }
+                store.settle(e.id, false, text)?.let { if (!store.visible) Notes.show(context, it.id, it.said, it.answer) }
             }
         }
         // Seen online before the deadline: from then on "it was offline" would be a guess.

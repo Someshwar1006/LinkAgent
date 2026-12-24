@@ -9,6 +9,7 @@ Flickable {
     contentHeight: col.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
+    onVisibleChanged: if (visible && link.up) link.loadApps()
     onLChanged: {
         if (!vol.held) vol.value = l.volume ?? 0
         if (!bright.held) bright.value = l.brightness ?? 0
@@ -37,6 +38,37 @@ Flickable {
                 Press { hint: "Previous"; icon: "M16 5v12L7 11ZM6 5v12"; radius: 22; onPressed: page.link.run("previous song") }
                 Press { hint: page.l.playing ? "Pause" : "Play"; icon: page.l.playing ? "M8 5v12M14 5v12" : "M7 4.500v13l10-6.500Z"; radius: 22; strong: true; onPressed: page.link.run(page.l.playing ? "pause" : "play") }
                 Press { hint: "Next"; icon: "M6 5v12l9-6ZM16 5v12"; radius: 22; onPressed: page.link.run("next song") }
+            }
+        }
+        Rectangle {
+            width: parent.width
+            height: 64
+            radius: 22
+            color: Style.card
+            visible: page.link.sound !== null
+            Icon { id: ears; x: 18; anchors.verticalCenter: parent.verticalCenter; color: Style.accent; path: "M4 13v-2a7 7 0 0 1 14 0v2M4 13h2.500v5H5a1 1 0 0 1-1-1ZM18 13h-2.500v5H17a1 1 0 0 0 1-1Z" }
+            Say {
+                anchors { left: ears.right; leftMargin: 12; right: hush.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                text: page.link.sound?.out ? "This laptop plays on " + page.link.sound.phone : "Sound from " + (page.link.sound?.phone ?? "")
+                font { pixelSize: 15; weight: Font.DemiBold }
+                maximumLineCount: 2; elide: Text.ElideRight; lineHeight: 1.1
+            }
+            Press { id: hush; anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter } radius: 20; textSize: 14; label: "Stop"; onPressed: page.link.run("stop listening") }
+        }
+        Column {
+            width: parent.width
+            spacing: 12
+            visible: page.link.photos.length > 0
+            Say { text: "Newest photos"; font { pixelSize: 15; weight: Font.DemiBold } }
+            ListView {
+                width: parent.width
+                height: 96
+                orientation: ListView.Horizontal
+                spacing: 10
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: page.link.photos
+                delegate: Photo {}
             }
         }
         Slider {
@@ -94,6 +126,41 @@ Flickable {
                     }
                     HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: { tile.go(); if (tile.modelData.chat) page.asked() } }
+                }
+            }
+        }
+        // The phone's own apps, each in a window of its own.
+        Column {
+            width: parent.width
+            spacing: 14
+            visible: page.link.apps.length > 0
+            Say { text: "Phone apps"; font { pixelSize: 15; weight: Font.DemiBold } }
+            Grid {
+                id: apps
+                width: parent.width
+                columns: Math.max(3, Math.floor(width / 92))
+                rowSpacing: 14
+                Repeater {
+                    model: page.visible ? page.link.apps : []
+                    Item {
+                        id: app
+                        required property var modelData
+                        width: apps.width / apps.columns
+                        height: 78
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: modelData.name
+                        Keys.onReturnPressed: page.link.openApp(modelData.package)
+                        Rectangle { anchors { fill: parent; margins: 1 } radius: 16; color: on.hovered ? Style.field : "transparent"; border { width: app.activeFocus ? 2 : 0; color: Style.accent } }
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Image { anchors.horizontalCenter: parent.horizontalCenter; width: 42; height: 42; sourceSize: Qt.size(84, 84); asynchronous: true; source: app.modelData.icon ? "file://" + app.modelData.icon : "" }
+                            Say { width: app.width - 10; horizontalAlignment: Text.AlignHCenter; text: app.modelData.name; font.pixelSize: 12; color: Style.soft; wrapMode: Text.NoWrap; elide: Text.ElideRight }
+                        }
+                        HoverHandler { id: on; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: page.link.openApp(app.modelData.package) }
+                    }
                 }
             }
         }

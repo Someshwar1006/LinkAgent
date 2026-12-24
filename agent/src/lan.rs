@@ -5,6 +5,7 @@ use crate::paths::{append, Paths};
 use crate::relay;
 use crate::sound::Player;
 use jiff::Zoned;
+use linkagent_core::chat::News;
 use linkagent_core::{
     device_id, random, Channel, Handshake, Hello, Key, PairCode, PhoneAct, RelayAccess, ToLaptop, ToPhone, MODE_PAIR,
     MODE_SESSION, SERVICE, SOUND,
@@ -77,6 +78,13 @@ pub enum Msg {
     Mail(u64, String, Vec<u8>),
     /// The relay knows that no phone is left.
     RelayEmpty,
+    /// A command has run.
+    Done(crate::daemon::Work, crate::agent::Answer),
+    /// A download can start: the server was asked how large it is.
+    Fetch(crate::daemon::Work, crate::agent::Answer, crate::jobs::Start),
+    /// An answer that took a moment.
+    Reply(crate::daemon::Back, ToPhone),
+    Glance(linkagent_core::chat::Laptop),
 }
 
 struct Pairing {
@@ -109,7 +117,7 @@ pub struct Lan {
     complained: bool,
 }
 
-fn host_name() -> String {
+pub fn host_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Laptop".into())
 }
 
@@ -445,14 +453,20 @@ impl Shared {
 
     async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> Option<ToPhone> {
         let (otx, orx) = oneshot::channel();
-        let ring = if let ToLaptop::Ringing { id, .. } = &m { Some(id.clone()) } else { None };
+        // What to say if nothing happens while the phone waits. It then asks again.
+        let quiet = match &m {
+            ToLaptop::Ringing { id, .. } => Some(ToPhone::Act { id: String::new(), act: PhoneAct::Wait, ring: id.clone() }),
+            ToLaptop::Chat { id, since, wait: true, .. } => {
+                Some(ToPhone::Chat { id: id.clone(), news: News { rev: *since, ..Default::default() } })
+            }
+            _ => None,
+        };
         let _ = tx.send(Msg::Remote(d.clone(), m, otx)).await;
-        let answer = match ring {
+        let answer = match quiet {
             None => orx.await,
-            // Nobody pressed a button yet. The phone asks again while it rings.
-            Some(ring) => match timeout(HOLD, orx).await {
+            Some(quiet) => match timeout(HOLD, orx).await {
                 Ok(r) => r,
-                Err(_) => return Some(ToPhone::Act { id: String::new(), act: PhoneAct::Wait, ring }),
+                Err(_) => return Some(quiet),
             },
         };
         answer.ok()

@@ -131,7 +131,7 @@ fn command(id: String, at: i64, text: Option<String>, msg: Option<ToLaptop>) -> 
         return m;
     }
     match text {
-        Some(text) => ToLaptop::Do { id, at, text },
+        Some(text) => ToLaptop::Do { id, at, text, chat: false },
         None => ToLaptop::Ping { id },
     }
 }
@@ -339,7 +339,10 @@ mod tests {
         let (key, to) = (hex(&phone.private), hex(&laptop.public));
         let s = v(json!({"op": "seal", "key": key, "laptop": to, "id": "a", "at": 100, "ttl": 600, "text": "lock"}));
         let l = mail::open::<ToLaptop>(&laptop.private, &phone.public, &bytes(s["sealed"].as_str().unwrap()).unwrap()).unwrap();
-        assert_eq!(l, Letter { at: 100, ttl: 600, msg: ToLaptop::Do { id: "a".into(), at: 100, text: "lock".into() } });
+        assert_eq!(
+            l,
+            Letter { at: 100, ttl: 600, msg: ToLaptop::Do { id: "a".into(), at: 100, text: "lock".into(), chat: false } }
+        );
 
         let note =
             |at, id: &str| Letter { at, ttl: 600, msg: ToPhone::Notice { id: id.into(), title: "t".into(), text: "x".into() } };

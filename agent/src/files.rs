@@ -45,7 +45,7 @@ fn kind(ext: &str) -> &'static str {
 }
 
 /// Where the user's folder of this name is. Desktops let people rename or move them.
-fn locate(home: &Path, folder: &str) -> PathBuf {
+pub fn locate(home: &Path, folder: &str) -> PathBuf {
     let key = format!("XDG_{}_DIR", if folder == "Downloads" { "DOWNLOAD".into() } else { folder.to_uppercase() });
     let text = std::fs::read_to_string(home.join(".config/user-dirs.dirs")).unwrap_or_default();
     let set = text.lines().find_map(|l| l.trim().strip_prefix(&key)?.strip_prefix('=')).map(|v| v.trim_matches('"'));

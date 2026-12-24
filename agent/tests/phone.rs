@@ -119,7 +119,7 @@ fn recorded_command_is_rejected() {
 fn same_id_runs_once() {
     let l = Laptop::start("twice");
     let (key, code) = l.paired("Phone");
-    let m = ToLaptop::Do { id: "same".into(), at: 0, text: "volume 33".into() };
+    let m = ToLaptop::Do { id: "same".into(), at: 0, text: "volume 33".into(), chat: false };
     for _ in 0..2 {
         let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
         assert_eq!(result(c.ask(&m)), (true, "[dry run] volume 0.33".into()));
@@ -245,9 +245,9 @@ fn a_hostile_phone_cannot_stop_it() {
             let interval = every(Rule::Interval { secs: num });
             let days = every(Rule::Days { mask: num as u8, hour: num as i8, minute: num as i8 });
             let all = [
-                ToLaptop::Do { id: id(), at: num, text: text.clone() },
-                ToLaptop::Do { id: id(), at: num, text: format!("remind me in {num} days to x") },
-                ToLaptop::Do { id: id(), at: num, text: format!("volume {num}") },
+                ToLaptop::Do { id: id(), at: num, text: text.clone(), chat: false },
+                ToLaptop::Do { id: id(), at: num, text: format!("remind me in {num} days to x"), chat: false },
+                ToLaptop::Do { id: id(), at: num, text: format!("volume {num}"), chat: false },
                 ToLaptop::Ping { id: text.clone() },
                 ToLaptop::Rem { id: id(), change: Change::Add { r } },
                 ToLaptop::Rem { id: id(), change: Change::Add { r: interval } },
@@ -256,7 +256,7 @@ fn a_hostile_phone_cannot_stop_it() {
                 ToLaptop::Rem { id: id(), change: Change::Snooze { rid: format!("r{num}"), due: num, until: num } },
                 ToLaptop::Rem { id: id(), change: Change::Cancel { rid: text.clone() } },
                 ToLaptop::Sync { id: id() },
-                ToLaptop::Pick { id: id(), ask: text.clone(), n: Some(num as usize) },
+                ToLaptop::Pick { id: id(), ask: text.clone(), n: Some(num as usize), chat: false },
                 ToLaptop::Clip { id: id(), text: text.clone() },
                 ToLaptop::Put { id: id(), name: text.clone(), size: big, at: 0, data: "AAAA".into() },
                 ToLaptop::Put { id: id(), name: text.clone(), size: 3, at: big, data: "AAAA".into() },

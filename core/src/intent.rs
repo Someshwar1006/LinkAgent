@@ -1,5 +1,6 @@
 //! Deterministic text-to-action parser. No network, no AI.
-use crate::fuzzy::command_word;
+use crate::chat::JobAct;
+use crate::fuzzy::{command_word, distance};
 use crate::timeparse::{self, When};
 use crate::PhoneAct;
 use jiff::Zoned;
@@ -37,6 +38,19 @@ pub enum Action {
     /// Send the file with these words in its name to a phone.
     SendFile(String),
     Phone(PhoneAct),
+    /// How the downloads and other long jobs are going.
+    Jobs,
+    /// With some words of its name, or none for all.
+    Job(JobAct, String),
+    /// Once the running jobs are done. None forgets it.
+    After(Option<Power>),
+    /// Download this address.
+    Fetch(String),
+    /// Say when this program ends.
+    Watch(String),
+    /// Show a picture of the screen in the conversation.
+    Screen,
+    Help,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,6 +78,52 @@ impl Action {
             Action::Power(Power::Shutdown) => Some("Shut down the laptop? Unsaved work is lost."),
             Action::Power(Power::Restart) => Some("Restart the laptop? Unsaved work is lost."),
             _ => None,
+        }
+    }
+
+    /// Easy to put right again, so the AI may do it without asking first.
+    pub fn harmless(&self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            Remind { .. }
+                | ListReminders
+                | Open(_)
+                | VolumeGet
+                | VolumeSet(_)
+                | VolumeStep(_)
+                | Mute(_)
+                | BrightnessGet
+                | BrightnessSet(_)
+                | BrightnessStep(_)
+                | Media(_)
+                | Battery
+                | Running
+                | Jobs
+                | Watch(_)
+                | Screen
+                | Help
+        )
+    }
+
+    /// What to say while it is being done.
+    pub fn doing(&self) -> &'static str {
+        use Action::*;
+        match self {
+            Remind { .. } | CancelReminder(_) => "Changing your reminders",
+            ListReminders => "Looking at your reminders",
+            Open(_) => "Opening it",
+            VolumeGet | VolumeSet(_) | VolumeStep(_) | Mute(_) => "Setting the volume",
+            BrightnessGet | BrightnessSet(_) | BrightnessStep(_) => "Setting the brightness",
+            Media(_) => "Asking the music player",
+            Battery => "Looking at the battery",
+            Running => "Looking at running programs",
+            Screenshot | Screen => "Taking a picture of the screen",
+            SendFile(_) => "Looking for the file",
+            Phone(_) => "Calling the phone",
+            Jobs | Job(..) | After(_) => "Looking at the downloads",
+            Fetch(_) => "Starting the download",
+            _ => "On it",
         }
     }
 }
@@ -131,6 +191,12 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
         ["remind", ..] => remind(&raw[1..], &t[1..], now),
         ["set" | "add" | "create" | "make", "a" | "an", "reminder", ..] => remind(&raw[3..], &t[3..], now),
         ["set" | "add" | "create" | "make", "reminder", ..] => remind(&raw[2..], &t[2..], now),
+        ["download" | "get" | "fetch", _] | ["download" | "get" | "fetch", _, "on" | "to", ..]
+            if raw[1].starts_with("http://") || raw[1].starts_with("https://") =>
+        {
+            Intent::Do(Action::Fetch(raw[1].into()))
+        }
+        [one] if one.starts_with("https://") => Intent::Do(Action::Fetch(raw[0].into())),
         ["open" | "launch" | "start" | "run", rest @ ..] => {
             let skip = usize::from(matches!(rest.first(), Some(&"the" | &"my" | &"up")));
             let end = if rest.len() > skip + 1 && matches!(rest.last(), Some(&"app" | &"application" | &"game")) { 1 } else { 0 };
@@ -150,9 +216,134 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
                     }
                 }
             }
-            simple(&t)
+            match simple(&t) {
+                Intent::Unknown => {}
+                i => return i,
+            }
+            match corrected(&t) {
+                Some(l) => simple(&l),
+                None => Intent::Unknown,
+            }
         }
     }
+}
+
+/// The sentence with typos in its longer command words put right, if there are any.
+fn corrected<'a>(t: &[&'a str]) -> Option<Vec<&'a str>> {
+    const WORDS: [&str; 16] = [
+        "brightness",
+        "screenshot",
+        "clipboard",
+        "reminders",
+        "downloads",
+        "download",
+        "downloading",
+        "volume",
+        "battery",
+        "restart",
+        "shutdown",
+        "previous",
+        "snooze",
+        "finished",
+        "laptop",
+        "screen",
+    ];
+    let near = |w: &str, want: &str| {
+        let far = distance(w, want);
+        // Two slips only in words so long that nothing else comes close.
+        far == 1 && want.len() >= 6 && w.len() >= 5 || far == 2 && want.len() >= 8 && w.len() >= 7
+    };
+    let mut changed = false;
+    let fix = |w: &&'a str| {
+        if WORDS.contains(w) {
+            return *w;
+        }
+        let best = WORDS.iter().filter(|x| near(w, x)).min_by_key(|x| distance(w, x));
+        best.map_or(*w, |x| {
+            changed = true;
+            x
+        })
+    };
+    let out = t.iter().map(fix).collect();
+    changed.then_some(out)
+}
+
+/// Downloads and other jobs that take a while.
+fn jobs(t: &[&str]) -> Option<Action> {
+    let job = |w: &str| matches!(w, "download" | "downloads" | "copy" | "copying" | "job" | "jobs" | "render" | "rendering");
+    let small = |w: &str| {
+        matches!(
+            w,
+            "the"
+                | "my"
+                | "a"
+                | "to"
+                | "it"
+                | "is"
+                | "are"
+                | "of"
+                | "that"
+                | "thats"
+                | "that's"
+                | "all"
+                | "please"
+                | "laptop"
+                | "on"
+        )
+    };
+    let more = t.len() > 1;
+    let t: Vec<&str> = t.iter().copied().filter(|w| !small(w)).collect();
+    let rest = |l: &[&str]| l.iter().copied().filter(|w| !job(w)).collect::<Vec<_>>().join(" ");
+    // "shut down when it's done", "sleep after the downloads"
+    if let Some(i) = t.iter().position(|w| matches!(*w, "when" | "once" | "after")) {
+        let ends = |w: &str| matches!(w, "done" | "finished" | "finishes" | "complete" | "completed" | "over" | "ready" | "ends");
+        let filler = |w: &str| matches!(w, "they" | "they're" | "theyre" | "it's" | "its" | "everything" | "has" | "have");
+        let tail = &t[i + 1..];
+        if !tail.is_empty() && tail.iter().all(|w| ends(w) || job(w) || filler(w)) {
+            match &t[..i] {
+                ["shutdown"] | ["shut", "down"] | ["turn" | "switch" | "power", "off"] => {
+                    return Some(Action::After(Some(Power::Shutdown)))
+                }
+                ["sleep" | "suspend"] | ["go", "sleep"] => return Some(Action::After(Some(Power::Sleep))),
+                _ => {}
+            }
+        }
+        if let ["tell" | "notify", "me"] | ["let", "me", "know"] = &t[..i] {
+            let name: Vec<&str> = tail.iter().copied().filter(|w| !ends(w) && !filler(w)).collect();
+            if name.len() == 1 && !job(name[0]) && tail.len() > 1 {
+                return Some(Action::Watch(name[0].into()));
+            }
+            // Every job says so by itself.
+            return tail.iter().any(|w| job(w)).then_some(Action::Jobs);
+        }
+        return None;
+    }
+    match t.as_slice() {
+        ["don't" | "dont", "shut", "down"]
+        | ["don't" | "dont", "shutdown" | "sleep"]
+        | ["keep", "on"]
+        | ["keep", "awake"]
+        | ["stay", "on" | "awake"]
+        | ["do", "not", "shut", "down"] => return Some(Action::After(None)),
+        // "keep it on": the small words are gone by now.
+        ["keep"] if more => return Some(Action::After(None)),
+        [w] if job(w) => return Some(Action::Jobs),
+        ["what's" | "whats" | "what", "downloading"] | ["downloading"] => return Some(Action::Jobs),
+        ["how's" | "hows" | "how" | "show" | "check" | "list" | "what" | "status", w, rest @ ..]
+            if job(w) && rest.iter().all(|w| matches!(*w, "going" | "doing" | "status" | "progress" | "running")) =>
+        {
+            return Some(Action::Jobs);
+        }
+        ["how", "long" | "much" | "far", rest @ ..] if rest.iter().any(|w| job(w)) => return Some(Action::Jobs),
+        _ => {}
+    }
+    let has = t.iter().any(|w| job(w));
+    Some(match t.as_slice() {
+        ["pause", l @ ..] if has => Action::Job(JobAct::Pause, rest(l)),
+        ["resume" | "continue" | "unpause", l @ ..] if has => Action::Job(JobAct::Resume, rest(l)),
+        ["cancel" | "stop" | "abort", l @ ..] if has => Action::Job(JobAct::Cancel, rest(l)),
+        _ => return None,
+    })
 }
 
 /// Phrases that must match as a whole, so extra words never trigger an action by accident.
@@ -168,6 +359,9 @@ fn simple(t: &[&str]) -> Intent {
         | ["list" | "show", "all", "reminders"]
         | ["what", "are", "reminders"] => return Intent::Do(Action::ListReminders),
         _ => {}
+    }
+    if let Some(a) = jobs(t) {
+        return Intent::Do(a);
     }
     if let Some(a) = whole(&core) {
         return Intent::Do(a);
@@ -244,6 +438,9 @@ fn whole(t: &[&str]) -> Option<Action> {
         ["reboot" | "restart"] => Action::Power(Power::Restart),
         ["battery"] | ["battery", "status" | "level"] | ["how", "much", "battery"] => Action::Battery,
         ["screenshot"] | ["take", "screenshot"] => Action::Screenshot,
+        ["show", "screen"] | ["show", "me", "screen"] | ["what's" | "whats", "on", "screen"] | ["screen"] => Action::Screen,
+        ["help"] | ["what", "can", "you", "do"] => Action::Help,
+        ["what's" | "whats" | "what", "using", "memory" | "ram"] | ["what", "is", "using", "memory" | "ram"] => Action::Running,
         ["what's" | "whats", "running"] | ["what", "is", "running"] => Action::Running,
         ["clipboard"] | ["send" | "show" | "get" | "copy", "clipboard"] => Action::ClipboardGet,
         ["send", "clipboard", "phone"] | ["send", "clipboard", "me"] => Action::ClipboardGet,
@@ -441,6 +638,27 @@ mod tests {
             ("listen to my phone", "Phone(Listen)"),
             ("stop listening", "Phone(Unlisten)"),
             ("forget chrome", r#"Forget("chrome")"#),
+            ("Set brigness at 100", "BrightnessSet(100)"),
+            ("birghtness 40", "BrightnessSet(40)"),
+            ("take a screnshot", "Screenshot"),
+            ("hows my downlod going", "Jobs"),
+            ("What's downloading?", "Jobs"),
+            ("downloads", "Jobs"),
+            ("how long until my download is done", "Jobs"),
+            ("shut it down when thats done", "After(Some(Shutdown))"),
+            ("shut down the laptop when the download is finished", "After(Some(Shutdown))"),
+            ("sleep when the downloads finishes", "After(Some(Sleep))"),
+            ("keep it on", "After(None)"),
+            ("don't shut down", "After(None)"),
+            ("pause the download", r#"Job(Pause, "")"#),
+            ("pause the ubuntu download", r#"Job(Pause, "ubuntu")"#),
+            ("resume all downloads", r#"Job(Resume, "")"#),
+            ("cancel the download", r#"Job(Cancel, "")"#),
+            ("download https://Example.com/A.iso", r#"Fetch("https://Example.com/A.iso")"#),
+            ("tell me when ffmpeg is done", r#"Watch("ffmpeg")"#),
+            ("Show my screen", "Screen"),
+            ("What's using memory?", "Running"),
+            ("what can you do", "Help"),
         ] {
             assert_eq!(p(s), want, "{s}");
         }
@@ -463,6 +681,12 @@ mod tests {
             "play chess",
             "send my clipboard to the laptop",
             "volume of a sphere",
+            "call me when dinner is done",
+            "shut down when I say so",
+            "stop",
+            "cancel",
+            "keep",
+            "how much is a car",
             "",
             "?!",
         ] {

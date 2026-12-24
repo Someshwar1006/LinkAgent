@@ -24,7 +24,8 @@ fn stop_and_snooze_from_the_laptop() {
     let (key, code) = l.paired("Note");
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     assert!(l.cli(&["do", "stop alarm"]).contains("No phone has reported"));
-    assert!(l.cli(&["do", "find my phone"]).contains("only call the phone through the relay"), "honest about what is missing");
+    assert!(l.cli(&["do", "find my phone"]).contains("cannot reach your phone right now"), "honest about what is missing");
+    assert!(l.log().lines().any(|l| l.contains("find my phone") && l.contains("\"ok\":false")), "also in the log: {}", l.log());
 
     std::thread::scope(|s| {
         // The phone's question is held until somebody decides.

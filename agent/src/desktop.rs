@@ -1,6 +1,6 @@
 //! Brightness, media players, power, clipboard, screenshots and what is running. All through the desktop's own
 //! D-Bus interfaces, except screenshots, which KDE only lets its own tool take.
-use crate::exec::{user_env, Exec, Res};
+use crate::exec::{turn, user_env, Exec, Res};
 use linkagent_core::intent::{Media, Power};
 use std::collections::HashMap;
 use std::path::Path;
@@ -51,6 +51,36 @@ async fn track(bus: &Connection, player: &str) -> String {
     }
 }
 
+/// Every media player, playing ones first (0), then paused ones (1).
+async fn players(bus: &Connection) -> Res<Vec<(u8, String)>> {
+    let m = bus
+        .call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ListNames", &())
+        .await
+        .map_err(|e| e.to_string())?;
+    let names: Vec<String> = m.body().deserialize().map_err(|e| e.to_string())?;
+    let mut players = Vec::new();
+    for n in names.into_iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
+        let s = player_property(bus, &n, "PlaybackStatus").await;
+        let rank = match s.and_then(|v| String::try_from(v).ok()).as_deref() {
+            Some("Playing") => 0,
+            Some("Paused") => 1,
+            _ => 2,
+        };
+        players.push((rank, n));
+    }
+    players.sort();
+    Ok(players)
+}
+
+/// The laptop's own battery: percent, and whether it is plugged in.
+pub fn charge(sys: &Path) -> Option<(u8, bool)> {
+    let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+    let mut all: Vec<_> = std::fs::read_dir(sys).ok()?.flatten().map(|e| e.path()).collect();
+    all.sort();
+    let d = all.iter().find(|d| read(d, "type") == "Battery" && read(d, "scope") != "Device")?;
+    Some((read(d, "capacity").parse().ok()?, read(d, "status") != "Discharging"))
+}
+
 pub fn battery(sys: &Path) -> Res<String> {
     let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
     let all = std::fs::read_dir(sys).map_err(|e| e.to_string())?.flatten().map(|e| e.path());
@@ -97,10 +127,21 @@ pub fn running() -> Res<String> {
 
 impl Exec {
     /// `change` is a percentage, relative or not.
-    pub async fn brightness(&mut self, change: Option<(i32, bool)>) -> Res<String> {
+    pub async fn brightness(&self, change: Option<(i32, bool)>) -> Res<String> {
         if let (true, Some((n, relative))) = (self.dry, change) {
             return Ok(format!("[dry run] brightness {}{n}%", if relative { "by " } else { "" }));
         }
+        let _turn = turn(&self.screen, "The screen's brightness control").await?;
+        let all = self.set_brightness(change);
+        // KDE's service was seen to hang for twenty seconds.
+        tokio::time::timeout(Duration::from_secs(4), all)
+            .await
+            .unwrap_or_else(|_| Err("The screen's brightness control is not answering right now. Try again in a moment.".into()))
+            .map(|n| format!("Brightness {n}%"))
+    }
+
+    /// Changes it if asked to, and says how bright it is in percent.
+    pub async fn set_brightness(&self, change: Option<(i32, bool)>) -> Res<u8> {
         let bus = self.bus().await?;
         let number = |m: Message| m.body().deserialize::<i32>().map_err(|e| e.to_string());
         let max = number(brightness(&bus, "brightnessMax", &()).await?)?;
@@ -114,30 +155,16 @@ impl Exec {
             now = (if relative { now + part } else { part }).clamp((max / 50).max(1), max);
             brightness(&bus, "setBrightness", &(now,)).await?;
         }
-        Ok(format!("Brightness {}%", (now as i64 * 100 + max as i64 / 2) / max as i64))
+        Ok(((now as i64 * 100 + max as i64 / 2) / max as i64).clamp(0, 100) as u8)
     }
 
-    pub async fn media(&mut self, what: Media) -> Res<String> {
+    pub async fn media(&self, what: Media) -> Res<String> {
         if self.dry {
             return Ok(format!("[dry run] media {what:?}"));
         }
+        let _turn = turn(&self.player, "The music player").await?;
         let bus = self.bus().await?;
-        let m = bus
-            .call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ListNames", &())
-            .await
-            .map_err(|e| e.to_string())?;
-        let names: Vec<String> = m.body().deserialize().map_err(|e| e.to_string())?;
-        let mut players = Vec::new();
-        for n in names.into_iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
-            let s = player_property(&bus, &n, "PlaybackStatus").await;
-            let rank = match s.and_then(|v| String::try_from(v).ok()).as_deref() {
-                Some("Playing") => 0,
-                Some("Paused") => 1,
-                _ => 2,
-            };
-            players.push((rank, n));
-        }
-        players.sort();
+        let players = players(&bus).await?;
         let Some((rank, player)) = players.first() else { return Err("Nothing is playing.".into()) };
         let method = match what {
             Media::Now if *rank == 0 => return Ok(format!("Playing: {}", track(&bus, player).await)),
@@ -161,8 +188,38 @@ impl Exec {
         Ok(format!("{method}: {}", track(&bus, player).await).trim_end_matches([':', ' ']).to_string())
     }
 
+    /// For the headline and the sliders. What does not answer quickly is left out.
+    pub async fn glance(&self, name: &str) -> linkagent_core::chat::Laptop {
+        let mut l = linkagent_core::chat::Laptop { name: name.into(), ..Default::default() };
+        if let Some((n, plugged)) = charge(Path::new("/sys/class/power_supply")) {
+            (l.battery, l.charging) = (Some(n), plugged);
+        }
+        if self.dry {
+            return l;
+        }
+        let quick = Duration::from_millis(700);
+        let song = async {
+            let bus = self.bus().await.ok()?;
+            let (rank, player) = players(&bus).await.ok()?.into_iter().next()?;
+            (rank < 2).then_some((track(&bus, &player).await, rank == 0))
+        };
+        let (sound, bright, song) = tokio::join!(
+            tokio::time::timeout(quick, self.loudness()),
+            tokio::time::timeout(quick, self.set_brightness(None)),
+            tokio::time::timeout(quick, song),
+        );
+        if let Ok(Ok((v, muted))) = sound {
+            (l.volume, l.muted) = (Some(v), muted);
+        }
+        l.brightness = bright.ok().and_then(Result::ok);
+        if let Ok(Some((s, playing))) = song {
+            (l.song, l.playing) = (s.chars().take(200).collect(), playing);
+        }
+        l
+    }
+
     /// `later` leaves time for the answer to reach the phone first.
-    pub async fn power(&mut self, what: Power, later: bool) -> Res<String> {
+    pub async fn power(&self, what: Power, later: bool) -> Res<String> {
         let (method, doing) = match what {
             Power::Sleep => ("Suspend", "Going to sleep"),
             Power::Shutdown => ("PowerOff", "Shutting down"),
@@ -192,7 +249,7 @@ impl Exec {
         Ok(doing.into())
     }
 
-    pub async fn clipboard(&mut self) -> Res<String> {
+    pub async fn clipboard(&self) -> Res<String> {
         if self.dry {
             return Ok("[dry run] clipboard text".into());
         }
@@ -205,7 +262,7 @@ impl Exec {
         }
     }
 
-    pub async fn set_clipboard(&mut self, text: &str) -> Res<String> {
+    pub async fn set_clipboard(&self, text: &str) -> Res<String> {
         if self.dry {
             return Ok(format!("[dry run] clipboard set, {} characters", text.chars().count()));
         }
@@ -213,14 +270,33 @@ impl Exec {
         Ok("Copied to the laptop's clipboard".into())
     }
 
+    /// A picture of the screen for the conversation: its name in data/screenshots, and its size. A JPEG, which is
+    /// small enough for a phone far away.
+    pub async fn picture(&self, root: &Path, name: &str) -> Res<(String, u64)> {
+        let name = format!("{name}.jpg");
+        let file = root.join("data/screenshots").join(&name);
+        if self.dry {
+            std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+            std::fs::write(&file, "picture").map_err(|e| e.to_string())?;
+        } else {
+            self.shoot(root, &file).await?;
+        }
+        Ok((name, std::fs::metadata(&file).map_err(|e| e.to_string())?.len()))
+    }
+
     pub async fn screenshot(&self, root: &Path, name: &str) -> Res<String> {
         let file = root.join("data/screenshots").join(format!("{name}.png"));
         if self.dry {
             return Ok(format!("[dry run] screenshot {}", file.display()));
         }
+        self.shoot(root, &file).await?;
+        Ok(format!("Saved {}", file.display()))
+    }
+
+    async fn shoot(&self, root: &Path, file: &Path) -> Res<()> {
         std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
         let mut c = std::process::Command::new("spectacle");
-        c.args(["--background", "--nonotify", "--fullscreen", "--output"]).arg(&file);
+        c.args(["--background", "--nonotify", "--fullscreen", "--output"]).arg(file);
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         user_env(&mut c);
         // It would save its window settings in the user's home folder otherwise.
@@ -231,7 +307,7 @@ impl Exec {
         c.kill_on_drop(true);
         let r = tokio::time::timeout(Duration::from_secs(15), c.status()).await;
         if file.is_file() {
-            return Ok(format!("Saved {}", file.display()));
+            return Ok(());
         }
         Err(match r {
             Ok(Err(e)) => format!("Could not run spectacle: {e}"),

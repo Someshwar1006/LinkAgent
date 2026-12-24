@@ -133,7 +133,7 @@ pub fn say(text: &str) -> ToLaptop {
     // A new id each time, as the app does.
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let id = format!("c{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    ToLaptop::Do { id, at: 0, text: text.into() }
+    ToLaptop::Do { id, at: 0, text: text.into(), chat: false }
 }
 
 pub fn result(r: Result<ToPhone, Error>) -> (bool, String) {

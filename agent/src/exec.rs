@@ -1,17 +1,23 @@
 //! The only place that acts on the laptop. There is no shell here.
 use crate::apps::App;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
+use tokio::sync::{Mutex, MutexGuard};
 use zbus::{connection::Builder, zvariant::Value, Connection};
 
 pub struct Exec {
     /// Report what would happen without doing it. Used by the automated checks.
     pub dry: bool,
-    bus: Option<Connection>,
-    shown: u32,
+    bus: RefCell<Option<Connection>>,
+    shown: Cell<u32>,
+    /// Commands run side by side, but those for the same thing take turns, in the order they came.
+    pub sound: Mutex<()>,
+    pub screen: Mutex<()>,
+    pub player: Mutex<()>,
 }
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -20,6 +26,15 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 pub type Res<T> = Result<T, String>;
 
+/// A command that had to wait longer than this for its turn is not done any more: when a frozen service comes back,
+/// the taps of the last half minute must not all happen at once.
+const TURN: Duration = Duration::from_secs(3);
+
+pub async fn turn<'a>(m: &'a Mutex<()>, what: &str) -> Res<MutexGuard<'a, ()>> {
+    let late = |_| format!("{what} is not answering right now, so nothing was changed. Try again in a moment.");
+    tokio::time::timeout(TURN, m.lock()).await.map_err(late)
+}
+
 /// A connection to the desktop's bus or to the system's, on which no call waits forever.
 pub async fn connect(system: bool) -> zbus::Result<Connection> {
     let b = if system { Builder::system()? } else { Builder::session()? };
@@ -27,6 +42,15 @@ pub async fn connect(system: bool) -> zbus::Result<Connection> {
         Ok(c) => c,
         Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
     }
+}
+
+/// Asks the system not to sleep on its own for as long as what this returns is kept.
+pub async fn stay_awake() -> Option<std::os::fd::OwnedFd> {
+    let sys = connect(true).await.ok()?;
+    let args = ("sleep:idle", "LinkAgent", "Something is still downloading or running", "block");
+    let (name, path) = ("org.freedesktop.login1", "/org/freedesktop/login1");
+    let m = sys.call_method(Some(name), path, Some("org.freedesktop.login1.Manager"), "Inhibit", &args).await.ok()?;
+    m.body().deserialize::<zbus::zvariant::OwnedFd>().ok().map(Into::into)
 }
 
 /// env.sh redirects these for building. Programs we start must see the user's own values.
@@ -63,21 +87,28 @@ pub fn user_env(cmd: &mut std::process::Command) {
 
 impl Exec {
     pub fn new(dry: bool) -> Exec {
-        Exec { dry, bus: None, shown: 1_000_000 }
+        Exec {
+            dry,
+            bus: RefCell::new(None),
+            shown: Cell::new(1_000_000),
+            sound: Mutex::new(()),
+            screen: Mutex::new(()),
+            player: Mutex::new(()),
+        }
     }
 
     /// The session bus, connected on first use and again after it drops.
-    pub async fn bus(&mut self) -> Res<Connection> {
-        if let Some(b) = &self.bus {
+    pub async fn bus(&self) -> Res<Connection> {
+        if let Some(b) = self.bus.borrow().as_ref() {
             return Ok(b.clone());
         }
         let b = connect(false).await.map_err(|e| format!("No desktop session bus: {e}"))?;
-        self.bus = Some(b.clone());
+        *self.bus.borrow_mut() = Some(b.clone());
         Ok(b)
     }
 
-    pub fn drop_bus(&mut self) {
-        self.bus = None;
+    pub fn drop_bus(&self) {
+        *self.bus.borrow_mut() = None;
     }
 
     async fn wpctl(&self, args: &[&str]) -> Res<String> {
@@ -98,11 +129,18 @@ impl Exec {
         Ok((v, out))
     }
 
+    /// The volume in percent, and whether it is muted.
+    pub async fn loudness(&self) -> Res<(u8, bool)> {
+        let (v, out) = self.level().await?;
+        Ok(((v * 100.0).round().clamp(0.0, 255.0) as u8, out.contains("MUTED")))
+    }
+
     pub async fn volume(&self, change: Option<&str>) -> Res<String> {
         if let Some(v) = change {
             if self.dry {
                 return Ok(format!("[dry run] volume {v}"));
             }
+            let _turn = turn(&self.sound, "The sound system").await?;
             // KDE can go past 100%. Capping there must not turn "volume up" into a drop.
             if !(v.ends_with('+') && self.level().await?.0 >= 1.0) {
                 self.wpctl(&["set-volume", "-l", "1.0", SINK, v]).await?;
@@ -168,12 +206,12 @@ impl Exec {
         Ok(format!("Opened {}", app.name))
     }
 
-    pub async fn notify(&mut self, title: &str, body: &str, buttons: &[&str], sticky: bool) -> Res<u32> {
+    pub async fn notify(&self, title: &str, body: &str, buttons: &[&str], sticky: bool) -> Res<u32> {
         if self.dry {
             // Numbered like real ones, so tests can press their buttons with a D-Bus signal.
-            self.shown += 1;
-            println!("[dry run] notification {}: {title}: {body}", self.shown);
-            return Ok(self.shown);
+            self.shown.set(self.shown.get() + 1);
+            println!("[dry run] notification {}: {title}: {body}", self.shown.get());
+            return Ok(self.shown.get());
         }
         // KDE renders a little HTML in the body, so reminder text must not be read as markup.
         let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -200,7 +238,7 @@ impl Exec {
     }
 
     /// Where the sound of a phone call is. PipeWire lists phones for which this laptop is the hands-free set.
-    pub async fn call_sound(&mut self) -> &'static str {
+    pub async fn call_sound(&self) -> &'static str {
         const HERE: &str = "You can talk through this laptop.";
         const THERE: &str = "The sound stays on the phone.";
         if self.dry {
@@ -228,7 +266,7 @@ impl Exec {
         }
     }
 
-    pub async fn close(&mut self, id: u32) {
+    pub async fn close(&self, id: u32) {
         if self.dry {
             println!("[dry run] close notification {id}");
             return;

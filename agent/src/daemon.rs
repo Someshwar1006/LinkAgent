@@ -1,7 +1,10 @@
 //! The background process. It sleeps until the socket, the reminder timer or D-Bus wakes it.
-use crate::agent::{Agent, Reply, Request};
+use crate::agent::{Agent, Answer, Next, Reply, Request, CHAT};
+use crate::bus::{self, Wish};
+use crate::chat::{button, Chat};
 use crate::devices::Device;
-use crate::lan::{Config, Lan, Msg};
+use crate::jobs::{self, describe, Event, Jobs};
+use crate::lan::{host_name, Config, Lan, Msg};
 use crate::paths::Paths;
 use crate::relay::{Relay, Setup};
 use crate::reminders::pretty;
@@ -9,6 +12,8 @@ use crate::seen::Seen;
 use crate::transfer::Transfers;
 use futures_util::StreamExt;
 use jiff::Zoned;
+use linkagent_core::chat::{Button, Card, Job as Task, JobAct, Laptop, Line, News, Order, Phase, Phone, State};
+use linkagent_core::intent::Power;
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
 use linkagent_core::{unhex, Kind, PhoneAct, ToLaptop, ToPhone};
@@ -17,7 +22,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -165,12 +170,12 @@ async fn serve(stream: UnixStream, tx: mpsc::Sender<Msg>) -> io::Result<()> {
 fn status(a: &Agent, lan: &Lan, relay: &str, since: Instant) -> String {
     let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let rss = rss.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap_or("?").trim().to_string();
-    let next = a.store.next_due().map_or("none".into(), |d| pretty(d, &Zoned::now()));
+    let next = a.store.borrow().next_due().map_or("none".into(), |d| pretty(d, &Zoned::now()));
     format!(
         "Running, pid {}, up {} min, memory {rss}\nReminders: {}, next: {next}\nPhones: {}, local network: {}\nRelay: {relay}\nFolder: {}",
         std::process::id(),
         since.elapsed().as_secs() / 60,
-        a.store.list.len(),
+        a.store.borrow().list.len(),
         a.devices.borrow().list.len(),
         lan.state(),
         a.paths.root.display()
@@ -262,9 +267,76 @@ fn pressed(button: &str) -> PhoneAct {
 /// Late news about ringing helps nobody.
 const RING_TTL: i64 = 120;
 
+/// Where an answer goes.
+pub enum Back {
+    /// Only into the conversation.
+    None,
+    Cli(oneshot::Sender<Reply>),
+    Widget(oneshot::Sender<(bool, String)>),
+    /// With the id of the phone's message.
+    Phone(oneshot::Sender<ToPhone>, String),
+    /// Through the relay.
+    Mail(Device, String),
+}
+
+/// A command on its way.
+pub struct Work {
+    source: String,
+    device: Option<Device>,
+    /// Its place in `seen`.
+    key: Option<String>,
+    /// The line of the conversation that waits for the answer.
+    line: Option<String>,
+    back: Back,
+}
+
+impl Work {
+    /// From the conversation on the laptop itself.
+    fn here() -> Work {
+        Work { source: format!("{CHAT}laptop"), device: None, key: None, line: None, back: Back::None }
+    }
+}
+
+/// A phone that waits for news.
+struct Follow {
+    device: Device,
+    id: String,
+    since: u64,
+    back: oneshot::Sender<ToPhone>,
+}
+
+/// A phone that said something over the local network this recently is around.
+const HERE: Duration = Duration::from_secs(25);
+/// Room for JSON in one message, also through the relay.
+const MAX_NEWS: usize = 40_000;
+/// Time to change one's mind before the laptop turns off by itself.
+const COUNTDOWN: Duration = Duration::from_secs(60);
+/// How often a phone far away hears about progress.
+const PROGRESS: Duration = Duration::from_secs(180);
+
 /// The parts of the agent that deal with phones.
 struct Phones {
-    agent: Agent,
+    agent: Rc<Agent>,
+    chat: Chat,
+    jobs: Jobs,
+    /// The program that tells about KDE's jobs.
+    desk: String,
+    laptop: Laptop,
+    jobs_rev: u64,
+    laptop_rev: u64,
+    /// When each phone was last heard here, and how it is.
+    heard: HashMap<String, (Instant, Phone)>,
+    follows: Vec<Follow>,
+    orders: Vec<(String, i64, Order)>,
+    /// How far each phone was told through the relay, and when.
+    pushed: HashMap<String, (u64, Instant)>,
+    /// Something other than progress is new.
+    urgent: bool,
+    announced: u64,
+    going: Option<(tokio::time::Instant, Power)>,
+    look: Option<tokio::time::Instant>,
+    widget: Option<Connection>,
+    tx: mpsc::Sender<Msg>,
     lan: Lan,
     relay: Option<Relay>,
     setup: Option<Setup>,
@@ -295,8 +367,8 @@ impl Phones {
         new
     }
 
-    /// News from a phone about ringing. `back` is there when the phone waits for a decision.
-    async fn news(&mut self, d: &Device, m: ToLaptop, back: Option<oneshot::Sender<ToPhone>>) {
+    /// What a phone says about ringing. `back` is there when the phone waits for a decision.
+    async fn ringing(&mut self, d: &Device, m: ToLaptop, back: Option<oneshot::Sender<ToPhone>>) {
         let now = Zoned::now().timestamp().as_second();
         self.rings.retain(|r| !r.over(now));
         let source = d.source();
@@ -476,10 +548,28 @@ impl Phones {
         if what == PhoneAct::Unlisten {
             return fail("No sound from a phone is playing.");
         }
+        let near: Vec<&Device> = list.iter().filter(|d| self.follows.iter().any(|f| f.device.id == d.id)).collect();
+        if !near.is_empty() {
+            let at = Zoned::now().timestamp().as_second();
+            for d in &near {
+                let ToPhone::Act { id, act, ring } = act(what, "") else { unreachable!() };
+                self.orders.push((d.id.clone(), at, Order { id, act, ring }));
+            }
+            self.chat.touch();
+            let names = near.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+            let msg = match what {
+                PhoneAct::Find => format!("{names} is ringing at full volume. It stops when you pick it up."),
+                PhoneAct::Listen => format!("Asked {names}. Somebody has to allow it there each time."),
+                PhoneAct::Mute => format!("Muted {names}."),
+                PhoneAct::Unmute => format!("{names} rings again."),
+                _ => format!("Told {names}."),
+            };
+            return Reply { ask: None, ok: true, msg };
+        }
         if self.relay.is_none() {
             return fail(match what {
                 PhoneAct::Stop | PhoneAct::Snooze => "No phone has reported an alarm that can do that.",
-                _ => "The laptop can only call the phone through the relay, which is not set up yet. See \"Away from home\" in README.md.",
+                _ => "I cannot reach your phone right now. Open LinkAgent on it, or set up the relay. See \"Away from home\" in README.md.",
             });
         }
         for d in &list {
@@ -520,39 +610,483 @@ impl Phones {
         }
     }
 
-    /// Does `job` for a phone, at most once per id: a repeat gets the first answer again.
-    async fn once(&mut self, d: &Device, id: &str, job: Job) -> Reply {
-        let source = d.source();
+    /// Whether a phone's message with this id still has to be done. Otherwise the answer it gets.
+    fn fresh(&mut self, source: &str, d: &Device, id: &str, what: &str) -> Result<String, Reply> {
+        let no = |msg: String| Err(Reply { ask: None, ok: false, msg });
         if id.is_empty() || id.len() > 64 {
-            return Reply { ask: None, ok: false, msg: "That message has no valid id.".into() };
+            return no("That message has no valid id.".into());
         }
         let key = format!("{}:{id}", d.id);
         match self.seen.check(&key, Zoned::now().timestamp().as_second()) {
-            Ok(None) => {}
+            Ok(None) => Ok(key),
             Ok(Some(earlier)) => {
-                self.agent.log(&source, &job.describe(), false, "rejected: this id was already used");
-                return earlier;
+                self.agent.log(source, what, false, "rejected: this id was already used");
+                Err(earlier)
             }
-            Err(e) => return Reply { ask: None, ok: false, msg: format!("Could not save: {e}") },
+            Err(e) => no(format!("Could not save: {e}")),
         }
-        let mut r = match job {
-            Job::Text(text) if text.len() > MAX_TEXT => Reply { ask: None, ok: false, msg: "That command is too long.".into() },
-            Job::Text(text) => self.agent.handle(Request::Do { text }, &source).await,
-            Job::Change(c) => self.change(d, c).await,
-            Job::Pick(ask, n) => self.agent.handle(Request::Pick { ask, n }, &source).await,
-            Job::Clip(text) => self.agent.handle(Request::Clip { text }, &source).await,
+    }
+
+    /// Starts a command. It runs beside everything else, and `finish` gets what came of it.
+    fn begin(&mut self, work: Work, req: Request) {
+        let (agent, tx) = (self.agent.clone(), self.tx.clone());
+        tokio::task::spawn_local(async move {
+            let a = agent.handle(req, &work.source).await;
+            let _ = tx.send(Msg::Done(work, a)).await;
+        });
+    }
+
+    /// A sentence or an answer in the conversation: shown as received at once, and with what is being done.
+    fn converse(&mut self, id: &str, from: &str, req: Request, work: Work) {
+        let at = Zoned::now().timestamp().as_second();
+        let blank = Line {
+            id: id.into(),
+            rev: 0,
+            at,
+            me: true,
+            from: from.into(),
+            text: String::new(),
+            state: State::Done,
+            ask: None,
+            picked: None,
+            card: None,
+            buttons: Vec::new(),
         };
-        if let Some(p) = self.agent.outbox.take() {
-            // Approved on this phone, which now comes and gets it.
-            if let Err(e) = self.files.offer(&d.id, &p, true, Zoned::now().timestamp().as_second()) {
-                r = Reply { ask: None, ok: false, msg: e };
+        match &req {
+            Request::Do { text } => self.chat.put(Line { text: text.clone(), ..blank.clone() }),
+            Request::Pick { ask, n } => {
+                let line = self.chat.lines.iter().find(|l| l.ask.as_ref().is_some_and(|a| a.id == *ask)).map(|l| l.id.clone());
+                if let Some(line) = line {
+                    self.chat.change(&line, |l| {
+                        let picked = l.ask.take().and_then(|a| a.options.get((*n)?).cloned());
+                        l.picked = Some(picked.unwrap_or_else(|| "Not now".into()));
+                    });
+                }
+            }
+            _ => {}
+        }
+        let answer = format!("{id}-a");
+        let text = self.agent.doing(&req).to_string();
+        self.chat.put(Line { id: answer.clone(), me: false, from: String::new(), text, state: State::Working, ..blank });
+        self.urgent = true;
+        self.begin(Work { line: Some(answer), ..work }, req);
+    }
+
+    /// Says something in the conversation that nobody asked for just now.
+    fn announce(&mut self, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>) {
+        let mut id = linkagent_core::hex(&linkagent_core::random());
+        id.truncate(16);
+        self.chat.put(Line {
+            id,
+            rev: 0,
+            at: Zoned::now().timestamp().as_second(),
+            me: false,
+            from: String::new(),
+            text: text.into(),
+            state,
+            ask: None,
+            picked: None,
+            card,
+            buttons,
+        });
+        self.urgent = true;
+    }
+
+    /// What a command leaves for the daemon to do. None when it takes longer: then `finish` is called again.
+    async fn go_on(&mut self, w: Work, mut a: Answer) -> Option<(Work, Answer)> {
+        let Some(next) = a.next.take() else { return Some((w, a)) };
+        let set = |a: &mut Answer, r: Result<String, String>| {
+            (a.reply.ok, a.reply.msg) = r.map_or_else(|e| (false, e), |m| (true, m));
+        };
+        let now = Zoned::now().timestamp().as_second();
+        match next {
+            Next::Send(p) => match &w.device {
+                // Approved on this phone, which now comes and gets it.
+                Some(d) => {
+                    if let Err(e) = self.files.offer(&d.id, &p, true, now) {
+                        set(&mut a, Err(e));
+                    }
+                }
+                None => a.reply = self.offer(&p, None),
+            },
+            Next::Phones(act) => a.reply = self.tell_to(act),
+            Next::Jobs => {
+                let l = self.jobs.list();
+                let some: Vec<&Task> = l.iter().filter(|j| j.active()).collect();
+                let shown: Vec<&Task> = if some.is_empty() { l.iter().take(3).collect() } else { some };
+                let msg = match shown.as_slice() {
+                    [] => "Nothing is downloading right now.".to_string(),
+                    [j, ..] if !j.active() => format!("Nothing is running. The last one: {}", describe(j)),
+                    [j] => describe(j),
+                    l => format!("{} are running.\n{}", l.len(), l.iter().map(|j| describe(j)).collect::<Vec<_>>().join("\n")),
+                };
+                a.card = (!shown.is_empty()).then(|| Card::Jobs { ids: shown.iter().map(|j| j.id.clone()).collect() });
+                if a.card.is_some() && w.line.is_some() && shown.len() > 1 {
+                    // The card has the rest.
+                    a.reply.msg = format!("{} are running.", shown.len());
+                } else {
+                    a.reply.msg = msg;
+                }
+            }
+            Next::Job(what, words) => {
+                let l = self.jobs.find(&words, what);
+                let word = match what {
+                    JobAct::Pause => "Paused",
+                    JobAct::Resume => "Going on with",
+                    JobAct::Cancel => "Cancelled",
+                };
+                let r = match l.as_slice() {
+                    [] if words.is_empty() => Err("Nothing is running that I could do that to.".to_string()),
+                    [] => Err(format!("No download matches \"{words}\".")),
+                    l => {
+                        let mut r = Ok(());
+                        for j in l {
+                            r = r.and(self.job(&j.id, what).await);
+                        }
+                        r.map(|()| format!("{word} {}.", l.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", ")))
+                    }
+                };
+                set(&mut a, r);
+            }
+            Next::After(None) => {
+                let r = match (self.jobs.after.take(), self.going.take()) {
+                    (None, None) => "It stays on anyway.",
+                    _ => "Okay, it stays on.",
+                };
+                self.jobs_rev = self.chat.touch();
+                set(&mut a, Ok(r.into()));
+            }
+            Next::After(Some(p)) => {
+                let what = if p == Power::Sleep { "It goes to sleep" } else { "It shuts down" };
+                let r = match self.jobs.list().iter().filter(|j| j.active()).count() {
+                    0 => Err("Nothing is downloading right now, so there is nothing to wait for.".into()),
+                    n => {
+                        self.jobs.after = Some(p);
+                        self.jobs_rev = self.chat.touch();
+                        a.buttons = vec![button("Undo", "keep it on")];
+                        Ok(format!("Okay. {what} once {} finished.", if n == 1 { "that is" } else { "all of them are" }))
+                    }
+                };
+                set(&mut a, r);
+            }
+            Next::Fetch(url) => {
+                let tx = self.tx.clone();
+                tokio::task::spawn_local(async move {
+                    let s = jobs::prepare(&url).await;
+                    let _ = tx.send(Msg::Fetch(w, a, s)).await;
+                });
+                return None;
+            }
+            Next::Watch(name) => {
+                let r = self.jobs.watch(&name);
+                self.jobs_rev = self.chat.touch();
+                set(&mut a, r.map(|j| format!("I will tell you when {} is done.", j.name)));
             }
         }
-        if let Some(a) = self.agent.for_phones.take() {
-            r = self.tell_to(a);
+        Some((w, a))
+    }
+
+    /// A command has run: does the rest, writes it down and tells whoever asked.
+    async fn finish(&mut self, w: Work, a: Answer) {
+        let Some((w, a)) = self.go_on(w, a).await else { return };
+        self.agent.note(&w.source, &a);
+        if let Some(key) = &w.key {
+            self.seen.answered(key, &a.reply);
         }
-        self.seen.answered(&key, &r);
-        r
+        if let Some(line) = &w.line {
+            let private = a.private();
+            let (x, ok, msg) = (a.extra(), a.reply.ok, a.reply.msg.clone());
+            self.chat.change(line, |l| {
+                l.text = if private { "The clipboard went to the device that asked for it.".into() } else { msg };
+                l.state = if ok { State::Done } else { State::Failed };
+                (l.ask, l.card, l.buttons) = (x.ask, x.card, x.buttons);
+            });
+            self.urgent = true;
+        }
+        match w.back {
+            Back::None => {}
+            Back::Cli(b) => drop(b.send(a.reply)),
+            Back::Widget(b) => drop(b.send((a.reply.ok, a.reply.msg))),
+            b => {
+                let id = match &b {
+                    Back::Phone(_, id) | Back::Mail(_, id) => id.clone(),
+                    _ => String::new(),
+                };
+                self.reply(b, ToPhone::Result { id, ok: a.reply.ok, msg: a.reply.msg, ask: a.reply.ask });
+            }
+        }
+        self.glance();
+    }
+
+    fn reply(&self, b: Back, m: ToPhone) {
+        match b {
+            Back::Phone(b, _) => drop(b.send(m)),
+            Back::Mail(d, _) => {
+                if let Err(e) = self.send(&d, DAY, m) {
+                    eprintln!("relay: {e}");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Looks at volume, brightness and the like, if somebody is there to see them.
+    fn glance(&self) {
+        if self.follows.is_empty() && self.widget.is_none() && !self.heard.values().any(|(t, _)| t.elapsed() < HERE) {
+            return;
+        }
+        let (agent, tx, name) = (self.agent.clone(), self.tx.clone(), host_name());
+        tokio::task::spawn_local(async move {
+            let l = agent.exec.glance(&name).await;
+            let _ = tx.send(Msg::Glance(l)).await;
+        });
+    }
+
+    async fn job(&mut self, id: &str, what: JobAct) -> Result<(), String> {
+        if let Some(n) = self.jobs.act(id, what)? {
+            let c = self.widget.as_ref().ok_or("The widget that could do this is not there.")?;
+            bus::wanted(c, n, what).await;
+        }
+        self.jobs_rev = self.chat.touch();
+        self.urgent = true;
+        Ok(())
+    }
+
+    /// Tells about finished jobs, and turns the laptop off after the last one if that was asked for.
+    async fn events(&mut self, l: Vec<Event>) {
+        for e in &l {
+            let (j, ok) = match e {
+                Event::Done(j) => (j, true),
+                Event::Failed(j) => (j, false),
+            };
+            let text = describe(j);
+            self.agent.log("jobs", &j.name, ok, &text);
+            let state = if ok { State::Done } else { State::Failed };
+            let mut buttons = Vec::new();
+            if ok && j.by != "Program" && j.total <= linkagent_core::MAX_FILE && j.total > 0 {
+                buttons.push(button("Send to phone", &format!("send {} to my phone", j.name)));
+            }
+            if !ok && j.by == "LinkAgent" {
+                buttons.push(button("Try again", &format!("resume the download {}", j.name)));
+            }
+            self.announce(&text, state, None, buttons);
+            if j.by == "LinkAgent" || j.by == "Program" {
+                // KDE tells about its own.
+                if let Err(e) = self.agent.exec.notify(&text, &j.note, &[], false).await {
+                    eprintln!("{e}");
+                }
+            }
+        }
+        if l.is_empty() || self.jobs.active() {
+            return;
+        }
+        let Some(p) = self.jobs.after.take() else { return };
+        self.jobs_rev = self.chat.touch();
+        if l.iter().any(|e| matches!(e, Event::Failed(_))) {
+            return self.announce("The laptop stays on, because that did not finish.", State::Failed, None, Vec::new());
+        }
+        self.going = Some((tokio::time::Instant::now() + COUNTDOWN, p));
+        let what = if p == Power::Sleep { "going to sleep" } else { "shutting down" };
+        self.announce(
+            &format!("Everything is done. I am {what} in one minute."),
+            State::Done,
+            None,
+            vec![button("Keep it on", "keep it on")],
+        );
+    }
+
+    /// Our own downloads, programs somebody waits for, and whether the desktop is still there.
+    async fn look_at_jobs(&mut self) {
+        let now = Zoned::now().timestamp().as_second();
+        if self.jobs.watching() {
+            let l = self.jobs.look(now).await;
+            self.jobs_rev = self.chat.touch();
+            self.events(l).await;
+        }
+        if self.jobs.desk_busy() {
+            if let Some(c) = &self.widget {
+                if !bus::alive(c, &self.desk).await {
+                    let l = self.jobs.desk_gone(now);
+                    self.jobs_rev = self.chat.touch();
+                    self.events(l).await;
+                }
+            }
+        }
+    }
+
+    /// When to look at the jobs again.
+    fn next_look(&mut self) {
+        let every = if self.jobs.watching() {
+            Duration::from_secs(1)
+        } else if self.jobs.desk_busy() {
+            Duration::from_secs(10)
+        } else {
+            self.look = None;
+            return;
+        };
+        let at = tokio::time::Instant::now() + every;
+        self.look = Some(self.look.map_or(at, |t| t.min(at)));
+    }
+
+    /// Keeps the laptop from sleeping on its own while something runs.
+    async fn stay_awake(&mut self) {
+        match (self.jobs.running(), self.jobs.awake.is_some()) {
+            (true, false) if !self.agent.exec.dry => {
+                self.jobs.awake = tokio::time::timeout(Duration::from_secs(1), crate::exec::stay_awake()).await.ok().flatten();
+            }
+            (false, true) => self.jobs.awake = None,
+            _ => {}
+        }
+    }
+
+    fn news(&mut self, since: u64, device: &str, most: usize) -> News {
+        let since = if since > self.chat.rev { 0 } else { since };
+        let mut n = News { rev: self.chat.rev, lines: self.chat.since(since, 60), ..Default::default() };
+        if self.jobs_rev > since || since == 0 {
+            n.jobs = Some(self.jobs.list());
+            n.after = match self.jobs.after {
+                Some(Power::Sleep) => "Sleep when all are done".into(),
+                Some(_) => "Shut down when all are done".into(),
+                None => String::new(),
+            };
+        }
+        if self.laptop_rev > since || since == 0 {
+            n.laptop = Some(self.laptop.clone());
+        }
+        let now = Zoned::now().timestamp().as_second();
+        self.orders.retain(|(_, at, _)| *at > now - RING_TTL);
+        let mine = |(d, _, o): &(String, i64, Order)| (d == device).then(|| o.clone());
+        n.orders = self.orders.iter().filter_map(mine).collect();
+        self.orders.retain(|(d, ..)| d != device);
+        // The newest lines are the ones to keep if it is too much.
+        while n.lines.len() > 1 && serde_json::to_vec(&n).map_or(0, |v| v.len()) > most {
+            n.lines.remove(0);
+        }
+        n
+    }
+
+    /// Passes on what is new: to waiting phones, the widget, and phones that are away.
+    async fn spread(&mut self) {
+        let rev = self.chat.rev;
+        self.follows.retain(|f| !f.back.is_closed());
+        while let Some(i) = self.follows.iter().position(|f| f.since != rev) {
+            let f = self.follows.remove(i);
+            let news = self.news(f.since, &f.device.id, MAX_NEWS);
+            let _ = f.back.send(ToPhone::Chat { id: f.id, news });
+        }
+        if self.announced == rev {
+            return;
+        }
+        self.announced = rev;
+        if let Some(c) = &self.widget {
+            bus::changed(c, rev).await;
+        }
+        if self.relay.is_none() {
+            return;
+        }
+        let list = self.agent.devices.borrow().list.clone();
+        for d in list {
+            if self.heard.get(&d.id).is_some_and(|(t, _)| t.elapsed() < HERE) {
+                continue;
+            }
+            let (since, at) = self.pushed.get(&d.id).copied().unwrap_or((rev.saturating_sub(1), Instant::now()));
+            if !self.urgent && at.elapsed() < PROGRESS {
+                continue;
+            }
+            let news = self.news(since, &d.id, MAX_NEWS);
+            if let Err(e) = self.send(&d, DAY, ToPhone::Chat { id: String::new(), news }) {
+                eprintln!("relay: {e}");
+            }
+            self.pushed.insert(d.id.clone(), (rev, Instant::now()));
+        }
+        self.urgent = false;
+    }
+
+    async fn wish(&mut self, w: Wish) {
+        match w {
+            Wish::State(since, back) => {
+                let news = self.news(since, "", 1_000_000);
+                let list = self.agent.devices.borrow().list.clone();
+                let phones: Vec<_> = list
+                    .iter()
+                    .map(|d| {
+                        let h = self.heard.get(&d.id);
+                        let here = h.is_some_and(|(t, _)| t.elapsed() < HERE);
+                        let p = h.map(|h| h.1.clone()).unwrap_or_default();
+                        serde_json::json!({"name": d.name, "here": here, "battery": p.battery, "charging": p.charging})
+                    })
+                    .collect();
+                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected"});
+                let _ = back.send(all.to_string());
+                if since == 0 {
+                    self.glance();
+                }
+            }
+            Wish::Say(text) if text.trim().is_empty() || text.len() > MAX_TEXT => {}
+            Wish::Say(text) => {
+                let id = self.new_id();
+                self.converse(&id, "Laptop", Request::Do { text }, Work::here());
+            }
+            Wish::File(path) => {
+                let r = self.offer(&path, None);
+                self.announce(&r.msg, if r.ok { State::Done } else { State::Failed }, None, Vec::new());
+            }
+            Wish::Pick(ask, n) => {
+                let id = self.new_id();
+                let req = Request::Pick { ask, n: usize::try_from(n).ok() };
+                self.converse(&id, "Laptop", req, Work::here());
+            }
+            Wish::Run(text, back) => {
+                let w = Work { source: "widget".into(), device: None, key: None, line: None, back: Back::Widget(back) };
+                self.begin(w, Request::Do { text });
+            }
+            Wish::Jobs(from, list) => {
+                #[derive(serde::Deserialize)]
+                struct One {
+                    n: u32,
+                    #[serde(flatten)]
+                    job: Task,
+                }
+                let Ok(list) = serde_json::from_str::<Vec<One>>(&list) else { return };
+                self.desk = from;
+                let was: Vec<(String, Phase)> = self.jobs.list().into_iter().map(|j| (j.id, j.phase)).collect();
+                let now = Zoned::now().timestamp().as_second();
+                let l = self.jobs.desk(list.into_iter().map(|o| (o.n, o.job)).collect(), now);
+                let is: Vec<(String, Phase)> = self.jobs.list().into_iter().map(|j| (j.id, j.phase)).collect();
+                self.urgent |= was != is;
+                self.jobs_rev = self.chat.touch();
+                self.events(l).await;
+            }
+            Wish::Job(id, what) => {
+                if let Err(e) = self.job(&id, what).await {
+                    self.announce(&e, State::Failed, None, Vec::new());
+                }
+            }
+        }
+    }
+
+    fn new_id(&self) -> String {
+        let mut id = linkagent_core::hex(&linkagent_core::random());
+        id.truncate(32);
+        id
+    }
+
+    /// Part of a picture of the screen that is in the conversation.
+    fn picture(&self, id: String, name: &str, at: u64) -> ToPhone {
+        let known = self.chat.lines.iter().any(|l| matches!(&l.card, Some(Card::Picture { name: n, .. }) if n == name));
+        let read = || -> io::Result<Vec<u8>> {
+            use std::os::unix::fs::FileExt;
+            let f = std::fs::File::open(self.agent.paths.root.join("data/screenshots").join(name))?;
+            let mut b = vec![0; linkagent_core::PART];
+            let n = f.read_at(&mut b, at.min(1 << 40))?;
+            b.truncate(n);
+            Ok(b)
+        };
+        // Only names this program made up itself, so they lead nowhere else.
+        match known.then(read) {
+            Some(Ok(b)) => ToPhone::Part { id, data: linkagent_core::base64(&b) },
+            _ => ToPhone::Result { id, ok: false, msg: "That picture is gone.".into(), ask: None },
+        }
     }
 
     /// Parts of files. Only over the local network, where the encrypted connection already rules out repeats.
@@ -615,32 +1149,95 @@ impl Phones {
         Reply { ask: None, ok, msg }
     }
 
-    /// Answers one message from a phone. `letter` is (sent at, lifetime) when it came through the relay.
-    async fn handle(&mut self, d: &Device, msg: ToLaptop, letter: Option<(i64, i64)>) -> ToPhone {
+    /// Takes one message from a phone. `letter` is (sent at, lifetime) when it came through the relay. The answer goes
+    /// to `back`, perhaps later.
+    async fn handle(&mut self, d: &Device, msg: ToLaptop, letter: Option<(i64, i64)>, back: impl FnOnce(String) -> Back) {
         let now = Zoned::now().timestamp().as_second();
         let age = |max| letter.map_or(Age::Fresh, |(at, ttl)| Letter { at, ttl, msg: () }.age(now, max));
-        let (id, job, max) = match msg {
+        if letter.is_none() {
+            let known = self.heard.get(&d.id).map(|h| h.1.clone()).unwrap_or_default();
+            self.heard.insert(d.id.clone(), (Instant::now(), known));
+        }
+        let (id, job, max, chat) = match msg {
             ToLaptop::Ping { id } => {
-                let status = self.agent.status_line().await;
-                return self.lan.shared.pong(id, d, status, self.files.offers(&d.id, now));
+                let (agent, shared, tx, d) = (self.agent.clone(), self.lan.shared.clone(), self.tx.clone(), d.clone());
+                let (offers, back) = (self.files.offers(&d.id, now), back(id.clone()));
+                tokio::task::spawn_local(async move {
+                    let status = agent.status_line().await;
+                    let _ = tx.send(Msg::Reply(back, shared.pong(id, &d, status, offers))).await;
+                });
+                return;
             }
-            ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. } => unreachable!("goes to news()"),
+            ToLaptop::Chat { id, since, wait, phone } => {
+                if letter.is_none() {
+                    self.heard.insert(d.id.clone(), (Instant::now(), phone.clone()));
+                }
+                match back(id.clone()) {
+                    // The next turn of the loop answers if there is news already.
+                    Back::Phone(back, _) if wait => {
+                        self.follows.retain(|f| f.device.id != d.id);
+                        self.follows.push(Follow { device: d.clone(), id, since, back });
+                    }
+                    back => {
+                        let news = self.news(since, &d.id, MAX_NEWS);
+                        self.reply(back, ToPhone::Chat { id, news });
+                        self.glance();
+                    }
+                }
+                return;
+            }
+            ToLaptop::Picture { id, name, at } => {
+                let m = self.picture(id.clone(), &name, at);
+                return self.reply(back(id), m);
+            }
+            ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. } => unreachable!("goes to ringing()"),
             // Only means something at the start of a direct connection.
-            ToLaptop::Sound { .. } => return ToPhone::Refused { why: "Sound only goes over the local network.".into() },
+            ToLaptop::Sound { .. } => {
+                return self
+                    .reply(back(String::new()), ToPhone::Refused { why: "Sound only goes over the local network.".into() })
+            }
             m @ (ToLaptop::Put { .. } | ToLaptop::Get { .. } | ToLaptop::Drop { .. }) => {
-                return match letter {
+                let m = match letter {
                     None => self.transfer(d, m, now).await,
                     Some(_) => ToPhone::Refused { why: "Files only go over the local network.".into() },
-                }
+                };
+                return self.reply(back(String::new()), m);
             }
-            ToLaptop::Sync { .. } => return self.snapshot(),
-            ToLaptop::Do { id, text, .. } => (id, Job::Text(text), self.ttl),
-            ToLaptop::Pick { id, ask, n } => (id, Job::Pick(ask, n), self.ttl),
-            ToLaptop::Clip { id, text } => (id, Job::Clip(text), self.ttl),
-            ToLaptop::Rem { id, change } => (id, Job::Change(change), SYNC_TTL),
+            ToLaptop::Sync { .. } => return self.reply(back(String::new()), self.snapshot()),
+            ToLaptop::Do { id, text, chat, .. } => (id, Job::Text(text), self.ttl, chat),
+            ToLaptop::Pick { id, ask, n, chat } => (id, Job::Pick(ask, n), self.ttl, chat),
+            ToLaptop::Clip { id, text } => (id, Job::Clip(text), self.ttl, false),
+            ToLaptop::Rem { id, change } => (id, Job::Change(change), SYNC_TTL, false),
         };
+        let source = if chat { format!("{CHAT}{}", d.source()) } else { d.source() };
+        let fail = |msg: &str| Reply { ask: None, ok: false, msg: msg.into() };
         let r = match age(max) {
-            Age::Fresh => self.once(d, &id, job).await,
+            Age::Fresh => match self.fresh(&source, d, &id, &job.describe()) {
+                Err(r) => r,
+                Ok(key) => {
+                    let req = match job {
+                        Job::Text(text) if text.len() > MAX_TEXT => Err(fail("That command is too long.")),
+                        Job::Text(text) => Ok(Request::Do { text }),
+                        Job::Pick(ask, n) => Ok(Request::Pick { ask, n }),
+                        Job::Clip(text) => Ok(Request::Clip { text }),
+                        Job::Change(c) => Err(self.change(d, c).await),
+                    };
+                    match req {
+                        Ok(req) => {
+                            let (back, device, key) = (back(id.clone()), Some(d.clone()), Some(key));
+                            let work = Work { source, device, key, line: None, back };
+                            return match chat {
+                                true => self.converse(&id, &d.name, req, work),
+                                false => self.begin(work, req),
+                            };
+                        }
+                        Err(r) => {
+                            self.seen.answered(&key, &r);
+                            r
+                        }
+                    }
+                }
+            },
             age => {
                 let (why, msg) = match age {
                     Age::Expired => ("expired", "Expired: the laptop got this too late, so it did not run."),
@@ -648,11 +1245,11 @@ impl Phones {
                         ("sent in the future", "Not run: the phone's clock is ahead of the laptop's. Set both to automatic time.")
                     }
                 };
-                self.agent.log(&d.source(), &job.describe(), false, &format!("rejected: {why}"));
-                Reply { ask: None, ok: false, msg: msg.into() }
+                self.agent.log(&source, &job.describe(), false, &format!("rejected: {why}"));
+                fail(msg)
             }
         };
-        ToPhone::Result { id, ok: r.ok, msg: r.msg, ask: r.ask }
+        self.reply(back(id.clone()), ToPhone::Result { id, ok: r.ok, msg: r.msg, ask: r.ask });
     }
 
     /// A change to the reminders made on a phone.
@@ -661,7 +1258,7 @@ impl Phones {
         let input = Job::Change(c.clone()).describe();
         let (ok, msg) = match c {
             Change::Add { r } if !r.valid() => (false, "That reminder is not valid.".to_string()),
-            Change::Add { r } => match self.agent.store.insert(r, &now) {
+            Change::Add { r } => match self.agent.store.borrow_mut().insert(r, &now) {
                 Ok(Some(r)) => (true, format!("Reminder set for {}", r.describe(&now))),
                 Ok(None) => (true, "Already known here.".into()),
                 Err(e) => (false, format!("Could not save: {e}")),
@@ -669,8 +1266,9 @@ impl Phones {
             Change::Cancel { rid } => {
                 self.close(|s| s.rid == rid).await;
                 self.rung.retain(|r| r.id != rid);
-                match self.agent.store.list.iter().find(|r| r.id == rid).map(|r| r.text.clone()) {
-                    Some(text) => match self.agent.store.remove(&rid, "cancelled") {
+                let text = self.agent.store.borrow().list.iter().find(|r| r.id == rid).map(|r| r.text.clone());
+                match text {
+                    Some(text) => match self.agent.store.borrow_mut().remove(&rid, "cancelled") {
                         Ok(()) => (true, format!("Cancelled: {text}")),
                         Err(e) => (false, format!("Could not save: {e}")),
                     },
@@ -691,9 +1289,10 @@ impl Phones {
     async fn dismissed(&mut self, rid: &str, due: i64, snooze: Option<i64>, now: &Zoned) -> (bool, String) {
         let mut text = self.close(|s| s.rid == rid && s.due == due).await;
         self.settled(rid, due);
-        let store = &mut self.agent.store;
-        if let Some(r) = store.list.iter().find(|r| r.id == rid && r.due <= due) {
-            text.get_or_insert_with(|| r.text.clone());
+        let mut store = self.agent.store.borrow_mut();
+        let found = store.list.iter().find(|r| r.id == rid && r.due <= due).map(|r| r.text.clone());
+        if let Some(t) = found {
+            text.get_or_insert(t);
             if let Err(e) = store.done(rid, now) {
                 return (false, format!("Could not save: {e}"));
             }
@@ -732,16 +1331,21 @@ impl Phones {
 
     fn snapshot(&self) -> ToPhone {
         let tz = Zoned::now().time_zone().iana_name().unwrap_or_default().to_string();
-        ToPhone::Reminders { rev: self.agent.store.rev, list: self.agent.store.list.clone(), rung: self.rung.clone(), tz }
+        ToPhone::Reminders {
+            rev: self.agent.store.borrow().rev,
+            list: self.agent.store.borrow().list.clone(),
+            rung: self.rung.clone(),
+            tz,
+        }
     }
 
     /// Sends the reminders to every phone through the relay when they changed. Phones on the local
     /// network without a relay ask for them when the app opens.
     fn share(&mut self) {
-        if self.relay.is_none() || self.agent.store.rev == self.shared_rev {
+        if self.relay.is_none() || self.agent.store.borrow().rev == self.shared_rev {
             return;
         }
-        self.shared_rev = self.agent.store.rev;
+        self.shared_rev = self.agent.store.borrow().rev;
         self.to_all(self.snapshot());
     }
 
@@ -781,14 +1385,12 @@ impl Phones {
         if matches!(letter.msg, ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. }) {
             // Not answered: that would only wake the phone again.
             if letter.age(Zoned::now().timestamp().as_second(), RING_TTL) == Age::Fresh {
-                self.news(&d, letter.msg, None).await;
+                self.ringing(&d, letter.msg, None).await;
             }
             return;
         }
-        let answer = self.handle(&d, letter.msg, Some((letter.at, letter.ttl))).await;
-        if let Err(e) = self.send(&d, DAY, answer) {
-            eprintln!("relay: {e}");
-        }
+        let to = d.clone();
+        self.handle(&d, letter.msg, Some((letter.at, letter.ttl)), |id| Back::Mail(to, id)).await;
     }
 
     fn tell(&self, text: &str) -> Reply {
@@ -824,11 +1426,31 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let config = Config::load(&paths)?;
     let setup = Setup::load(&paths)?;
     let seen = Seen::load(paths.root.join("data/seen.jsonl"), Zoned::now().timestamp().as_second())?;
-    let agent = Agent::new(paths)?;
+    let chat = Chat::load(paths.root.join("data/chat.jsonl"))?;
+    let (tx, mut rx) = mpsc::channel::<Msg>(64);
+    let (wish_tx, mut wishes) = mpsc::channel::<Wish>(16);
+    let widget = bus::start(wish_tx).await;
+    let agent = Rc::new(Agent::new(paths)?);
     let files = Transfers::new(agent.paths.root.join("data/received"));
     let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
     let mut p = Phones {
         agent,
+        jobs: Jobs::default(),
+        desk: String::new(),
+        laptop: Laptop { name: host_name(), ..Default::default() },
+        jobs_rev: chat.rev,
+        laptop_rev: chat.rev,
+        announced: chat.rev,
+        chat,
+        heard: HashMap::new(),
+        follows: Vec::new(),
+        orders: Vec::new(),
+        pushed: HashMap::new(),
+        urgent: false,
+        going: None,
+        look: None,
+        widget,
+        tx: tx.clone(),
         lan,
         relay: None,
         setup,
@@ -843,7 +1465,6 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let tz = TzWatch::new();
     let alarm = Alarm::new()?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
-    let (tx, mut rx) = mpsc::channel::<Msg>(8);
     let mut presses: Option<MessageStream> = None;
     let mut retry_at: Option<i64> = None;
     ready();
@@ -852,17 +1473,22 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         p.lan.sync().await;
         p.sync_relay(&tx);
         p.share();
+        p.stay_awake().await;
+        p.next_look();
+        p.spread().await;
         if presses.is_none() && !p.rings.is_empty() {
             if let Ok(b) = p.agent.exec.bus().await {
                 presses = signals(&b).await.ok();
             }
         }
+        let (look, going) = (p.look, p.going);
         let Phones { agent, lan, shown, rung, .. } = &mut p;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
         if retry_at.is_none_or(|t| secs >= t) {
             retry_at = None;
-            for f in agent.store.due(secs) {
+            let due = agent.store.borrow_mut().due(secs);
+            for f in due {
                 if presses.is_none() {
                     if let Ok(b) = agent.exec.bus().await {
                         presses = signals(&b).await.ok();
@@ -876,7 +1502,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         rung.retain(|r| r.due > secs - DAY as i64 && r.id != f.id);
                         rung.push(Reminder { id: f.id.clone(), text: f.text.clone(), due: f.due, rule: None });
                         agent.log("timer", &f.text, true, if f.missed { "missed, shown late" } else { "fired" });
-                        if let Err(e) = agent.store.done(&f.id, &now) {
+                        let kept = agent.store.borrow_mut().done(&f.id, &now);
+                        if let Err(e) = kept {
                             eprintln!("reminders: {e}");
                             retry_at = Some(secs + 60);
                         }
@@ -891,7 +1518,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 }
             }
         }
-        alarm.set(match (retry_at, agent.store.next_due()) {
+        let next_due = agent.store.borrow().next_due();
+        alarm.set(match (retry_at, next_due) {
             (Some(r), Some(d)) => Some(r.max(d)),
             (None, d) => d,
             (r, None) => r,
@@ -905,6 +1533,19 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 }
             }
             _ = lan.accept(&tx) => {}
+            _ = tokio::time::sleep_until(look.unwrap_or_else(tokio::time::Instant::now)), if look.is_some() => {
+                p.look = None;
+                p.look_at_jobs().await;
+            }
+            _ = tokio::time::sleep_until(going.map_or_else(tokio::time::Instant::now, |g| g.0)), if going.is_some() => {
+                p.going = None;
+                let r = p.agent.exec.power(going.unwrap().1, true).await;
+                p.agent.log("jobs", "turn off after the last download", r.is_ok(), r.as_ref().unwrap_or_else(|e| e));
+                if let Err(e) = r {
+                    p.announce(&e, State::Failed, None, Vec::new());
+                }
+            }
+            Some(w) = wishes.recv() => p.wish(w).await,
             Some(msg) = rx.recv() => {
                 let (req, source, back) = match msg {
                     Msg::RelayEmpty => {
@@ -915,17 +1556,46 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     }
                     Msg::Call(r, s, b) => (r, s, b),
                     Msg::Remote(d, m @ (ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. }), back) => {
-                        p.news(&d, m, Some(back)).await;
+                        p.ringing(&d, m, Some(back)).await;
                         continue;
                     }
                     Msg::Remote(d, m, back) => {
-                        let _ = back.send(p.handle(&d, m, None).await);
+                        p.handle(&d, m, None, |id| Back::Phone(back, id)).await;
                         continue;
                     }
                     Msg::Mail(seq, from, sealed) => {
                         p.mail(&from, &sealed).await;
                         if let Some(r) = &p.relay {
                             r.done(seq);
+                        }
+                        continue;
+                    }
+                    Msg::Done(w, a) => {
+                        p.finish(w, a).await;
+                        continue;
+                    }
+                    Msg::Fetch(w, mut a, s) => {
+                        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                        let r = p.jobs.fetch(s, &crate::files::locate(&home, "Downloads"));
+                        p.jobs_rev = p.chat.touch();
+                        match r {
+                            Ok(j) => {
+                                a.reply.msg = format!("Downloading {} to the laptop.", j.name);
+                                a.card = Some(Card::Jobs { ids: vec![j.id] });
+                            }
+                            Err(e) => (a.reply.ok, a.reply.msg) = (false, e),
+                        }
+                        p.finish(w, a).await;
+                        continue;
+                    }
+                    Msg::Reply(b, m) => {
+                        p.reply(b, m);
+                        continue;
+                    }
+                    Msg::Glance(l) => {
+                        if l != p.laptop {
+                            p.laptop = l;
+                            p.laptop_rev = p.chat.touch();
                         }
                         continue;
                     }
@@ -962,12 +1632,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     }
                     Request::SendFile { path, to } => p.offer(&path, to.as_deref()),
                     r => {
-                        let r = agent.handle(r, &source).await;
-                        match (agent.outbox.take(), agent.for_phones.take()) {
-                            (Some(path), _) => p.offer(&path, None),
-                            (_, Some(a)) => p.tell_to(a),
-                            _ => r,
-                        }
+                        p.begin(Work { source, device: None, key: None, line: None, back: Back::Cli(back) }, r);
+                        continue;
                     }
                 };
                 let _ = back.send(reply);
@@ -998,7 +1664,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 if snooze {
                     let at = now.timestamp().as_second() + SNOOZE;
                     let r = Reminder { id: s.rid.clone(), text: s.text.clone(), due: s.due, rule: None }.snoozed(s.due, at);
-                    let r = p.agent.store.insert(r, &now);
+                    let r = p.agent.store.borrow_mut().insert(r, &now);
                     p.agent.log("notification", &s.text, r.is_ok(), "snoozed 10 min");
                 } else {
                     p.agent.log("notification", &s.text, true, "dismissed");
@@ -1008,7 +1674,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             _ = tz.changed() => {
                 jiff::tz::reset_system_time_zone_cache();
                 let now = Zoned::now();
-                let r = p.agent.store.retime(&now);
+                let r = p.agent.store.borrow_mut().retime(&now);
                 let msg = format!("now {}, {} repeating reminders moved", now.time_zone().iana_name().unwrap_or("?"), r.as_ref().unwrap_or(&0));
                 p.agent.log("system", "time zone changed", r.is_ok(), &msg);
             }

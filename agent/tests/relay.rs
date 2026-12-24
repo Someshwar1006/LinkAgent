@@ -97,7 +97,7 @@ impl Phone {
     }
 
     fn letter(&self, id: &str, text: &str, at: i64, ttl: i64) -> Vec<u8> {
-        let msg = ToLaptop::Do { id: id.into(), at, text: text.into() };
+        let msg = ToLaptop::Do { id: id.into(), at, text: text.into(), chat: false };
         seal(&self.key.private, &self.laptop, &Letter { at, ttl, msg }).unwrap()
     }
 
@@ -157,7 +157,7 @@ fn replayed_stale_and_early_commands_do_not_run() {
     p.ask(&m);
     // The same command on the local network counts as the same one.
     let mut c = Conn::open(connect(p.port), &p.key.private, &p.laptop).unwrap();
-    assert!(result(c.ask(&ToLaptop::Do { id: "once".into(), at: 0, text: "volume 42".into() })).0);
+    assert!(result(c.ask(&ToLaptop::Do { id: "once".into(), at: 0, text: "volume 42".into(), chat: false })).0);
     assert_eq!(l.log().matches("volume 0.42").count(), 1);
     assert_eq!(l.log().matches("already used").count(), 2);
 

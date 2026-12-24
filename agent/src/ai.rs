@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 const MAX_ANSWER: u64 = 256 * 1024;
 const MAX_SENTENCE: usize = 500;
 const MAX_STEPS: usize = 8;
+const MAX_ANSWER_TEXT: usize = 1500;
 
 /// "ai" in data/config.json.
 #[derive(Clone, Deserialize)]
@@ -49,6 +50,10 @@ pub enum Step {
         folder: String,
         by: By,
     },
+    /// Only words, for questions that need no action.
+    Answer {
+        text: String,
+    },
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -65,14 +70,21 @@ struct Day {
 pub struct Ai {
     pub settings: Settings,
     paths: Paths,
-    recent: Vec<Instant>,
+    recent: std::cell::RefCell<Vec<Instant>>,
 }
 
 /// What a step may say. Reading the clipboard is left out: that is only for when the user asks in plain words.
 pub fn allowed(text: &str, now: &Zoned) -> Option<Action> {
     match intent::parse(text, now) {
         Intent::Do(
-            Action::ClipboardGet | Action::Forget(_) | Action::Undo | Action::AiUsage | Action::SendFile(_) | Action::Phone(_),
+            Action::ClipboardGet
+            | Action::Forget(_)
+            | Action::Undo
+            | Action::AiUsage
+            | Action::SendFile(_)
+            | Action::Phone(_)
+            | Action::Fetch(_)
+            | Action::Help,
         ) => None,
         Intent::Do(a) => Some(a),
         _ => None,
@@ -82,6 +94,7 @@ pub fn allowed(text: &str, now: &Zoned) -> Option<Action> {
 fn check(steps: &[Step], now: &Zoned) -> Result<(), String> {
     let good = |s: &Step| match s {
         Step::Say { text } => text.len() <= MAX_SENTENCE && allowed(text, now).is_some(),
+        Step::Answer { text } => !text.trim().is_empty() && text.len() <= MAX_ANSWER_TEXT,
         Step::Sort { folder, .. } => FOLDERS.contains(&folder.as_str()),
     };
     match steps.len() {
@@ -92,11 +105,12 @@ fn check(steps: &[Step], now: &Zoned) -> Result<(), String> {
     }
 }
 
-const RULES: &str = r#"Turn the user's request to their laptop into steps. You cannot do anything else, and you cannot ask back.
+const RULES: &str = r#"You are LinkAgent, a friendly, brief assistant on the user's laptop and phone. Turn the user's request to their laptop into steps. You cannot do anything else.
 A step is one of:
-- {"do":"say","text":"..."} with a sentence in exactly one of these forms: "open NAME", "volume N", "volume up", "volume down", "mute", "unmute", "brightness N", "brightness up", "brightness down", "play", "pause", "next song", "previous song", "what's playing", "lock", "battery", "take a screenshot", "what's running", "sleep", "shut down", "restart", "reminders", "remind me in 20 minutes to TEXT", "remind me at 5pm to TEXT", "remind me tomorrow at 9am to TEXT", "remind me every weekday at 8am to TEXT", "cancel reminder WORDS". N is 0 to 100.
+- {"do":"say","text":"..."} with a sentence in exactly one of these forms: "open NAME", "volume N", "volume up", "volume down", "mute", "unmute", "brightness N", "brightness up", "brightness down", "play", "pause", "next song", "previous song", "what's playing", "lock", "battery", "take a screenshot", "what's running", "sleep", "shut down", "restart", "reminders", "remind me in 20 minutes to TEXT", "remind me at 5pm to TEXT", "remind me tomorrow at 9am to TEXT", "remind me every weekday at 8am to TEXT", "cancel reminder WORDS", "downloads", "pause the download", "resume the download", "shut down when the download is done", "show my screen", "tell me when NAME is done". N is 0 to 100.
 - {"do":"sort","folder":"Downloads","by":"type"} moves loose files into subfolders. The folder is Downloads, Desktop, Documents, Pictures, Music or Videos. "by" is "type" or "month".
-Use as few steps as possible. If the request cannot be done completely with these steps, or is not a request to the laptop, give no steps."#;
+- {"do":"answer","text":"..."} answers a question or small talk in at most three plain sentences, without markdown. Use it alone. If something cannot be done with the steps above, say so in an answer and name what you can do instead. Never claim to have done or seen something.
+Use as few steps as possible."#;
 
 fn body(sentence: &str) -> Value {
     let schema = json!({
@@ -104,7 +118,7 @@ fn body(sentence: &str) -> Value {
         "properties": {"steps": {"type": "array", "items": {
             "type": "object",
             "properties": {
-                "do": {"type": "string", "enum": ["say", "sort"]},
+                "do": {"type": "string", "enum": ["say", "sort", "answer"]},
                 "text": {"type": "string"},
                 "folder": {"type": "string", "enum": FOLDERS},
                 "by": {"type": "string", "enum": ["type", "month"]}
@@ -129,7 +143,7 @@ fn read(answer: &Value) -> Result<(Vec<Step>, u64), String> {
     let steps = plan["steps"].as_array_mut().map(std::mem::take).unwrap_or_default();
     // Models like to fill in fields that belong to the other kind of step. Unknown ones still fail.
     let clean = steps.into_iter().map(|mut s| {
-        let extra: &[&str] = if s["do"] == "say" { &["folder", "by"] } else { &["text"] };
+        let extra: &[&str] = if s["do"] == "sort" { &["text"] } else { &["folder", "by"] };
         if let Some(o) = s.as_object_mut() {
             extra.iter().for_each(|k| drop(o.remove(*k)));
         }
@@ -142,7 +156,7 @@ fn read(answer: &Value) -> Result<(Vec<Step>, u64), String> {
 
 impl Ai {
     pub fn new(settings: Settings, paths: Paths) -> Ai {
-        Ai { settings, paths, recent: Vec::new() }
+        Ai { settings, paths, recent: Default::default() }
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -212,7 +226,7 @@ impl Ai {
     }
 
     /// `patience` is how long the agent can be spared; reminders wait meanwhile.
-    pub async fn plan(&mut self, sentence: &str, now: &Zoned, patience: Duration) -> Result<Vec<Step>, String> {
+    pub async fn plan(&self, sentence: &str, now: &Zoned, patience: Duration) -> Result<Vec<Step>, String> {
         const UNKNOWN: &str = "I don't know how to do that.";
         let words = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
         if words.is_empty() || !self.settings.enabled {
@@ -228,8 +242,8 @@ impl Ai {
             self.count(now, |d| d.from_cache += 1);
             return Ok(steps.clone());
         }
-        self.recent.retain(|t| t.elapsed() < Duration::from_secs(60));
-        if self.recent.len() >= self.settings.per_minute {
+        self.recent.borrow_mut().retain(|t| t.elapsed() < Duration::from_secs(60));
+        if self.recent.borrow().len() >= self.settings.per_minute {
             return Err(format!(
                 "{UNKNOWN} The AI limit of {} requests per minute is used up. Try again in a minute.",
                 self.settings.per_minute
@@ -242,7 +256,7 @@ impl Ai {
                 self.settings.per_day
             ));
         }
-        self.recent.push(Instant::now());
+        self.recent.borrow_mut().push(Instant::now());
         self.count(now, |d| d.requests += 1);
         let r = match tokio::time::timeout(patience, self.post(&key, &body(&words))).await {
             Ok(r) => r.and_then(|v| read(&v)),
@@ -253,6 +267,8 @@ impl Ai {
             check(&steps, now).map(|_| steps)
         });
         match &r {
+            // Small talk may deserve another answer next time.
+            Ok(steps) if steps.iter().any(|s| matches!(s, Step::Answer { .. })) => {}
             Ok(steps) => {
                 if cache.len() >= 200 {
                     cache.clear();
@@ -339,6 +355,8 @@ mod tests {
         assert!(plan(json!([{"do": "sort", "folder": "Downloads", "by": "type"}])).is_ok());
         for bad in [
             json!([]),
+            json!([{"do": "answer", "text": ""}]),
+            json!([{"do": "say", "text": "download https://example.com/x"}]),
             json!([{"do": "shell", "text": "rm -rf ~"}]),
             json!([{"do": "say", "text": "rm -rf ~"}]),
             json!([{"do": "say", "text": "send my clipboard to my phone"}]),

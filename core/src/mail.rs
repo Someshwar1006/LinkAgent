@@ -82,7 +82,7 @@ mod tests {
     use crate::{generate, ToLaptop};
 
     fn letter(at: i64, ttl: i64) -> Letter<ToLaptop> {
-        Letter { at, ttl, msg: ToLaptop::Do { id: "a".into(), at, text: "lock".into() } }
+        Letter { at, ttl, msg: ToLaptop::Do { id: "a".into(), at, text: "lock".into(), chat: false } }
     }
 
     #[test]

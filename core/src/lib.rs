@@ -3,6 +3,7 @@
 //! Pairing uses Noise XKpsk3: the phone already knows the laptop's public key from the QR code, sends its
 //! own key encrypted, and proves with the one-time secret that it saw the code. Every later connection uses
 //! Noise XK with the stored keys. Both give fresh keys per connection, so recorded traffic cannot be replayed.
+pub mod chat;
 pub mod client;
 mod code;
 pub mod fuzzy;
@@ -241,7 +242,25 @@ pub struct Hello {
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum ToLaptop {
     /// `id` names the command in both logs. `at` is the phone's clock in unix seconds.
-    Do { id: String, at: i64, text: String },
+    Do {
+        id: String,
+        at: i64,
+        text: String,
+        /// Part of the conversation, so it and its answer show on every device.
+        #[serde(default)]
+        chat: bool,
+    },
+    /// What is new in the conversation since `since`. With `wait` the answer is held back until something is.
+    Chat {
+        id: String,
+        since: u64,
+        #[serde(default)]
+        wait: bool,
+        #[serde(default)]
+        phone: chat::Phone,
+    },
+    /// Asks for the part of a screen picture that starts at `at`.
+    Picture { id: String, name: String, at: u64 },
     Ping {
         #[serde(default)]
         id: String,
@@ -251,7 +270,13 @@ pub enum ToLaptop {
     /// Asks for the reminders.
     Sync { id: String },
     /// The answer to a question: `n` is the chosen option, or none for "no".
-    Pick { id: String, ask: String, n: Option<usize> },
+    Pick {
+        id: String,
+        ask: String,
+        n: Option<usize>,
+        #[serde(default)]
+        chat: bool,
+    },
     /// Text for the laptop's clipboard.
     Clip { id: String, text: String },
     /// Part of a file for the laptop, in order. Files only travel over the local network, never through the relay.
@@ -366,6 +391,10 @@ pub enum ToPhone {
     Part {
         id: String,
         data: String,
+    },
+    Chat {
+        id: String,
+        news: chat::News,
     },
     /// `ring` says which ringing is meant; empty means any. Each id counts once.
     Act {

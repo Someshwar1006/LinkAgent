@@ -25,10 +25,10 @@ impl Phone {
         }
     }
     fn say(&mut self, text: &str) -> (bool, String, Option<Ask>) {
-        self.send(|id| ToLaptop::Do { id, at: now(), text: text.into() })
+        self.send(|id| ToLaptop::Do { id, at: now(), text: text.into(), chat: false })
     }
     fn pick(&mut self, ask: &Ask, n: Option<usize>) -> (bool, String) {
-        let r = self.send(|id| ToLaptop::Pick { id, ask: ask.id.clone(), n });
+        let r = self.send(|id| ToLaptop::Pick { id, ask: ask.id.clone(), n, chat: false });
         (r.0, r.1)
     }
 }
@@ -200,6 +200,23 @@ fn ai_plan_needs_a_yes() {
 }
 
 /// Scenario 7.
+/// Harmless steps run at once, and questions are answered in words.
+#[test]
+fn ai_harmless_plan_runs_at_once() {
+    let two = r#"[{"do":"say","text":"volume 20"},{"do":"say","text":"brightness 30"}]"#;
+    let words = r#"[{"do":"answer","text":"A dolphin is a mammal."}]"#;
+    let mixed = r#"[{"do":"say","text":"volume 20"},{"do":"say","text":"shut down"}]"#;
+    let (port, _asked) = gemini(vec![says(two), says(words), says(mixed)]);
+    let (l, _home) = ai_laptop("cmd-ai-harmless", port, "");
+    set_key(&l);
+    let mut p = Phone::new(&l, "Phone");
+    let (ok, msg, ask) = p.say("make it cosy in here for the evening");
+    assert!(ok && ask.is_none() && msg.contains("volume 0.20") && msg.contains("brightness"), "{msg}");
+    assert_eq!(p.say("is a dolphin a fish or what").1, "A dolphin is a mammal.");
+    let (_, msg, ask) = p.say("wind everything down for the night");
+    assert!(ask.is_some() || !msg.contains("[dry run]"), "nothing runs without a yes: {msg}");
+}
+
 #[test]
 fn ai_out_of_reach_or_quota() {
     let (port, _asked) = gemini(vec![(429, "{}".into())]);
@@ -237,7 +254,7 @@ fn files_both_ways() {
     let a = ask(c.ask(&say("send trip to my phone")));
     let n = a.options.iter().position(|o| o == "trip plan.pdf (200 kB, in Documents)").expect("listed");
     assert!(offers(&mut c).is_empty(), "nothing before the answer");
-    assert!(result(c.ask(&ToLaptop::Pick { id: "k1".into(), ask: a.id, n: Some(n) })).0);
+    assert!(result(c.ask(&ToLaptop::Pick { id: "k1".into(), ask: a.id, n: Some(n), chat: false })).0);
     let o = offers(&mut c).remove(0);
     assert!(o.ready && o.size == 200_000 && o.name == "trip plan.pdf");
     let mut got = Vec::new();

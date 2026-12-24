@@ -1,6 +1,7 @@
 //! Commands in, results out. The daemon and the stand-alone CLI share this.
 use crate::ai::{self, Ai, Step};
 use crate::apps::{self, Found};
+use crate::chat::Extra;
 use crate::desktop::{self, MAX_CLIP};
 use crate::devices::Devices;
 use crate::exec::Exec;
@@ -11,6 +12,8 @@ use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
 use crate::transfer;
 use jiff::Zoned;
+use linkagent_core::chat::{Button, Card, JobAct};
+use linkagent_core::intent::Power;
 use linkagent_core::{Ask, PhoneAct};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -67,17 +70,57 @@ pub struct Reply {
     pub msg: String,
 }
 
+/// Shared by all commands that run at the same time, on one thread. So nothing here is borrowed across an await.
 pub struct Agent {
     pub paths: Paths,
-    pub store: Store,
+    pub store: RefCell<Store>,
     pub exec: Exec,
     pub devices: Rc<RefCell<Devices>>,
-    waiting: Vec<Waiting>,
+    waiting: RefCell<Vec<Waiting>>,
     ai: Ai,
-    /// A file that was just approved for sending. The daemon takes it from here.
-    pub outbox: Option<PathBuf>,
-    /// Something for the phones to do. Also for the daemon.
-    pub for_phones: Option<PhoneAct>,
+}
+
+/// What only the daemon can finish.
+#[derive(Debug, Clone)]
+pub enum Next {
+    /// A file that was just approved for sending.
+    Send(PathBuf),
+    /// Something for the phones to do.
+    Phones(PhoneAct),
+    Jobs,
+    Job(JobAct, String),
+    After(Option<Power>),
+    Fetch(String),
+    Watch(String),
+}
+
+/// What came of a command.
+pub struct Answer {
+    pub reply: Reply,
+    pub next: Option<Next>,
+    pub card: Option<Card>,
+    pub buttons: Vec<Button>,
+    input: String,
+    /// What the log says instead of the answer.
+    instead: Option<&'static str>,
+    /// Lists and the like are not worth a line in the log.
+    silent: bool,
+}
+
+impl Answer {
+    pub fn new(ok: bool, msg: impl Into<String>, input: impl Into<String>) -> Answer {
+        let reply = Reply { ask: None, ok, msg: msg.into() };
+        Answer { reply, next: None, card: None, buttons: Vec::new(), input: input.into(), instead: None, silent: false }
+    }
+
+    pub fn extra(&self) -> Extra {
+        Extra { ask: self.reply.ask.clone(), card: self.card.clone(), buttons: self.buttons.clone() }
+    }
+
+    /// Not for the conversation's file either.
+    pub fn private(&self) -> bool {
+        self.instead.is_some()
+    }
 }
 
 /// Something that happens only after an answer.
@@ -102,6 +145,20 @@ enum Job {
     Tidy(Tidy),
 }
 
+const HELP: &str = "You can ask me things like these:
+how is my download going
+shut down when it is done
+show my screen
+remind me in 20 minutes to stretch
+open Firefox
+volume 40
+send the trip plan to my phone
+find my phone
+what is using memory";
+
+/// How the source of a command from the conversation begins.
+pub const CHAT: &str = "chat, ";
+
 /// How long a question stays open.
 const PATIENCE: i64 = 300;
 
@@ -109,6 +166,9 @@ const PATIENCE: i64 = 300;
 enum Outcome {
     Done(String),
     Ask(String, Vec<String>, Then),
+    /// The daemon goes on from here.
+    Next(Next, String),
+    Show(String, Card),
 }
 
 /// What the app's "Paired phones" screen sends, so a lost phone can be locked out from another one.
@@ -127,7 +187,8 @@ impl Agent {
         let devices = Rc::new(RefCell::new(Devices::load(&paths.root.join("data"))?));
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
         let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
-        Ok(Agent { ai, outbox: None, for_phones: None, paths, store, exec: Exec::new(dry), devices, waiting: Vec::new() })
+        let store = RefCell::new(store);
+        Ok(Agent { ai, paths, store, exec: Exec::new(dry), devices, waiting: RefCell::new(Vec::new()) })
     }
 
     fn device_list(&self) -> String {
@@ -148,7 +209,26 @@ impl Agent {
         }
     }
 
-    pub async fn handle(&mut self, req: Request, source: &str) -> Reply {
+    /// What to say at once, while the command runs.
+    pub fn doing(&self, req: &Request) -> &'static str {
+        match req {
+            Request::Do { text } => match intent::parse(text, &Zoned::now()) {
+                Intent::Do(a) => a.doing(),
+                Intent::Unknown if !text.trim().is_empty() => "Thinking about it",
+                _ => "Reading your message",
+            },
+            _ => "On it",
+        }
+    }
+
+    pub fn note(&self, source: &str, a: &Answer) {
+        if !a.silent {
+            let shown = a.instead.filter(|_| a.reply.ok).unwrap_or(&a.reply.msg);
+            self.log(source, &a.input, a.reply.ok, shown);
+        }
+    }
+
+    pub async fn handle(&self, req: Request, source: &str) -> Answer {
         let now = Zoned::now();
         let req = match req {
             Request::Do { text } => devices_command(&text).unwrap_or(Request::Do { text }),
@@ -176,18 +256,16 @@ impl Agent {
                     self.exec.set_clipboard(&text).await
                 };
                 let (ok, msg) = r.map_or_else(|e| (false, e), |m| (true, m));
-                self.log(source, "set the clipboard", ok, &msg);
-                return Reply { ask: None, ok, msg };
+                return Answer::new(ok, msg, "set the clipboard");
             }
-            Request::Devices => return Reply { ask: None, ok: true, msg: self.device_list() },
+            Request::Devices => return Answer { silent: true, ..Answer::new(true, self.device_list(), "") },
             Request::Revoke { which } => {
                 let (ok, msg) = match self.devices.borrow_mut().revoke(&which) {
                     Ok(Ok(d)) => (true, format!("Removed {} [{}]. It can no longer control this laptop.", d.name, d.id)),
                     Ok(Err(e)) => (false, e),
                     Err(e) => (false, format!("Could not save: {e}")),
                 };
-                self.log(source, &format!("revoke {which}"), ok, &msg);
-                return Reply { ask: None, ok, msg };
+                return Answer::new(ok, msg, format!("revoke {which}"));
             }
             Request::Tell { .. }
             | Request::SendFile { .. }
@@ -195,7 +273,8 @@ impl Agent {
             | Request::PairWait
             | Request::Status
             | Request::Stop => {
-                return Reply { ask: None, ok: false, msg: "The agent is not running. Start it with: ./linkagent start".into() }
+                let msg = "The agent is not running. Start it with: ./linkagent start";
+                return Answer { silent: true, ..Answer::new(false, msg, "") };
             }
         };
         // The clipboard often holds passwords, so its text stays out of the log.
@@ -206,41 +285,53 @@ impl Agent {
                 None => self.run(a, source, &now).await,
             },
             Intent::Ask(q) => Err(q),
-            Intent::Unknown => self.ask_ai(&input, &now).await,
+            Intent::Unknown => self.ask_ai(&input, source, &now).await,
         };
-        let r = self.reply(res, source, &now);
-        let shown = if private && r.ok { "clipboard sent" } else { &r.msg };
-        self.log(source, &input, r.ok, shown);
-        r
+        let mut a = self.answer(res, input, source, &now);
+        a.instead = private.then_some("clipboard sent");
+        a
     }
 
-    /// Nothing the local parser knows. The AI may suggest steps, which only run after a yes.
-    async fn ask_ai(&mut self, text: &str, now: &Zoned) -> Result<Outcome, String> {
-        // A reminder that comes due while the AI thinks must not wait for it.
-        let until_next = self.store.next_due().map_or(i64::MAX, |d| d - now.timestamp().as_second());
-        let patience = Duration::from_secs(until_next.clamp(1, 12) as u64);
-        let steps = self.ai.plan(text, now, patience).await?;
+    /// Nothing the local parser knows. The AI may suggest steps. Harmless ones run at once, the rest after a yes.
+    async fn ask_ai(&self, text: &str, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        let steps = self.ai.plan(text, now, Duration::from_secs(15)).await?;
         let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
-        let (mut jobs, mut lines) = (Vec::new(), Vec::new());
+        let (mut jobs, mut lines, mut said) = (Vec::new(), Vec::new(), Vec::new());
+        let mut harmless = true;
         for s in steps {
             match s {
                 Step::Say { text } => {
-                    jobs.push(Job::Do(ai::allowed(&text, now).ok_or("The AI's plan was not valid.")?));
+                    let a = ai::allowed(&text, now).ok_or("The AI's plan was not valid.")?;
+                    harmless &= a.harmless();
+                    jobs.push(Job::Do(a));
                     lines.push(text);
                 }
+                Step::Answer { text } => said.push(text),
                 Step::Sort { folder, by } => {
                     let t = Tidy::plan(&home, &folder, by)?;
                     lines.push(t.describe());
                     jobs.push(Job::Tidy(t));
+                    harmless = false;
                 }
             }
+        }
+        if jobs.is_empty() {
+            return Ok(Outcome::Done(said.join("\n")));
+        }
+        if let (true, [Job::Do(_)]) = (harmless, jobs.as_slice()) {
+            // Alone it may ask back, for example which app is meant.
+            let Some(Job::Do(a)) = jobs.pop() else { unreachable!() };
+            return self.run(a, source, now).await;
+        }
+        if harmless {
+            return self.run_plan(jobs, source, now).await;
         }
         let list: Vec<_> = lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect();
         let msg = format!("The AI suggests this. Do it?\n{}", list.join("\n"));
         Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)))
     }
 
-    async fn run_plan(&mut self, jobs: Vec<Job>, source: &str, now: &Zoned) -> Result<Outcome, String> {
+    async fn run_plan(&self, jobs: Vec<Job>, source: &str, now: &Zoned) -> Result<Outcome, String> {
         let (total, mut done) = (jobs.len(), Vec::new());
         for j in jobs {
             let r = match j {
@@ -250,6 +341,8 @@ impl Agent {
                 Job::Do(a) => match self.run(a, source, now).await {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
+                    Ok(Outcome::Show(m, _)) => Ok(m),
+                    Ok(Outcome::Next(..)) => Err("Ask for that one by itself.".into()),
                     Err(e) => Err(e),
                 },
             };
@@ -264,29 +357,40 @@ impl Agent {
         Ok(Outcome::Done(done.join("\n")))
     }
 
-    fn reply(&mut self, res: Result<Outcome, String>, source: &str, now: &Zoned) -> Reply {
+    fn answer(&self, res: Result<Outcome, String>, input: String, source: &str, now: &Zoned) -> Answer {
         match res {
-            Ok(Outcome::Done(msg)) => Reply { ask: None, ok: true, msg },
+            Ok(Outcome::Done(msg)) => Answer::new(true, msg, input),
+            Ok(Outcome::Next(n, msg)) => Answer { next: Some(n), ..Answer::new(true, msg, input) },
+            Ok(Outcome::Show(msg, card)) => Answer { card: Some(card), ..Answer::new(true, msg, input) },
             Ok(Outcome::Ask(msg, options, then)) => {
                 let mut id = linkagent_core::hex(&linkagent_core::random());
                 id.truncate(16);
                 let now = now.timestamp().as_second();
                 let ask = Ask { id, options, until: now + PATIENCE };
-                self.waiting.retain(|w| w.ask.until > now);
-                if self.waiting.len() >= 20 {
-                    self.waiting.remove(0);
+                let mut waiting = self.waiting.borrow_mut();
+                waiting.retain(|w| w.ask.until > now);
+                if waiting.len() >= 20 {
+                    waiting.remove(0);
                 }
-                self.waiting.push(Waiting { ask: ask.clone(), source: source.into(), then });
-                Reply { ask: Some(ask), ok: true, msg }
+                waiting.push(Waiting { ask: ask.clone(), source: source.into(), then });
+                let mut a = Answer::new(true, msg, input);
+                a.reply.ask = Some(ask);
+                a
             }
-            Err(msg) => Reply { ask: None, ok: false, msg },
+            Err(msg) => Answer::new(false, msg, input),
         }
     }
 
     /// Each question can be answered once, by whoever was asked or at the laptop itself.
-    async fn pick(&mut self, ask: &str, n: Option<usize>, source: &str, now: &Zoned) -> Reply {
-        let found = self.waiting.iter().position(|w| w.ask.id == ask && (w.source == source || source == "cli"));
-        let w = found.map(|i| self.waiting.remove(i)).filter(|w| w.ask.until > now.timestamp().as_second());
+    async fn pick(&self, ask: &str, n: Option<usize>, source: &str, now: &Zoned) -> Answer {
+        let w = {
+            let mut waiting = self.waiting.borrow_mut();
+            // A question in the conversation can be answered on any device that shows it.
+            let both = |w: &Waiting| w.source.starts_with(CHAT) && source.starts_with(CHAT);
+            let mine = |w: &Waiting| w.source == source || source == "cli" || both(w);
+            let found = waiting.iter().position(|w| w.ask.id == ask && mine(w));
+            found.map(|i| waiting.remove(i)).filter(|w| w.ask.until > now.timestamp().as_second())
+        };
         let short: String = ask.chars().take(40).collect();
         let input = format!("answer to question {short}: {}", n.map_or("no".into(), |n| n.saturating_add(1).to_string()));
         let res = match (w, n) {
@@ -299,8 +403,7 @@ impl Agent {
                 (Some(_), Then::Send(mut l)) => {
                     let p = l.swap_remove(n);
                     let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());
-                    self.outbox = Some(p);
-                    Ok(Outcome::Done(msg))
+                    Ok(Outcome::Next(Next::Send(p), msg))
                 }
                 (Some(name), Then::Open(query)) => match apps::named(name).await {
                     None => Err(format!("{name} is no longer installed.")),
@@ -316,9 +419,7 @@ impl Agent {
                 },
             },
         };
-        let r = self.reply(res, source, now);
-        self.log(source, &input, r.ok, &r.msg);
-        r
+        self.answer(res, input, source, now)
     }
 
     /// What each ambiguous name turned out to mean: {"chrome": "Google Chrome"}.
@@ -340,7 +441,7 @@ impl Agent {
         Ok(before.is_some())
     }
 
-    async fn open(&mut self, name: String) -> Result<Outcome, String> {
+    async fn open(&self, name: String) -> Result<Outcome, String> {
         if let Some(chosen) = self.choices().get(&name.to_lowercase()) {
             if let Some(app) = apps::named(chosen).await {
                 return self.exec.open(&app).map(Outcome::Done);
@@ -353,14 +454,28 @@ impl Agent {
         }
     }
 
-    async fn run(&mut self, a: Action, source: &str, now: &Zoned) -> Result<Outcome, String> {
+    async fn run(&self, a: Action, source: &str, now: &Zoned) -> Result<Outcome, String> {
         if let Action::Open(name) = a {
             return self.open(name).await;
         }
         if let Action::SendFile(words) = a {
             return self.find_file(&words);
         }
-        self.act(a, source, now).await.map(Outcome::Done)
+        let next = match a {
+            Action::Phone(act) => Next::Phones(act),
+            Action::Jobs => Next::Jobs,
+            Action::Job(what, words) => Next::Job(what, words),
+            Action::After(p) => Next::After(p),
+            Action::Fetch(url) => Next::Fetch(url),
+            Action::Watch(name) => Next::Watch(name),
+            Action::Screen => {
+                let name = now.strftime("%Y-%m-%d_%H-%M-%S").to_string();
+                let (name, size) = self.exec.picture(&self.paths.root, &name).await?;
+                return Ok(Outcome::Show("Here is your screen, a moment ago.".into(), Card::Picture { name, size }));
+            }
+            a => return self.act(a, source, now).await.map(Outcome::Done),
+        };
+        Ok(Outcome::Next(next, String::new()))
     }
 
     fn find_file(&self, words: &str) -> Result<Outcome, String> {
@@ -387,7 +502,7 @@ impl Agent {
     }
 
     /// Battery, volume and what is playing, for the top of the phone's screen.
-    pub async fn status_line(&mut self) -> String {
+    pub async fn status_line(&self) -> String {
         if self.exec.dry {
             return "[dry run] status".into();
         }
@@ -401,16 +516,16 @@ impl Agent {
         battery.into_iter().chain(rest.into_iter().flatten()).collect::<Vec<_>>().join(" · ").replace('\n', " · ")
     }
 
-    async fn act(&mut self, a: Action, source: &str, now: &Zoned) -> Result<String, String> {
+    async fn act(&self, a: Action, source: &str, now: &Zoned) -> Result<String, String> {
         let io = |e: std::io::Error| format!("Could not save: {e}");
         match a {
             Action::Remind { when, text } => {
-                let r = self.store.add(when, text, now).map_err(io)?;
+                let r = self.store.borrow_mut().add(when, text, now).map_err(io)?;
                 let repeat = r.rule.as_ref().map(|x| format!(" ({})", x.describe())).unwrap_or_default();
                 Ok(format!("Reminder set for {}{repeat}: {}  [{}]", pretty(r.due, now), r.text, r.short()))
             }
             Action::ListReminders => {
-                let mut l = self.store.list.clone();
+                let mut l = self.store.borrow().list.clone();
                 l.sort_by_key(|r| r.due);
                 if l.is_empty() {
                     return Ok("No reminders.".into());
@@ -424,17 +539,22 @@ impl Agent {
                     .join("\n"))
             }
             Action::CancelReminder(w) => {
-                let gone = self.store.cancel(&w).map_err(io)??;
+                let gone = self.store.borrow_mut().cancel(&w).map_err(io)??;
                 Ok(match gone.as_slice() {
                     [r] => format!("Cancelled: {}", r.text),
                     l => format!("Cancelled {} reminders", l.len()),
                 })
             }
-            Action::Phone(act) => {
-                self.for_phones = Some(act);
-                Ok(String::new())
-            }
-            Action::Open(_) | Action::SendFile(_) => unreachable!("handled in run"),
+            Action::Open(_)
+            | Action::SendFile(_)
+            | Action::Phone(_)
+            | Action::Jobs
+            | Action::Job(..)
+            | Action::After(_)
+            | Action::Fetch(_)
+            | Action::Watch(_)
+            | Action::Screen => unreachable!("handled in run"),
+            Action::Help => Ok(HELP.into()),
             Action::VolumeGet => self.exec.volume(None).await,
             Action::VolumeSet(n) => self.exec.volume(Some(&format!("{:.2}", n as f64 / 100.0))).await,
             Action::VolumeStep(n) => {

@@ -2,12 +2,15 @@ mod agent;
 mod ai;
 mod apps;
 mod autostart;
+mod bus;
+mod chat;
 mod daemon;
 mod desktop;
 mod devices;
 mod exec;
 mod files;
 mod games;
+mod jobs;
 mod lan;
 mod paths;
 mod relay;
@@ -118,18 +121,24 @@ fn settle(mut r: Reply, mut send: impl FnMut(Request) -> io::Result<Reply>) -> i
 fn command(paths: Paths, req: Request) -> io::Result<Reply> {
     let Some(_lock) = paths.lock()? else { return settle(ask_daemon(&paths, &req)?, |r| ask_daemon(&paths, &r)) };
     let reminder = matches!(req, Request::Remind { .. });
-    let mut a = Agent::new(paths)?;
-    let before = a.store.list.len();
-    let r = block_on(a.handle(req, "cli"))?;
-    let mut r = settle(r, |req| block_on(a.handle(req, "cli")))?;
-    if r.ok && (a.outbox.is_some() || a.for_phones.is_some()) {
+    let a = Agent::new(paths)?;
+    let before = a.store.borrow().list.len();
+    let daemon = std::cell::Cell::new(false);
+    let go = |req| -> io::Result<Reply> {
+        let r = block_on(a.handle(req, "cli"))?;
+        a.note("cli", &r);
+        daemon.set(r.next.is_some());
+        Ok(r.reply)
+    };
+    let mut r = settle(go(req)?, go)?;
+    if r.ok && daemon.get() {
         return Ok(Reply {
             ask: None,
             ok: false,
-            msg: "The agent is not running, so nothing was sent. Start it with: ./linkagent start".into(),
+            msg: "The agent is not running, so nothing was done. Start it with: ./linkagent start".into(),
         });
     }
-    if r.ok && (reminder || a.store.list.len() > before) {
+    if r.ok && (reminder || a.store.borrow().list.len() > before) {
         r.msg.push_str("\nThe agent is not running, so nothing will ring. Start it with: ./linkagent start");
     }
     Ok(r)

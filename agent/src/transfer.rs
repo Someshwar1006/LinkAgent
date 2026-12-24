@@ -66,7 +66,7 @@ pub fn open(p: &Path) -> Result<(File, u64), String> {
 }
 
 /// Only the last part of a name, without anything that hides the file or confuses a terminal.
-fn safe(name: &str) -> String {
+pub fn safe(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = last.chars().filter(|c| !c.is_control()).collect();
     let mut clean = clean.trim_start_matches(['.', ' ', '-']).trim_end().to_string();

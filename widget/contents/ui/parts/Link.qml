@@ -22,7 +22,7 @@ Item {
     // The phone to talk about: one that is here, or else the first.
     readonly property var main: phones.find(p => p.here) ?? phones[0] ?? null
     readonly property color dot: !up ? "#ffb3a1" : main?.here ? "#8ee3b0" : away && main ? "#b9a7f5" : "#3a3f66"
-    readonly property string brief: !up ? "Not running" : !main ? "No phone yet" : main.here ? "Connected" + (main.battery != null ? ", " + main.battery + "%" : "") : away ? "Away" : "Not connected"
+    readonly property string brief: !up ? "Not running" : !main ? "No phone yet" : main.here ? ({ cable: "By cable", bluetooth: "Bluetooth" }[main.via] ?? "Connected") + (main.battery != null ? ", " + main.battery + "%" : "") : away ? "Away" : "Not connected"
     readonly property var running: jobs.filter(j => j.phase === "running" || j.phase === "paused")
     // The lines of the conversation as JSON, so that a changed line only redraws itself.
     readonly property ListModel lines: ListModel {}

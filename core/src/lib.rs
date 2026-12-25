@@ -22,6 +22,11 @@ pub type Key = [u8; 32];
 
 pub const DEFAULT_PORT: u16 = 47615;
 pub const SERVICE: &str = "_linkagent._tcp";
+/// The laptop knocks with this word, its id and its port in one UDP packet when it is back from sleep or on another
+/// network. It is only a hint where to look: who is there is proven by the handshake.
+pub const KNOCK: &str = "LinkAgent1";
+/// The phone finds the laptop by this service over Bluetooth.
+pub const BLUETOOTH: &str = "6c1f7a52-3b0e-4d8e-9d54-6c696e6b6167";
 /// First byte of a connection.
 pub const MODE_PAIR: u8 = 1;
 pub const MODE_SESSION: u8 = 2;
@@ -257,6 +262,12 @@ pub enum ToLaptop {
         since: u64,
         #[serde(default)]
         wait: bool,
+        /// For how many seconds at most. Zero leaves it to the laptop.
+        #[serde(default)]
+        hold: u32,
+        /// Only what matters at once, and no slider or percentage, so that a phone in a pocket can sleep.
+        #[serde(default)]
+        calm: bool,
         #[serde(default)]
         phone: chat::Phone,
     },
@@ -286,6 +297,9 @@ pub enum ToLaptop {
     },
     /// Text for the laptop's clipboard.
     Clip { id: String, text: String },
+    /// The phone wants to pair over Bluetooth: the laptop lets itself be reached there for a moment, and answers with
+    /// its Bluetooth address.
+    Blue { id: String },
     /// Part of a file for the laptop, in order. Files only travel over the local network, never through the relay.
     Put {
         id: String,

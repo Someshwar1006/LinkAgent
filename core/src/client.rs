@@ -62,6 +62,10 @@ pub fn pair(s: TcpStream, code: &PairCode, private: &Key, name: &str) -> Result<
 }
 
 impl Conn {
+    pub fn stream_ref(&self) -> &TcpStream {
+        &self.s
+    }
+
     pub fn open(s: TcpStream, private: &Key, laptop: &Key) -> Result<Conn, Error> {
         shake(s, MODE_SESSION, private, laptop, None, &[])
     }

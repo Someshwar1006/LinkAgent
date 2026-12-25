@@ -6,8 +6,9 @@ use crate::bus::{self, Wish};
 use crate::chat::{button, Chat};
 use crate::devices::Device;
 use crate::jobs::{self, describe, Event, Jobs};
-use crate::lan::{host_name, Config, Lan, Msg};
+use crate::lan::{host_name, Config, Lan, Msg, Peer, Via};
 use crate::mirror::{Note, PhoneApps};
+use crate::near::{self, Doors};
 use crate::paths::Paths;
 use crate::relay::{Relay, Setup};
 use crate::reminders::pretty;
@@ -173,12 +174,12 @@ async fn serve(stream: UnixStream, tx: mpsc::Sender<Msg>) -> io::Result<()> {
     w.write_all(format!("{}\n", serde_json::to_string(&reply)?).as_bytes()).await
 }
 
-fn status(a: &Agent, lan: &Lan, relay: &str, since: Instant) -> String {
+fn status(a: &Agent, lan: &Lan, relay: &str, since: Instant, phones: &str) -> String {
     let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let rss = rss.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap_or("?").trim().to_string();
     let next = a.store.borrow().next_due().map_or("none".into(), |d| pretty(d, &Zoned::now()));
     format!(
-        "Running, pid {}, up {} min, memory {rss}\nReminders: {}, next: {next}\nPhones: {}, local network: {}\nRelay: {relay}\nFolder: {}",
+        "Running, pid {}, up {} min, memory {rss}\nReminders: {}, next: {next}\nPhones: {}, local network: {}{phones}\nRelay: {relay}\nFolder: {}",
         std::process::id(),
         since.elapsed().as_secs() / 60,
         a.store.borrow().list.len(),
@@ -316,11 +317,28 @@ struct Follow {
     device: Device,
     id: String,
     since: u64,
+    /// Only wake it for what matters.
+    calm: bool,
     back: oneshot::Sender<ToPhone>,
 }
 
-/// A phone that said something over the local network this recently is around.
-const HERE: Duration = Duration::from_secs(25);
+impl Follow {
+    fn alive(&self) -> bool {
+        !self.back.is_closed()
+    }
+}
+
+/// A phone as it last spoke on a direct connection.
+struct Heard {
+    at: Instant,
+    phone: Phone,
+    via: Via,
+}
+
+/// A phone that said something directly this recently is around, even if it does not wait for news just now.
+const HERE: Duration = Duration::from_secs(12);
+/// How often a phone on the cable is looked for while none is connected.
+const CABLE: Duration = Duration::from_secs(15);
 /// Room for JSON in one message, also through the relay.
 const MAX_NEWS: usize = 40_000;
 /// Time to change one's mind before the laptop turns off by itself.
@@ -338,14 +356,25 @@ struct Phones {
     laptop: Laptop,
     jobs_rev: u64,
     laptop_rev: u64,
-    /// When each phone was last heard here, and how it is.
-    heard: HashMap<String, (Instant, Phone)>,
+    heard: HashMap<String, Heard>,
     follows: Vec<Follow>,
+    /// The phones that are connected, and how, as everybody was last told.
+    present: Vec<(String, Via)>,
+    /// When to look again whether one of them left.
+    fade: Option<tokio::time::Instant>,
+    /// The port that the phones were told about, where they were last heard.
+    knocked: Option<u16>,
+    doors: Doors,
     orders: Vec<(String, i64, Order)>,
     /// How far each phone was told through the relay, and when.
     pushed: HashMap<String, (u64, Instant)>,
     /// Something other than progress is new.
     urgent: bool,
+    /// When something last was that even a phone in a pocket is woken for.
+    matters: u64,
+    /// When the reminders last changed, in any way a phone should know.
+    rems: u64,
+    rems_seen: (i64, usize),
     announced: u64,
     going: Option<(tokio::time::Instant, Power)>,
     look: Option<tokio::time::Instant>,
@@ -608,7 +637,7 @@ impl Phones {
                 if text.is_empty() {
                     return None;
                 }
-                let r = match self.heard.get(&n.device).is_some_and(|(t, _)| t.elapsed() < HERE) {
+                let r = match self.here(&n.device).is_some() {
                     true => {
                         self.order(&n.device, PhoneAct::Reply, &n.id, &text);
                         Ok(())
@@ -651,6 +680,52 @@ impl Phones {
         let o = Order { id: self.new_id(), act, ring: ring.into(), text: text.into() };
         self.orders.push((device.into(), at, o));
         self.chat.touch();
+        self.urgent = true;
+    }
+
+    /// How a phone is connected right now, if it is.
+    fn here(&self, id: &str) -> Option<Via> {
+        let h = self.heard.get(id)?;
+        let waits = self.follows.iter().any(|f| f.device.id == id && f.alive());
+        (waits || h.at.elapsed() < HERE).then_some(h.via)
+    }
+
+    /// A line for each phone, for "status".
+    fn ways(&self) -> String {
+        let line = |d: &Device| {
+            let battery = self.heard.get(&d.id).and_then(|h| h.phone.battery).map_or(String::new(), |b| format!(", battery {b}%"));
+            match self.here(&d.id) {
+                Some(Via::Wifi) => format!("\n  {}: connected over the network{battery}", d.name),
+                Some(Via::Cable) => format!("\n  {}: connected over the cable{battery}", d.name),
+                Some(Via::Bluetooth) => format!("\n  {}: connected over Bluetooth{battery}", d.name),
+                None => format!("\n  {}: not connected", d.name),
+            }
+        };
+        self.agent.devices.borrow().list.iter().map(line).collect()
+    }
+
+    /// Notices phones that come and go. Those that go do not say so.
+    fn presence(&mut self) {
+        let ids: Vec<String> = self.agent.devices.borrow().list.iter().map(|d| d.id.clone()).collect();
+        let now: Vec<(String, Via)> = ids.into_iter().filter_map(|id| self.here(&id).map(|v| (id, v))).collect();
+        let last = self.heard.values().map(|h| h.at + HERE + Duration::from_millis(20)).filter(|t| *t > Instant::now()).min();
+        self.fade = last.map(tokio::time::Instant::from_std);
+        if now == self.present {
+            return;
+        }
+        // Perhaps it only lost its way here.
+        if self.present.iter().any(|(id, _)| !now.iter().any(|n| n.0 == *id)) {
+            self.knock();
+        }
+        self.present = now;
+        self.chat.touch();
+    }
+
+    fn knock(&self) {
+        if let Some(port) = self.lan.port() {
+            let id = linkagent_core::device_id(&self.agent.devices.borrow().own.public);
+            self.doors.knock(&id, port);
+        }
     }
 
     async fn sound_over(&mut self, d: Device, id: String, why: String) {
@@ -1023,7 +1098,7 @@ impl Phones {
 
     /// Looks at volume, brightness and the like, if somebody is there to see them.
     fn glance(&self) {
-        if self.follows.is_empty() && self.widget.is_none() && !self.heard.values().any(|(t, _)| t.elapsed() < HERE) {
+        if self.follows.is_empty() && self.widget.is_none() && !self.heard.values().any(|h| h.at.elapsed() < HERE) {
             return;
         }
         let (agent, tx, name) = (self.agent.clone(), self.tx.clone(), host_name());
@@ -1149,6 +1224,7 @@ impl Phones {
         let mine = |(d, _, o): &(String, i64, Order)| (d == device).then(|| o.clone());
         n.orders = self.orders.iter().filter_map(mine).collect();
         n.files = !device.is_empty() && !self.files.offers(device, now).is_empty();
+        n.reminders = self.rems;
         self.orders.retain(|(d, ..)| d != device);
         // The newest lines are the ones to keep if it is too much.
         while n.lines.len() > 1 && serde_json::to_vec(&n).map_or(0, |v| v.len()) > most {
@@ -1159,9 +1235,21 @@ impl Phones {
 
     /// Passes on what is new: to waiting phones, the widget, and phones that are away.
     async fn spread(&mut self) {
+        self.presence();
+        let rems = (self.agent.store.borrow().rev, self.rung.len());
+        if rems != self.rems_seen {
+            self.rems_seen = rems;
+            self.rems = self.chat.touch();
+            self.urgent = true;
+        }
         let rev = self.chat.rev;
-        self.follows.retain(|f| !f.back.is_closed());
-        while let Some(i) = self.follows.iter().position(|f| f.since != rev) {
+        let urgent = std::mem::take(&mut self.urgent);
+        if urgent {
+            self.matters = rev;
+        }
+        self.follows.retain(Follow::alive);
+        let matters = self.matters;
+        while let Some(i) = self.follows.iter().position(|f| f.since > rev || f.since < if f.calm { matters } else { rev }) {
             let f = self.follows.remove(i);
             let news = self.news(f.since, &f.device.id, MAX_NEWS);
             let _ = f.back.send(ToPhone::Chat { id: f.id, news });
@@ -1178,11 +1266,11 @@ impl Phones {
         }
         let list = self.agent.devices.borrow().list.clone();
         for d in list {
-            if self.heard.get(&d.id).is_some_and(|(t, _)| t.elapsed() < HERE) {
+            if self.here(&d.id).is_some() {
                 continue;
             }
             let (since, at) = self.pushed.get(&d.id).copied().unwrap_or((rev.saturating_sub(1), Instant::now()));
-            if !self.urgent && at.elapsed() < PROGRESS {
+            if !urgent && at.elapsed() < PROGRESS {
                 continue;
             }
             let news = self.news(since, &d.id, MAX_NEWS);
@@ -1191,7 +1279,6 @@ impl Phones {
             }
             self.pushed.insert(d.id.clone(), (rev, Instant::now()));
         }
-        self.urgent = false;
     }
 
     async fn wish(&mut self, w: Wish) {
@@ -1202,10 +1289,9 @@ impl Phones {
                 let phones: Vec<_> = list
                     .iter()
                     .map(|d| {
-                        let h = self.heard.get(&d.id);
-                        let here = h.is_some_and(|(t, _)| t.elapsed() < HERE);
-                        let p = h.map(|h| h.1.clone()).unwrap_or_default();
-                        serde_json::json!({"name": d.name, "here": here, "battery": p.battery, "charging": p.charging})
+                        let via = self.here(&d.id);
+                        let p = self.heard.get(&d.id).map(|h| h.phone.clone()).unwrap_or_default();
+                        serde_json::json!({"name": d.name, "here": via.is_some(), "via": via, "battery": p.battery, "charging": p.charging, "locked": p.locked})
                     })
                     .collect();
                 let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);
@@ -1380,17 +1466,19 @@ impl Phones {
         self.agent.log("cli", "send a file", ok, &msg);
         // A phone that listens hears of it at once.
         self.chat.touch();
+        self.urgent = true;
         Reply { ask: None, ok, msg }
     }
 
     /// Takes one message from a phone. `letter` is (sent at, lifetime) when it came through the relay. The answer goes
     /// to `back`, perhaps later.
-    async fn handle(&mut self, d: &Device, msg: ToLaptop, letter: Option<(i64, i64)>, back: impl FnOnce(String) -> Back) {
+    async fn handle(&mut self, d: &Device, msg: ToLaptop, from: Result<Peer, (i64, i64)>, back: impl FnOnce(String) -> Back) {
+        let letter = from.err();
         let now = Zoned::now().timestamp().as_second();
         let age = |max| letter.map_or(Age::Fresh, |(at, ttl)| Letter { at, ttl, msg: () }.age(now, max));
-        if letter.is_none() {
-            let known = self.heard.get(&d.id).map(|h| h.1.clone()).unwrap_or_default();
-            self.heard.insert(d.id.clone(), (Instant::now(), known));
+        if let Ok(p) = from {
+            let phone = self.heard.remove(&d.id).map(|h| h.phone).unwrap_or_default();
+            self.heard.insert(d.id.clone(), Heard { at: Instant::now(), phone, via: p.via });
         }
         let (id, job, max, chat) = match msg {
             ToLaptop::Ping { id } => {
@@ -1402,10 +1490,13 @@ impl Phones {
                 });
                 return;
             }
-            ToLaptop::Chat { id, since, wait, phone } => {
-                if letter.is_none() {
-                    let was = self.heard.insert(d.id.clone(), (Instant::now(), phone.clone()));
-                    if was.is_none_or(|(t, p)| t.elapsed() > HERE || p != phone) {
+            ToLaptop::Chat { id, since, wait, calm, phone, .. } => {
+                if let (Ok(p), Some(h)) = (from, self.heard.get_mut(&d.id)) {
+                    if let (std::net::IpAddr::V4(ip), Some(door)) = (p.ip, phone.door) {
+                        self.doors.heard(&d.id, ip, door);
+                    }
+                    if h.phone != phone {
+                        h.phone = phone;
                         // The widget shows it.
                         self.chat.touch();
                     }
@@ -1414,7 +1505,7 @@ impl Phones {
                     // The next turn of the loop answers if there is news already.
                     Back::Phone(back, _) if wait => {
                         self.follows.retain(|f| f.device.id != d.id);
-                        self.follows.push(Follow { device: d.clone(), id, since, back });
+                        self.follows.push(Follow { device: d.clone(), id, since, calm, back });
                     }
                     back => {
                         let news = self.news(since, &d.id, MAX_NEWS);
@@ -1433,6 +1524,20 @@ impl Phones {
                 let r = if age(self.ttl) == Age::Fresh { self.job(&job, act).await } else { Err("That came too late.".into()) };
                 let (ok, msg) = r.map_or_else(|e| (false, e), |()| (true, String::new()));
                 return self.reply(back(id.clone()), ToPhone::Result { id, ok, msg, ask: None });
+            }
+            ToLaptop::Blue { id } => {
+                let (tx, back, near, dry) = (self.tx.clone(), back(id.clone()), letter.is_none(), self.agent.exec.dry);
+                self.agent.log(&d.source(), "pair over Bluetooth", near, "");
+                tokio::task::spawn_local(async move {
+                    let r = match near {
+                        true if dry => Ok("00:00:5E:00:53:01".into()),
+                        true => crate::blue::invite().await,
+                        false => Err("That only works next to the laptop.".into()),
+                    };
+                    let (ok, msg) = r.map_or_else(|e| (false, e), |a| (true, a));
+                    let _ = tx.send(Msg::Reply(back, ToPhone::Result { id, ok, msg, ask: None })).await;
+                });
+                return;
             }
             m @ (ToLaptop::Note { .. } | ToLaptop::Gone { .. } | ToLaptop::Apps { .. }) => {
                 if letter.is_some() {
@@ -1642,13 +1747,27 @@ impl Phones {
             return;
         }
         let to = d.clone();
-        self.handle(&d, letter.msg, Some((letter.at, letter.ttl)), |id| Back::Mail(to, id)).await;
+        self.handle(&d, letter.msg, Err((letter.at, letter.ttl)), |id| Back::Mail(to, id)).await;
     }
 
-    fn tell(&self, text: &str) -> Reply {
+    fn tell(&mut self, text: &str) -> Reply {
         let list = self.agent.devices.borrow().list.clone();
         if list.is_empty() {
             return Reply { ask: None, ok: false, msg: "No phone is paired. Pair one with: ./linkagent pair".into() };
+        }
+        let (near, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|d| self.here(&d.id).is_some());
+        let mut near: Vec<_> = near.into_iter().map(|d| d.name).collect();
+        if !near.is_empty() {
+            self.announce(text, State::Done, None, Vec::new());
+            if list.is_empty() || self.relay.is_none() {
+                let msg = format!("Sent to {}", near.join(", "));
+                self.agent.log("cli", "tell", true, &msg);
+                return Reply { ask: None, ok: true, msg };
+            }
+        }
+        if self.relay.is_none() {
+            let msg = "The phone is not connected right now. Reaching it anywhere needs the relay, see README.md.";
+            return Reply { ask: None, ok: false, msg: msg.into() };
         }
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(32);
@@ -1658,10 +1777,10 @@ impl Phones {
                 return Reply { ask: None, ok: false, msg };
             }
         }
-        let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+        near.extend(list.iter().map(|d| d.name.clone()));
         let msg = match self.relay_state() {
-            "connected" => format!("Sent to {}", names.join(", ")),
-            _ => format!("Will be sent to {} when the relay is reachable", names.join(", ")),
+            "connected" => format!("Sent to {}", near.join(", ")),
+            _ => format!("Will be sent to {} when the relay is reachable", near.join(", ")),
         };
         self.agent.log("cli", "tell", true, &msg);
         Reply { ask: None, ok: true, msg }
@@ -1682,6 +1801,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let (tx, mut rx) = mpsc::channel::<Msg>(64);
     let (wish_tx, mut wishes) = mpsc::channel::<Wish>(16);
     let widget = bus::start(wish_tx).await;
+    let doors = Doors::load(paths.root.join("data/phones.json"));
+    let chat_rev = chat.rev;
     let agent = Rc::new(Agent::new(paths)?);
     let files = Transfers::new(agent.paths.root.join("data/received"));
     let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
@@ -1704,7 +1825,14 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         follows: Vec::new(),
         orders: Vec::new(),
         pushed: HashMap::new(),
+        present: Vec::new(),
+        fade: None,
+        knocked: None,
+        doors,
         urgent: false,
+        matters: chat_rev,
+        rems: chat_rev,
+        rems_seen: (0, 0),
         going: None,
         look: None,
         widget,
@@ -1726,10 +1854,22 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let mut presses: Option<MessageStream> = None;
     let mut retry_at: Option<i64> = None;
     let mut watch = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut plugged = tokio::time::Instant::now();
+    if !p.agent.exec.dry {
+        tokio::task::spawn_local(near::addresses_change(tx.clone()));
+        tokio::task::spawn_local(near::sleeping(tx.clone()));
+        tokio::task::spawn_local(crate::blue::serve(p.lan.shared.clone(), tx.clone()));
+    }
     ready();
 
     loop {
         p.lan.sync().await;
+        if p.knocked != p.lan.port() {
+            p.knocked = p.lan.port();
+            let agent = p.agent.clone();
+            p.doors.forget(|id| agent.devices.borrow().list.iter().any(|d| d.id == id));
+            p.knock();
+        }
         p.sync_relay(&tx);
         p.share();
         p.stay_awake().await;
@@ -1740,7 +1880,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 presses = signals(&b).await.ok();
             }
         }
-        let (look, going, music, alerts) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some());
+        let (look, going, music, alerts, fade) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some(), p.fade);
+        let lonely = !p.agent.exec.dry && p.present.is_empty() && p.lan.port().is_some();
         let Phones { agent, lan, shown, rung, .. } = &mut p;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
@@ -1792,6 +1933,13 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 }
             }
             _ = lan.accept(&tx) => {}
+            _ = tokio::time::sleep_until(fade.unwrap_or_else(tokio::time::Instant::now)), if fade.is_some() => {}
+            _ = tokio::time::sleep_until(plugged), if lonely => {
+                plugged = tokio::time::Instant::now() + CABLE;
+                if let (Some(port), true) = (p.lan.port(), near::on_cable(std::path::Path::new("/sys"))) {
+                    tokio::task::spawn_local(near::cable(port));
+                }
+            }
             _ = tokio::time::sleep_until(look.unwrap_or_else(tokio::time::Instant::now)), if look.is_some() => {
                 p.look = None;
                 p.look_at_jobs().await;
@@ -1821,7 +1969,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             Some(w) = wishes.recv() => p.wish(w).await,
             Some(msg) = rx.recv() => {
                 // Listens before it shows something with buttons, or a quick answer to it would get lost.
-                let shows = matches!(msg, Msg::Remote(_, ToLaptop::Note { .. } | ToLaptop::Ringing { .. }, _) | Msg::Mail(..) | Msg::Sound(..));
+                let shows = matches!(msg, Msg::Remote(_, ToLaptop::Note { .. } | ToLaptop::Ringing { .. }, ..) | Msg::Mail(..) | Msg::Sound(..));
                 if shows && presses.is_none() {
                     if let Ok(b) = agent.exec.bus().await {
                         presses = signals(&b).await.ok();
@@ -1835,12 +1983,36 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         continue;
                     }
                     Msg::Call(r, s, b) => (r, s, b),
-                    Msg::Remote(d, m @ (ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. }), back) => {
+                    // The next turn of the loop finds out what changed.
+                    Msg::Left => continue,
+                    Msg::Moved => {
+                        p.knock();
+                        continue;
+                    }
+                    Msg::Sleep(down) => {
+                        if down {
+                            for f in std::mem::take(&mut p.follows) {
+                                let news = News { rev: f.since, asleep: true, reminders: p.rems, ..Default::default() };
+                                let _ = f.back.send(ToPhone::Chat { id: f.id, news });
+                            }
+                        } else {
+                            p.knock();
+                        }
+                        continue;
+                    }
+                    Msg::Blue(address) => {
+                        if p.laptop.blue != address {
+                            p.laptop.blue = address;
+                            p.laptop_rev = p.chat.touch();
+                        }
+                        continue;
+                    }
+                    Msg::Remote(d, m @ (ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. }), _, back) => {
                         p.ringing(&d, m, Some(back)).await;
                         continue;
                     }
-                    Msg::Remote(d, m, back) => {
-                        p.handle(&d, m, None, |id| Back::Phone(back, id)).await;
+                    Msg::Remote(d, m, peer, back) => {
+                        p.handle(&d, m, Ok(peer), |id| Back::Phone(back, id)).await;
                         continue;
                     }
                     Msg::Mail(seq, from, sealed) => {
@@ -1874,6 +2046,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     }
                     Msg::Glance(mut l) => {
                         l.routines = p.agent.routines.names();
+                        l.blue = p.laptop.blue.clone();
                         if l != p.laptop {
                             p.laptop = l;
                             p.laptop_rev = p.chat.touch();
@@ -1904,7 +2077,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 };
                 let stop = matches!(req, Request::Stop);
                 let reply = match req {
-                    Request::Status => Reply { ask: None, ok: true, msg: status(&p.agent, &p.lan, p.relay_state(), since) },
+                    Request::Status => Reply { ask: None, ok: true, msg: status(&p.agent, &p.lan, p.relay_state(), since, &p.ways()) },
                     Request::Stop => Reply { ask: None, ok: true, msg: "Stopped".into() },
                     Request::Tell { text } => p.tell(&text),
                     Request::Pair => match lan.start_pairing().await {

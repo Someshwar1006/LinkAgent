@@ -223,7 +223,7 @@ fn buttons_on_a_real_bus() {
     let mut rev = 0;
     let mut orders = |c: &mut Conn| {
         for _ in 0..50 {
-            let m = ToLaptop::Chat { id: "q".into(), since: rev, wait: true, phone: Default::default() };
+            let m = ToLaptop::Chat { id: "q".into(), since: rev, wait: true, hold: 0, calm: false, phone: Default::default() };
             let ToPhone::Chat { news, .. } = c.ask(&m).unwrap() else { panic!() };
             rev = news.rev;
             if !news.orders.is_empty() {

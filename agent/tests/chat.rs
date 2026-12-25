@@ -30,7 +30,7 @@ impl Phone {
         result(self.c.ask(&ToLaptop::Do { id, at: 0, text: text.into(), chat: true }))
     }
     fn news(&mut self, wait: bool) -> News {
-        let m = ToLaptop::Chat { id: "n".into(), since: self.rev, wait, phone: Default::default() };
+        let m = ToLaptop::Chat { id: "n".into(), since: self.rev, wait, hold: 0, calm: false, phone: Default::default() };
         match self.c.ask(&m).unwrap() {
             ToPhone::Chat { news, .. } => {
                 self.rev = news.rev;

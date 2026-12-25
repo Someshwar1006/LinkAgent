@@ -121,6 +121,9 @@ pub struct Laptop {
     pub headphones: String,
     /// Names of the user's routines.
     pub routines: Vec<String>,
+    /// The laptop's Bluetooth address, for a phone that is near but not on the same network.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub blue: String,
 }
 
 /// The phone at a glance, as it last said.
@@ -129,6 +132,10 @@ pub struct Laptop {
 pub struct Phone {
     pub battery: Option<u8>,
     pub charging: bool,
+    /// Its screen is locked, so it cannot show its apps on the laptop.
+    pub locked: bool,
+    /// The UDP port where it hears a knock, see `KNOCK`.
+    pub door: Option<u16>,
 }
 
 /// Something for a phone that is listening right now.
@@ -158,4 +165,9 @@ pub struct News {
     pub orders: Vec<Order>,
     /// A file waits to be fetched.
     pub files: bool,
+    /// Grows with every change to the reminders.
+    pub reminders: u64,
+    /// The laptop goes to sleep now. It knocks when it is back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
 }

@@ -10,9 +10,9 @@ use linkagent_core::{
     device_id, random, Channel, Handshake, Hello, Key, PairCode, PhoneAct, RelayAccess, ToLaptop, ToPhone, MODE_PAIR,
     MODE_SESSION, SERVICE, SOUND,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
@@ -29,9 +29,11 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(60);
 /// How long an answer about a ringing alarm is held back. Shorter than the phone's patience of 20 seconds.
 const HOLD: Duration = Duration::from_secs(15);
+/// A phone may ask for more patience than that, up to here.
+const MAX_HOLD: u32 = 600;
 /// Live sound that stays away this long is over.
 const SOUND_GAP: Duration = Duration::from_secs(5);
-const MAX_OPEN: usize = 8;
+const MAX_OPEN: usize = 16;
 /// Failed attempts one address may make per minute before it is ignored.
 const MAX_FAILS: u32 = 10;
 /// Failed attempts logged per minute, from all addresses together, so nobody on the Wi-Fi can fill the disk.
@@ -68,10 +70,33 @@ impl Config {
     }
 }
 
+/// How a phone that is near reaches this laptop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    Wifi,
+    Cable,
+    Bluetooth,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Peer {
+    pub ip: IpAddr,
+    pub via: Via,
+}
+
 pub enum Msg {
     Call(Request, String, oneshot::Sender<Reply>),
-    /// A message from a phone on the local network.
-    Remote(Device, ToLaptop, oneshot::Sender<ToPhone>),
+    /// A message from a phone that is near.
+    Remote(Device, ToLaptop, Peer, oneshot::Sender<ToPhone>),
+    /// A phone that waited for news is gone.
+    Left,
+    /// This laptop has another address.
+    Moved,
+    /// The laptop goes to sleep, or is back.
+    Sleep(bool),
+    /// The Bluetooth door is open, at this address of the laptop. Empty when it is closed.
+    Blue(String),
     Paired(Device),
     /// A phone wants to play live sound: its id, what it is. The answer is how to tell that it was stopped here.
     Sound(Device, String, String, oneshot::Sender<Result<Rc<Notify>, String>>),
@@ -107,11 +132,13 @@ pub struct Shared {
     log: PathBuf,
     name: String,
     relay: Option<relay::Setup>,
-    port: Cell<u16>,
+    pub port: Cell<u16>,
     ttl: i64,
     dry: bool,
     /// Held while the laptop's own sound goes to a phone.
     tap: tokio::sync::Mutex<()>,
+    /// Ports on this laptop from which connections come that a phone made over Bluetooth.
+    pub blue: RefCell<HashSet<u16>>,
 }
 
 pub struct Lan {
@@ -128,7 +155,7 @@ pub fn host_name() -> String {
 }
 
 /// IPv4 addresses of real network cards, so not those of containers or VPNs.
-fn addresses() -> Vec<Ipv4Addr> {
+pub fn addresses() -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: the list is only read between a successful getifaddrs and freeifaddrs.
@@ -172,6 +199,7 @@ impl Lan {
             ttl: config.command_ttl,
             dry: std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1"),
             tap: Default::default(),
+            blue: Default::default(),
         };
         Ok(Lan { shared: Rc::new(shared), listener: None, port: config.lan_port, announced: None, complained: false })
     }
@@ -184,6 +212,11 @@ impl Lan {
             }
             None => "closed (no phone paired)".into(),
         }
+    }
+
+    /// Where phones can connect, once they can.
+    pub fn port(&self) -> Option<u16> {
+        self.listener.as_ref().map(|_| self.shared.port.get())
     }
 
     /// Opens or closes the listener to match whether anyone may use it.
@@ -227,7 +260,9 @@ impl Lan {
                 if !is_local(ip) || self.shared.blocked(ip) || *self.shared.open.borrow() >= MAX_OPEN {
                     return;
                 }
-                tokio::task::spawn_local(Shared::connection(self.shared.clone(), s, ip, tx.clone()));
+                let blue = ip.is_loopback() && self.shared.blue.borrow().contains(&peer.port());
+                let via = if blue { Via::Bluetooth } else if ip.is_loopback() { Via::Cable } else { Via::Wifi };
+                tokio::task::spawn_local(Shared::connection(self.shared.clone(), s, Peer { ip, via }, tx.clone()));
             }
             // For example out of file descriptors: do not spin.
             Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
@@ -283,6 +318,21 @@ async fn announce(id: &str, port: u16) -> zbus::Result<Connection> {
     Ok(c)
 }
 
+/// A phone that walks away does not say so. This finds out, without waking it often.
+fn notice_loss(s: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    let set = |level, name, v: libc::c_int| {
+        let size = std::mem::size_of_val(&v) as libc::socklen_t;
+        // SAFETY: a valid socket, and a pointer to a value of the size given.
+        unsafe { libc::setsockopt(s.as_raw_fd(), level, name, (&raw const v).cast(), size) };
+    };
+    set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 120);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3);
+    set(libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, 25_000);
+}
+
 async fn recv(s: &mut TcpStream) -> io::Result<Vec<u8>> {
     let n = s.read_u16().await?;
     let mut b = vec![0; n as usize];
@@ -330,7 +380,8 @@ impl Shared {
         }
     }
 
-    async fn connection(self: Rc<Shared>, mut s: TcpStream, ip: IpAddr, tx: mpsc::Sender<Msg>) {
+    async fn connection(self: Rc<Shared>, mut s: TcpStream, peer: Peer, tx: mpsc::Sender<Msg>) {
+        let ip = peer.ip;
         struct Open(Rc<Shared>);
         impl Drop for Open {
             fn drop(&mut self) {
@@ -340,6 +391,7 @@ impl Shared {
         *self.open.borrow_mut() += 1;
         let _open = Open(self.clone());
         let _ = s.set_nodelay(true);
+        notice_loss(&s);
         let (mode, key, hello, mut ch) = match timeout(HANDSHAKE, self.handshake(&mut s)).await {
             Ok(Ok(x)) => x,
             Ok(Err(e)) => return self.failed(ip, &e),
@@ -367,6 +419,12 @@ impl Shared {
                 Ok(m) => m,
                 Err(e) => return self.failed(ip, &e.to_string()),
             };
+            if let (ToLaptop::Sound { id, .. } | ToLaptop::Hear { id }, Via::Bluetooth) = (&m, peer.via) {
+                let msg = "This way is too slow for live sound. Connect the phone as a Bluetooth speaker, or use the same Wi-Fi.";
+                let m = ToPhone::Result { id: id.clone(), ok: false, msg: msg.into(), ask: None };
+                let _ = timeout(HANDSHAKE, tell(&mut s, &mut ch, &m)).await;
+                return;
+            }
             if let (ToLaptop::Sound { id, .. } | ToLaptop::Hear { id }, Some(d)) = (&m, self.device(&key)) {
                 let (otx, orx) = oneshot::channel();
                 let _ = tx
@@ -393,7 +451,7 @@ impl Shared {
                 None => ToPhone::Refused { why: "This phone was removed from the laptop.".into() },
                 // No answer because the agent is stopping. That must not look like a refusal, which means "locked
                 // out" and makes the phone delete its reminders. A closed connection makes it try again.
-                Some(d) => match self.answer(m, &d, &tx).await {
+                Some(d) => match self.answer(&s, m, &d, peer, &tx).await {
                     Some(a) => a,
                     None => return,
                 },
@@ -506,8 +564,12 @@ impl Shared {
         self.devices.borrow().find(key).cloned()
     }
 
-    async fn answer(&self, m: ToLaptop, d: &Device, tx: &mpsc::Sender<Msg>) -> Option<ToPhone> {
-        let (otx, orx) = oneshot::channel();
+    async fn answer(&self, s: &TcpStream, m: ToLaptop, d: &Device, peer: Peer, tx: &mpsc::Sender<Msg>) -> Option<ToPhone> {
+        let (otx, mut orx) = oneshot::channel();
+        let hold = match &m {
+            ToLaptop::Chat { hold, .. } if *hold > 0 => Duration::from_secs((*hold).min(MAX_HOLD).into()),
+            _ => HOLD,
+        };
         // What to say if nothing happens while the phone waits. It then asks again.
         let quiet = match &m {
             ToLaptop::Ringing { id, .. } => Some(ToPhone::Act { id: String::new(), act: PhoneAct::Wait, ring: id.clone() }),
@@ -516,15 +578,27 @@ impl Shared {
             }
             _ => None,
         };
-        let _ = tx.send(Msg::Remote(d.clone(), m, otx)).await;
-        let answer = match quiet {
-            None => orx.await,
-            Some(quiet) => match timeout(HOLD, orx).await {
-                Ok(r) => r,
-                Err(_) => return Some(quiet),
-            },
-        };
-        answer.ok()
+        let _ = tx.send(Msg::Remote(d.clone(), m, peer, otx)).await;
+        let Some(quiet) = quiet else { return orx.await.ok() };
+        let (mut any, mut talks) = ([0u8], false);
+        let end = tokio::time::sleep(hold);
+        tokio::pin!(end);
+        loop {
+            tokio::select! {
+                biased;
+                r = &mut orx => return r.ok(),
+                _ = &mut end => return Some(quiet),
+                // A phone says nothing while it waits, so this mostly means that it is gone.
+                r = s.peek(&mut any), if !talks => match r {
+                    Ok(n) if n > 0 => talks = true,
+                    _ => {
+                        drop(orx);
+                        let _ = tx.send(Msg::Left).await;
+                        return None;
+                    }
+                },
+            }
+        }
     }
 
     async fn handshake(&self, s: &mut TcpStream) -> Result<(u8, Key, Vec<u8>, Channel), String> {

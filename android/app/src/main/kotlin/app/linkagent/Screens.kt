@@ -17,8 +17,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
@@ -105,6 +103,11 @@ interface Acts {
     fun add() {}
     fun more(what: More) {}
     fun load(name: String, size: Long): ImageBitmap? = null
+    /** What the laptop shows right now. Takes a moment. Nothing if nobody sees the app. */
+    fun look(): Shot? = null
+    /** Sideways and without Android's own bars, for the laptop's screen. */
+    fun wide(on: Boolean) {}
+    fun turn() {}
     fun scan() {}
     fun paste() {}
     fun hear(what: Hear) {}
@@ -114,7 +117,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Controls", Draw.SLIDERS), DOWNLOADS("Downloads", Draw.DOWN) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES, LINK }
 
 /** A question in this app's own look. */
@@ -133,7 +136,9 @@ class View {
     var name by mutableStateOf("")
     var switches by mutableStateOf<Map<More, Boolean>>(emptyMap())
     var locked by mutableStateOf(false)
-    var full by mutableStateOf<ImageBitmap?>(null)
+    var full by mutableStateOf<Shot?>(null)
+    /** Counts how often somebody came back after a while. The conversation then starts at its end. */
+    var back by mutableStateOf(0)
     /** What the user still has to allow, and whether that was put off. */
     var steps by mutableStateOf<List<Step>>(emptyList())
     var later by mutableStateOf(false)
@@ -147,6 +152,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.PAIR -> PairPage(v, a)
             Page.SETTINGS -> SettingsPage(v, a)
             Page.SOUND -> SoundPage(t, v, a)
+            Page.SCREEN -> ScreenPage(v, a)
             Page.MAIN -> Main(t, v, a)
         }
     }
@@ -215,8 +221,12 @@ private fun clock(at: Long): String {
 private fun ChatPage(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize()) {
     val lines = t.lines
     val list = rememberLazyListState()
-    val last = lines.lastOrNull()?.id
-    LaunchedEffect(last) { if (list.firstVisibleItemIndex < 4) list.animateScrollToItem(0) }
+    val last = lines.lastOrNull()
+    // At the end until a finger moves it away. New lines push the old ones up, however many come at once.
+    var end by remember { mutableStateOf(true) }
+    LaunchedEffect(list.isScrollInProgress) { if (!list.isScrollInProgress) end = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 200 }
+    LaunchedEffect(v.back) { list.scrollToItem(0); end = true }
+    LaunchedEffect(last?.id, last?.text, last?.state) { if (end || last?.me == true) list.animateScrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, reverseLayout = true, contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp, 232.dp, 20.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.Bottom)) {
             items(lines.asReversed(), { it.id }) { l -> Box(Modifier.fillMaxWidth().animateItem()) { Bubble(l, t, v, a) } }
@@ -285,11 +295,11 @@ private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifi
     }
     l.picked?.let { T(it, size = 14f, weight = 600, color = Ink.accent) }
     for (j in t.jobs) if (j.id in l.jobs) JobCard(j, a)
-    l.picture?.let { (name, size) ->
+    l.picture?.let { (name, size, screens) ->
         val pic by produceState<ImageBitmap?>(null, name) { value = withContext(Dispatchers.IO) { runCatching { a.load(name, size) }.getOrNull() } }
         val p = pic
         Box(Modifier.fillMaxWidth().aspectRatio(if (p == null) 16f / 9 else p.width / p.height.toFloat()).clip(RoundedCornerShape(18.dp)).background(Ink.card).border(1.dp, Ink.hair, RoundedCornerShape(18.dp)), Alignment.Center) {
-            if (p == null) Working() else Image(p, "The laptop's screen", Modifier.fillMaxSize().press("Open") { v.full = p }, contentScale = ContentScale.Fit)
+            if (p == null) Working() else Image(p, "The laptop's screen", Modifier.fillMaxSize().press("Open") { v.full = Shot(p, screens) }, contentScale = ContentScale.Fit)
         }
     }
     if (l.buttons.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { for (b in l.buttons) Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
@@ -371,25 +381,18 @@ private fun Rule() = Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.hai
 private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(20.dp, 0.dp, 20.dp, 24.dp), Arrangement.spacedBy(24.dp)) {
     val m = t.laptop
     Head("Controls", if (t.here) "Changes show on the laptop right away." else wayText(t).first)
-    if (m.song.isNotEmpty()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(112.dp).clip(RoundedCornerShape(20.dp))) { Landscape(R.drawable.scene_tall, Modifier.fillMaxSize(), hour = 17.2f) }
-            Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
-                val (title, who) = song(m.song)
-                Column {
-                    T(title, size = 18f, weight = 650, lines = 2)
-                    T(who.ifEmpty { if (m.playing) "Playing on the laptop" else "Paused" }, size = 14f, color = Ink.dim, lines = 1)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Round(Draw.PREV, "Previous", solid = true) { a.quietly("previous song") }
-                    Round(if (m.playing) Draw.PAUSE else Draw.PLAY, if (m.playing) "Pause" else "Play", size = 56.dp, back = Ink.accent, ink = Ink.ink, solid = true) { a.quietly(if (m.playing) "pause" else "play") }
-                    Round(Draw.SKIP, "Next", solid = true) { a.quietly("next song") }
-                }
-            }
+    if (m.players.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Playing(m.players[0], a)
+            for (p in m.players.drop(1)) Beside(p, a)
         }
         Rule()
     }
-    DotSlider("Volume", Draw.VOLUME, m.volume, if (m.muted) "muted" else "", off = m.muted) { n, _ -> a.quietly("volume $n") }
+    val loud = m.players.filter { it.volume != null }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        DotSlider("Volume", Draw.VOLUME, m.volume, if (m.muted) "muted" else if (loud.isNotEmpty()) "of everything" else "", off = m.muted) { n, last -> if (!last) a.quietly("volume $n") }
+        for (p in loud) SmallSlider(p.name, p.volume!!, p.muted, { a.quietly(if (p.muted) "unmute ${p.name}" else "mute ${p.name}") }) { n, last -> if (!last) a.quietly("${p.name} volume $n") }
+    }
     DotSlider("Brightness", Draw.SUN, m.brightness) { n, last -> if (last) a.quietly("brightness ${n.coerceAtLeast(5)}") }
     if (m.routines.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -401,7 +404,7 @@ private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
         }
     }
     val tiles = listOf(
-        Triple("See screen", Draw.SCREEN) { a.say("show my screen"); v.tab = Tab.CHAT },
+        Triple("See screen", Draw.SCREEN) { v.page = Page.SCREEN },
         Triple("Find a file", Draw.FIND) { a.more(More.FIND_FILE) },
         Triple("Games", Draw.GAMES) { a.say("list games"); v.tab = Tab.CHAT },
         Triple("Clipboard", Draw.CLIP) { a.more(More.CLIP_GET) },
@@ -418,6 +421,40 @@ private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
             }
         }
     }
+}
+
+/** What plays right now, or did last. */
+@Composable
+private fun Playing(p: Player, a: Acts) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(112.dp).clip(RoundedCornerShape(20.dp))) { Landscape(R.drawable.scene_tall, Modifier.fillMaxSize(), hour = 17.2f) }
+        Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
+            val (title, who) = song(p.title)
+            Column {
+                T(p.name + if (p.playing) "" else ", paused", size = 13f, weight = 600, color = Ink.accent, lines = 1)
+                T(title.ifEmpty { "Playing on the laptop" }, size = 18f, weight = 650, lines = 2)
+                if (who.isNotEmpty()) T(who, size = 14f, color = Ink.dim, lines = 1)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                // A film or a video has no next one, but parts worth hearing again.
+                if (p.skips) Round(Draw.PREV, "Previous", solid = true) { a.quietly("previous ${p.name}") } else Round(Draw.AGAIN, "10 seconds back") { a.quietly("rewind 10 seconds on ${p.name}") }
+                Round(if (p.playing) Draw.PAUSE else Draw.PLAY, if (p.playing) "Pause" else "Play", size = 56.dp, back = Ink.accent, ink = Ink.ink, solid = true) { a.quietly((if (p.playing) "pause " else "play ") + p.name) }
+                if (p.skips) Round(Draw.SKIP, "Next", solid = true) { a.quietly("next ${p.name}") } else Round(Draw.AHEAD, "10 seconds ahead") { a.quietly("skip 10 seconds on ${p.name}") }
+            }
+        }
+    }
+    if (p.long > 0) Place(p) { a.quietly("jump to $it seconds on ${p.name}") }
+}
+
+/** Another program that plays or could go on. */
+@Composable
+private fun Beside(p: Player, a: Acts) = Row(Modifier.fillMaxWidth().background(Ink.field, RoundedCornerShape(18.dp)).padding(16.dp, 8.dp, 8.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) {
+        T(p.name + if (p.playing) "" else ", paused", size = 13f, weight = 600, color = Ink.accent, lines = 1)
+        if (p.title.isNotEmpty()) T(p.title, size = 15f, weight = 500, lines = 1)
+    }
+    if (p.skips) Round(Draw.SKIP, "Next on ${p.name}", back = Color.Transparent, ink = Ink.soft, solid = true) { a.quietly("next ${p.name}") }
+    Round(if (p.playing) Draw.PAUSE else Draw.PLAY, (if (p.playing) "Pause " else "Play ") + p.name, solid = true) { a.quietly((if (p.playing) "pause " else "play ") + p.name) }
 }
 
 @Composable
@@ -562,17 +599,6 @@ private fun Locked(a: Acts) = Box(Modifier.fillMaxSize()) {
 }
 
 @Composable
-private fun Full(p: ImageBitmap, close: () -> Unit) {
-    var zoom by remember { mutableStateOf(1f) }
-    var at by remember { mutableStateOf(Offset.Zero) }
-    val move = rememberTransformableState { z, pan, _ -> zoom = (zoom * z).coerceIn(1f, 6f); at = if (zoom == 1f) Offset.Zero else at + pan }
-    Box(Modifier.fillMaxSize().background(Color.Black).then(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))) {
-        Image(p, "The laptop's screen", Modifier.fillMaxSize().transformable(move).graphicsLayer(zoom, zoom, translationX = at.x, translationY = at.y), contentScale = ContentScale.Fit)
-        Round(Draw.CLOSE, "Close", Modifier.align(Alignment.TopEnd).padding(12.dp), act = close)
-    }
-}
-
-@Composable
 private fun Sheet(v: View) {
     val q = v.asks.lastOrNull()
     var shown by remember { mutableStateOf<Ask?>(null) }
@@ -625,8 +651,8 @@ private fun SoundPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()
         ) { T(name, size = 15f, weight = 600, color = if (h == hear) Ink.ink else Ink.soft) }
     }
     var mix by remember { mutableStateOf((Share.gain * 100).toInt()) }
-    DotSlider("Laptop", null, if (there) t.laptop.volume else mix, off = hear == Hear.PHONE) { n, _ -> if (!there) mix = n; Share.laptopLevel(c, n, a) }
-    DotSlider("Phone", null, Share.phone.toInt(), warm = true, off = hear == Hear.LAPTOP) { n, _ -> Share.phoneLevel(c, n) }
+    DotSlider("Laptop", null, if (there) t.laptop.volume else mix, off = hear == Hear.PHONE) { n, last -> if (!last) { if (!there) mix = n; Share.laptopLevel(c, n, a) } }
+    DotSlider("Phone", null, Share.phone.toInt(), warm = true, off = hear == Hear.LAPTOP) { n, last -> if (!last) Share.phoneLevel(c, n) }
     Rule()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) { T("Share when headphones connect", size = 15f, weight = 600); T("For Bluetooth headphones on this phone, at home", size = 13f, color = Ink.dim) }

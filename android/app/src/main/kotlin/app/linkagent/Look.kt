@@ -25,11 +25,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -201,6 +203,9 @@ object Draw {
     const val LAPTOP = "M4.500 5h13v9.500h-13ZM2.500 17.500h17"
     const val LINK = "M9.500 12.500a3.500 3.500 0 0 0 5 0l3-3a3.540 3.540 0 0 0-5-5l-1 1M12.500 9.500a3.500 3.500 0 0 0-5 0l-3 3a3.540 3.540 0 0 0 5 5l1-1"
     const val BLUE = "M6 7l10 8-5 4V3l5 4-10 8"
+    const val TURN = "M4 13V6.500A1.500 1.500 0 0 1 5.500 5H12M9.500 2.500 12 5 9.500 7.500M8 11h9.500a1 1 0 0 1 1 1v5.500a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V12a1 1 0 0 1 1-1Z"
+    const val AGAIN = "M11 4.200a7.200 7.200 0 1 1-6.900 5.200M11 1.500 8 4.200 11 7"
+    const val AHEAD = "M11 4.200a7.200 7.200 0 1 0 6.900 5.200M11 1.500 14 4.200 11 7"
 }
 
 enum class Kind { STRONG, SOLID, OUTLINE, PLAIN }
@@ -281,41 +286,88 @@ fun Percent(value: Float, cell: Dp, m: Modifier = Modifier, color: Color = Ink.t
     BasicText("%", style = style(if (cell > 6.dp) 24f else 14f, 600, Ink.soft).copy(lineHeight = (if (cell > 6.dp) 24 else 14).sp))
 }
 
-/** Drag across the dots, or tap where it should be. */
+/** What a slider shows: the finger's place while it is held, the laptop's otherwise. */
+class Slide(val value: Float, val held: Boolean, val touch: Modifier)
+
+/** Drag across it, or tap where it should be. [set] hears each new number once, and at the end the last one again with true. */
 @Composable
-fun DotSlider(name: String, icon: String?, value: Int?, sub: String = "", warm: Boolean = false, off: Boolean = false, set: (Int, Boolean) -> Unit) {
+fun slide(name: String, value: Int?, most: Int = 100, set: (Int, Boolean) -> Unit): Slide {
     var held by remember { mutableFloatStateOf(-1f) }
     val shown = if (held >= 0) held else (value ?: 0).toFloat()
     val touch = LocalHapticFeedback.current
     val send by rememberUpdatedState(set)
+    val end by rememberUpdatedState(most)
     // After letting go the finger's value stays until the laptop answers, so that it does not jump back.
     androidx.compose.runtime.LaunchedEffect(held, value) { if (held >= 0) { delay(1500); held = -1f } }
+    return Slide(shown, held >= 0, Modifier.semantics(true) {
+        contentDescription = name; role = Role.Button
+        progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..most.toFloat())
+        setProgress { send(it.roundToInt(), false); send(it.roundToInt(), true); true }
+    }.pointerInput(Unit) {
+        awaitEachGesture {
+            val d = awaitFirstDown()
+            var said = -1
+            fun at(x: Float) {
+                val v = (x / size.width).coerceIn(0f, 1f) * end
+                if ((v * 20 / end).toInt() != (held * 20 / end).toInt()) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                held = v
+                // A finger reports its place a hundred times a second, mostly the same number.
+                val n = v.roundToInt()
+                if (n != said) { said = n; send(n, false) }
+            }
+            val start = awaitHorizontalTouchSlopOrCancellation(d.id) { c, _ -> c.consume(); at(c.position.x) }
+            if (start != null) horizontalDrag(start.id) { it.consume(); at(it.position.x) }
+            else if (currentEvent.changes.none { it.pressed || it.isConsumed }) at(d.position.x)
+            if (said >= 0) send(said, true)
+        }
+    })
+}
+
+@Composable
+fun DotSlider(name: String, icon: String?, value: Int?, sub: String = "", warm: Boolean = false, off: Boolean = false, set: (Int, Boolean) -> Unit) {
+    val s = slide(name, value, set = set)
     androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().height(30.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             if (icon != null) Icon(icon)
             T(name, weight = 600, lines = 1)
             T(sub, Modifier.weight(1f), size = 13f, color = Ink.dim, lines = 1)
-            if (value != null || held >= 0) Percent(shown, 3.9.dp, color = if (off) Ink.dim else Ink.text)
+            if (value != null || s.held) Percent(s.value, 3.9.dp, color = if (off) Ink.dim else Ink.text)
         }
-        Box(Modifier.fillMaxWidth().semantics(true) {
-            contentDescription = name; role = Role.Button
-            progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..100f)
-            setProgress { send(it.roundToInt(), true); true }
-        }.pointerInput(Unit) {
-            awaitEachGesture {
-                val d = awaitFirstDown()
-                fun at(x: Float) {
-                    val v = (x / size.width * 100).coerceIn(0f, 100f)
-                    if ((v / 5).toInt() != (held / 5).toInt()) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    held = v
-                    send(v.roundToInt(), false)
-                }
-                val start = awaitHorizontalTouchSlopOrCancellation(d.id) { c, _ -> c.consume(); at(c.position.x) }
-                if (start != null) horizontalDrag(start.id) { it.consume(); at(it.position.x) }
-                else if (currentEvent.changes.none { it.pressed || it.isConsumed }) at(d.position.x)
-                if (held >= 0) send(held.roundToInt(), true)
-            }
-        }) { Dots(shown, columns = 25, warm = warm, off = off, tween = held < 0) }
+        Box(Modifier.fillMaxWidth().then(s.touch)) { Dots(s.value, columns = 25, warm = warm, off = off, tween = !s.held) }
+    }
+}
+
+/** The same in one line, for one program among several. A tap on its name silences it. */
+@Composable
+fun SmallSlider(name: String, value: Int, off: Boolean, mute: () -> Unit, set: (Int, Boolean) -> Unit) {
+    val s = slide("Volume of $name", value, set = set)
+    Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(Modifier.width(104.dp).fillMaxHeight().press(if (off) "Let $name be heard" else "Mute $name", act = mute), Alignment.CenterStart) {
+            T(name, size = 15f, weight = 600, color = if (off) Ink.dim else Ink.soft, lines = 1)
+        }
+        Box(Modifier.weight(1f).fillMaxHeight().then(s.touch), Alignment.Center) { Dots(s.value, off = off, tween = !s.held) }
+        T(if (off && !s.held) "off" else s.value.roundToInt().toString(), Modifier.width(30.dp), size = 14f, weight = 600, color = Ink.dim, lines = 1, align = TextAlign.End)
+    }
+}
+
+/** Seconds as 3:05 or 1:02:03. */
+fun span(s: Long) = if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
+
+/** How far a song or a film is. Drag it to be somewhere else. */
+@Composable
+fun Place(p: Player, jump: (Int) -> Unit) {
+    val now by produceState(System.currentTimeMillis() / 1000, p) { while (p.playing) { value = System.currentTimeMillis() / 1000; delay(1000 - System.currentTimeMillis() % 1000) } }
+    val s = slide("Place in it", p.place(now).toInt(), p.long.toInt().coerceAtLeast(1)) { n, last -> if (last) jump(n) }
+    Row(Modifier.fillMaxWidth().height(40.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        T(span(s.value.toLong()), size = 13f, weight = 500, color = Ink.dim, lines = 1)
+        Canvas(Modifier.weight(1f).fillMaxHeight().then(s.touch)) {
+            val n = 48
+            val cell = size.width / n
+            val at = s.value / p.long.coerceAtLeast(1) * n
+            for (i in 0 until n) drawCircle(lerp(Ink.unlit, Ink.shade(i / (n - 1f), false), (at - i).coerceIn(0f, 1f)), cell * 0.3f, Offset((i + 0.5f) * cell, size.height / 2))
+            drawCircle(Ink.text, cell * 0.75f, Offset((at * cell).coerceIn(cell * 0.75f, size.width - cell * 0.75f), size.height / 2))
+        }
+        T(span(p.long), size = 13f, weight = 500, color = Ink.dim, lines = 1)
     }
 }
 

@@ -243,6 +243,23 @@ class Laptop private constructor(private val context: Context) {
         f
     }
 
+    private val looks = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    /** Lets the laptop make a new picture of its screen: its name, its size and where the monitors are in it. */
+    fun look(): JSONObject {
+        val id = UUID.randomUUID().toString()
+        val m = JSONObject().put("t", "look").put("id", id)
+        val r = direct(id, null, false, m)
+        when (r.getString("state")) {
+            "done" -> { said(Way.LOCAL); return r.optJSONObject("look") ?: throw IOException(r.optString("msg")) }
+            "refused" -> { said(Way.REFUSED); throw IOException(r.getString("msg")) }
+        }
+        if (!hasRelay()) throw IOException("The laptop is not near right now.")
+        collect(5, false, seal(id, null, m))
+        for (i in 0 until 5) { looks.remove(id)?.let { return it }; collect(5, false) }
+        throw IOException("The laptop did not answer.")
+    }
+
     /** For a broadcast, which only lives as long as its thread works: returns when the command is on its way. */
     fun sendNow(text: String) {
         val e = entry(text)
@@ -522,6 +539,7 @@ class Laptop private constructor(private val context: Context) {
             "dismiss" -> reminders.dismissed(m.getString("rid"), m.getLong("due"))
             "chat" -> talk.take(m.getJSONObject("news"), m.getString("id").isNotEmpty())
             "part" -> parts[m.getString("id")] = m.getString("data")
+            "look" -> looks[m.getString("id")] = m
             "result" -> if (!reminders.settled(m.getString("id"), m.getBoolean("ok"))) {
                 // A repeated or very late answer finds nothing left to settle.
                 val asked = store.entries().find { it.id == m.getString("id") }

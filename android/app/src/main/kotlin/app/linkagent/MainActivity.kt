@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
@@ -25,6 +27,8 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Log
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -39,7 +43,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicReference
+import java.io.IOException
 
 class MainActivity : ComponentActivity(), Acts {
     private val view = View()
@@ -137,18 +141,26 @@ class MainActivity : ComponentActivity(), Acts {
         }
     }
 
-    private val waiting = AtomicReference<String?>()
+    private val waiting = LinkedHashMap<String, String>()
+    private var telling = false
 
-    /** While a finger moves over a slider only the newest value counts. */
+    /** While a finger moves over a slider only its newest value counts. Every press of a button counts. */
     override fun quietly(text: String) {
-        if (waiting.getAndSet(text) != null) return
+        val slider = text.trimEnd { it.isDigit() }
+        synchronized(waiting) {
+            waiting[if (slider != text) slider else "$text ${System.nanoTime()}"] = text
+            if (telling) return
+            telling = true
+        }
         Laptop.pool.execute {
-            val next = waiting.getAndSet(null) ?: return@execute
-            runCatching {
-                val r = synchronized(waiting) { laptop.command(next) }
-                if (r != null && !r.optBoolean("ok")) toast(r.optString("msg").ifEmpty { "The laptop did not answer." })
-                if (r == null && talk.way != Way.RELAY) toast("The laptop cannot be reached.")
-            }.onFailure { Log.w("LinkAgent", "quietly: $it") }
+            while (true) {
+                val next = synchronized(waiting) { waiting.keys.firstOrNull()?.let(waiting::remove).also { if (it == null) telling = false } } ?: break
+                runCatching {
+                    val r = laptop.command(next)
+                    if (r != null && !r.optBoolean("ok")) toast(r.optString("msg").ifEmpty { "The laptop did not answer." })
+                    if (r == null && talk.way != Way.RELAY) toast("The laptop cannot be reached.")
+                }.onFailure { Log.w("LinkAgent", "quietly: $it") }
+            }
         }
     }
 
@@ -185,6 +197,29 @@ class MainActivity : ComponentActivity(), Acts {
     private val file = registerForActivityResult(StartActivityForResult()) { r -> r.data?.data?.let(::offerFile) }
 
     override fun load(name: String, size: Long): ImageBitmap? = laptop.picture(name, size)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
+
+    override fun look(): Shot? {
+        if (!store.visible) return null
+        val o = laptop.look()
+        val f = laptop.picture(o.getString("name"), o.getLong("size")) ?: throw IOException("The picture did not arrive.")
+        // On the graphics chip, because a new one comes every second. The file is of no use any more.
+        val b = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE })
+        f.delete()
+        return Shot(b?.asImageBitmap() ?: throw IOException("The picture is damaged."), areas(o.optJSONArray("screens")))
+    }
+
+    override fun wide(on: Boolean) {
+        requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        window.insetsController?.apply {
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (on) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars())
+        }
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun turn() {
+        requestedOrientation = if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
 
     override fun scan() = code.launch(Intent(this, ScanActivity::class.java))
     private val code = registerForActivityResult(StartActivityForResult()) { r ->
@@ -472,6 +507,7 @@ class MainActivity : ComponentActivity(), Acts {
         super.onStart()
         if (store["lock"] == "1" && left > 0 && SystemClock.elapsedRealtime() - left > 30_000) view.locked = true
         store.visible = true
+        if (left > 0 && SystemClock.elapsedRealtime() - left > 60_000) view.back++
         LinkService.look(this)
         talk.watch()
         laptop.offered = { o -> runOnUiThread { offered(o) } }

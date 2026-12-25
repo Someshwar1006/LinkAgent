@@ -46,7 +46,9 @@ class ScreensTest {
             ),
             listOf(iso, Job("b", "holiday-photos.zip", "Chrome", percent = 32, total = 212_000_000, done = 68_000_000, left = 180),
                 Job("c", "Copying videos to the USB drive", "Files", percent = 88, left = 40), Job("d", "backup.tar.gz", "LinkAgent", phase = "done", total = 18_000_000)),
-            Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf("Focus mode", "Good night", "Movie mode")), "Shut down", way,
+            Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf("Focus mode", "Good night", "Movie mode"), listOf(
+                Player("Spotify", "Evening Water by Slow Harbour", true, true, 62, false, 214, System.currentTimeMillis() / 1000 - 97),
+                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231))), "Shut down", way,
         )
     }
 
@@ -83,7 +85,7 @@ class ScreensTest {
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
         val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
-            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "desk" to ::desk)
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
     }
@@ -110,7 +112,7 @@ class ScreensTest {
             Line("2", at + 5, true, "open notes", from = "Laptop"),
             Line("2-a", at + 6, false, "There is no app called notes.", "failed", buttons = listOf(Say("Open Kate", "open kate"), Say("Open Obsidian", "open obsidian"))),
             Line("3", at + 9, true, "show my screen"),
-            Line("3-a", at + 10, false, "Here is your screen.", picture = "x.jpg" to 5L),
+            Line("3-a", at + 10, false, "Here is your screen.", picture = Picture("x.jpg", 5L)),
             Line("4", at + 20, true, "whats using memory"),
             Line("4-a", at + 21, false, "Looking", "working"),
             Line("5", at + 25, true, "and close it", "sending"),
@@ -119,6 +121,12 @@ class ScreensTest {
     }
 
     private fun nothing() { val t = talk(Way.OFFLINE); t.pretend(emptyList(), emptyList(), Machine("My laptop"), "", Way.OFFLINE); shoot("nothing") { App(t, view(), none) } }
+
+    private fun screen() {
+        RuntimeEnvironment.setQualifiers("w844dp-h390dp-land-xhdpi")
+        val pic = BitmapFactory.decodeResource(c.resources, R.drawable.scene_wide).asImageBitmap()
+        shoot("screen") { App(talk(), view().also { it.page = Page.SCREEN }, object : Acts { override fun look() = Shot(pic, listOf(Area("Monitor", 0.5f, 0f, 0.5f, 1f), Area("Laptop", 0f, 0f, 0.5f, 1f))) }) }
+    }
 
     private fun desk() { RuntimeEnvironment.setQualifiers("w844dp-h390dp-land-xhdpi"); shoot("desk") { Desk(talk(), { at * 1000 }, "Call home at 9:00", 64 to true, {}, 20.2f) } }
 

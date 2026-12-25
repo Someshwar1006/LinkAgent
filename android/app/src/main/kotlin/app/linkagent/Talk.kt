@@ -32,7 +32,7 @@ data class Question(val id: String, val options: List<String>, val until: Long) 
 /** One bubble. [state] is "sending" while only this phone knows about it, then "working", "done" or "failed". */
 data class Line(
     val id: String, val at: Long, val me: Boolean, val text: String, val state: String = "done", val from: String = "",
-    val ask: Question? = null, val picked: String? = null, val jobs: List<String> = emptyList(), val picture: Pair<String, Long>? = null,
+    val ask: Question? = null, val picked: String? = null, val jobs: List<String> = emptyList(), val picture: Picture? = null,
     val buttons: List<Say> = emptyList(),
 )
 
@@ -67,13 +67,27 @@ data class Job(
     }
 }
 
+/** A program on the laptop that plays something. [at] is the place in it in seconds or, while it plays, the moment at which it would have begun. */
+data class Player(
+    val name: String, val title: String = "", val playing: Boolean = false, val skips: Boolean = true, val volume: Int? = null, val muted: Boolean = false,
+    val long: Long = 0, val at: Long = 0,
+) {
+    fun place(now: Long = System.currentTimeMillis() / 1000) = (if (playing) now - at else at).coerceIn(0, long)
+}
+
 data class Machine(
     val name: String = "", val battery: Int? = null, val charging: Boolean = false, val volume: Int? = null, val muted: Boolean = false,
     val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "", val routines: List<String> = emptyList(),
+    val players: List<Player> = emptyList(),
 )
 
 private fun JSONArray?.all(): List<JSONObject> = this?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()
 private fun JSONObject.int(k: String) = if (isNull(k)) null else getInt(k)
+
+/** A picture of the laptop's screen, which is fetched when it is shown. */
+data class Picture(val name: String, val size: Long, val screens: List<Area> = emptyList())
+
+fun areas(a: JSONArray?) = a.all().map { Area(it.getString("name"), it.getDouble("x").toFloat(), it.getDouble("y").toFloat(), it.getDouble("w").toFloat(), it.getDouble("h").toFloat()) }
 
 /** The conversation with the laptop and what runs there, as this phone last heard. Kept in a private file. */
 class Talk private constructor(private val context: Context) {
@@ -109,7 +123,10 @@ class Talk private constructor(private val context: Context) {
 
     private fun machine(o: JSONObject) = Machine(o.optString("name"), o.int("battery"), o.optBoolean("charging"), o.int("volume"),
         o.optBoolean("muted"), o.int("brightness"), o.optString("song"), o.optBoolean("playing"), o.optString("headphones"),
-        o.optJSONArray("routines")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList())
+        o.optJSONArray("routines")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
+        o.optJSONArray("players").all().map {
+            Player(it.getString("name"), it.optString("title"), it.optBoolean("playing"), it.optBoolean("skips"), it.int("volume"), it.optBoolean("muted"), it.optLong("long"), it.optLong("at"))
+        })
 
     private fun line(o: JSONObject): Line {
         val card = o.optJSONObject("card")
@@ -117,7 +134,7 @@ class Talk private constructor(private val context: Context) {
             o.getString("id"), o.getLong("at"), o.optBoolean("me"), o.getString("text"), o.optString("state", "done"), o.optString("from"),
             o.optJSONObject("ask")?.let(::question), o.optString("picked").ifEmpty { null },
             card?.optJSONArray("ids")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
-            card?.takeIf { it.getString("t") == "picture" }?.let { it.getString("name") to it.getLong("size") },
+            card?.takeIf { it.getString("t") == "picture" }?.let { Picture(it.getString("name"), it.getLong("size"), areas(it.optJSONArray("screens"))) },
             o.optJSONArray("buttons").all().map { Say(it.getString("label"), it.getString("say")) },
         )
     }

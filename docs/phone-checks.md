@@ -85,3 +85,20 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] `./linkagent webcam` in a video call, after the `modprobe` line in README.md.
 - [ ] New photos in the widget, the charger display, the living wallpaper, the home screen widget, the fingerprint lock.
 - [ ] A routine from the app and from the widget.
+
+## App 1.3: the features picked on 25 December 2026
+- [ ] The app wears the PC's wallpaper after some minutes, or its own landscape if the wallpaper is drawn by a program.
+- [ ] "See screen" shows a picture, and the live screen reacts to touch after the question at the laptop.
+- [ ] Phone sound over Bluetooth, on and off, from the app and by a sentence. Android asks nothing.
+- [ ] Phone app windows: phone shape, tablet layout in full screen, and one that opens by itself after unlocking.
+- [ ] "Files": browse a folder and a drive, fetch something above 1 GB, break the Wi-Fi in the middle.
+- [ ] "Scan" with two pages of paper.
+- [ ] "text ... I'm late" as an answer in a chat app and as an SMS, "call ..." shows the number on the phone.
+- [ ] "continue on my phone" with a YouTube video, and "Go on there" from the phone.
+- [ ] Do Not Disturb on both, and quiet while a game runs.
+- [ ] "what did I miss", "how much did I spend this week" with the bank's own wording, the morning brief, a nudge.
+- [ ] A list changed on both sides while they were apart.
+- [ ] An automation with headphones and one with leaving home.
+- [ ] Pull the plug of the router: hotspot on within two minutes, and off again when the Wi-Fi is back.
+- [ ] The app offers its next version by itself.
+- [ ] Commands in KDE's search bar after a new login.

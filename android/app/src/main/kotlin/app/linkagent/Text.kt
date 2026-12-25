@@ -60,6 +60,16 @@ object Sms {
         return l
     }
 
+    /** Shows the number, ready to be called. Returns what is wrong, or null. */
+    fun dial(c: Context, who: String): String? {
+        val number = who.filterNot { it in " -()" }
+        val (name, to) = if (Regex("\\+?\\d{3,15}").matches(number)) number to number
+            else if (!has(c, READ_CONTACTS)) return "This phone may not look into your contacts for you yet. Open LinkAgent there and allow \"Text from the laptop\"."
+            else choose(who, find(c, who)).let { (p, bad) -> if (p == null) return bad.replace("nothing was sent", "there is nobody to call").replace(" Nothing was sent.", "") else p.name to p.number }
+        Handoff.show(c, "Call $name", to, Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", to, null)))
+        return null
+    }
+
     /** Returns how it went. Waits until the network took it. */
     fun send(c: Context, who: String, text: String): String {
         if (!allowed(c)) return "This phone may not send SMS for you yet. Open LinkAgent there and allow \"Text from the laptop\"."
@@ -130,13 +140,17 @@ object Handoff {
     fun open(c: Context, title: String, url: String) {
         val u = Uri.parse(url)
         if (u.scheme != "https" && u.scheme != "http") return
-        val i = Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        show(c, "Continue on this phone", title.ifEmpty { u.host ?: "" }, Intent(Intent.ACTION_VIEW, u))
+    }
+
+    fun show(c: Context, title: String, text: String, i: Intent) {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Talk.get(c).watchers > 0 && runCatching { c.startActivity(i) }.isSuccess) return
         val notes = c.getSystemService(NotificationManager::class.java)
         notes.createNotificationChannel(NotificationChannel("laptop", c.getString(R.string.channel), NotificationManager.IMPORTANCE_HIGH))
         val go = PendingIntent.getActivity(c, 41, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         notes.notify("go on", 1, Notification.Builder(c, "laptop").setSmallIcon(R.drawable.ic_note).setColor(Ink.accent.toArgb())
-            .setContentTitle("Continue on this phone").setContentText(title.ifEmpty { u.host }).setContentIntent(go).setAutoCancel(true).build())
+            .setContentTitle(title).setContentText(text).setContentIntent(go).setAutoCancel(true).build())
     }
 
     private fun session(c: Context, app: String): MediaController? = runCatching {

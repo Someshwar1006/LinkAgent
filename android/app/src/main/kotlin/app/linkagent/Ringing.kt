@@ -60,6 +60,7 @@ object Ringing {
         if (what == "reply" || what == "dismiss") return AlarmListener.answer(m.getString("ring"), if (what == "reply") m.optString("text") else null)
         // The network needs a moment to take an SMS.
         if (what == "text") return Laptop.pool.execute { say(c, Sms.send(c, m.getString("ring"), m.optString("text"))) }
+        if (what == "dial") return Laptop.pool.execute { Sms.dial(c, m.getString("ring"))?.let { say(c, it) } }
         if (what == "link") return Handoff.open(c, m.getString("ring"), m.optString("text"))
         // The hotspot takes some seconds, and the line to the laptop does not wait for it.
         if (what.startsWith("spot")) return Laptop.pool.execute { val (ok, text) = run(c, what); if (!ok) say(c, text) else Talk.get(c).poke() }

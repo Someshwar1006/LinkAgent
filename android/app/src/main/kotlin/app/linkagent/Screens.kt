@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -169,6 +170,7 @@ class View {
 
 @Composable
 fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.back)) {
+    val main = rememberSaveableStateHolder()
     AnimatedContent(if (v.locked) null else if (!v.paired) Page.PAIR else v.page, transitionSpec = {
         // Pages come from the right and go back there.
         val back = targetState == Page.MAIN
@@ -188,7 +190,8 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.LISTS -> ListsPage(v)
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
-            Page.MAIN -> Main(t, v, a)
+            // It is where it was when a page over it closes.
+            Page.MAIN -> main.SaveableStateProvider("main") { Main(t, v, a) }
         }
     }
     BackHandler(v.full != null || v.asks.isNotEmpty() || (v.paired && (v.page != Page.MAIN || v.tab != Tab.CHAT))) {
@@ -206,15 +209,18 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
 @Composable
 private fun Main(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
     Box(Modifier.weight(1f)) {
+        val tabs = rememberSaveableStateHolder()
         AnimatedContent(v.tab, transitionSpec = {
             val way = if (targetState > initialState) 1 else -1
             val move = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(0.9f, 480f)
             (fadeIn(tween(200)) + slideInHorizontally(move) { way * it / 6 }) togetherWith (fadeOut(tween(110)) + slideOutHorizontally(move) { -way * it / 6 })
         }, label = "tab") {
-            when (it) {
-                Tab.CHAT -> ChatPage(t, v, a)
-                Tab.CONTROLS -> ControlsPage(t, v, a)
-                Tab.DOWNLOADS -> DownloadsPage(t, a)
+            tabs.SaveableStateProvider(it) {
+                when (it) {
+                    Tab.CHAT -> ChatPage(t, v, a)
+                    Tab.CONTROLS -> ControlsPage(t, v, a)
+                    Tab.DOWNLOADS -> DownloadsPage(t, a)
+                }
             }
         }
     }
@@ -412,7 +418,7 @@ private fun Writer(v: View, a: Acts) {
     Row(Modifier.fillMaxWidth().imePadding().padding(16.dp, 0.dp, 16.dp, 10.dp).background(Ink.field, RoundedCornerShape(28.dp)).padding(4.dp), verticalAlignment = Alignment.Bottom) {
         Round(Draw.PLUS, "Add", back = Color.Transparent, ink = Ink.soft) { a.add() }
         BasicTextField(
-            v.draft, { v.draft = it }, Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 12.dp).focusRequester(focus), textStyle = style(), cursorBrush = SolidColor(Ink.accent), maxLines = 5,
+            v.draft, { v.draft = it }, Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 12.dp).focusRequester(focus).enter { send() }, textStyle = style(), cursorBrush = SolidColor(Ink.accent), maxLines = 5,
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }),
             decorationBox = { inner -> Box { if (v.draft.text.isEmpty()) T("Message your laptop", color = Ink.dim, lines = 1); inner() } },
         )

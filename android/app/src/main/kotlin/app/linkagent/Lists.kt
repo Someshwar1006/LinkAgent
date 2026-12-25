@@ -207,7 +207,7 @@ fun ListsPage(v: View) = Column(Modifier.fillMaxSize().background(Ink.back).stat
     var text by remember(name) { mutableStateOf("") }
     val go = { if (text.isNotBlank()) { undo = null; lists.add(name, text.trim()); text = "" } }
     Row(Modifier.fillMaxWidth().imePadding().padding(16.dp, 0.dp, 16.dp, 10.dp).background(Ink.field, RoundedCornerShape(28.dp)).padding(20.dp, 4.dp, 4.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        BasicTextField(text, { text = it }, Modifier.weight(1f).padding(vertical = 12.dp).semantics { contentDescription = "New entry" }, textStyle = style(), cursorBrush = SolidColor(Ink.accent), maxLines = 5,
+        BasicTextField(text, { text = it }, Modifier.weight(1f).padding(vertical = 12.dp).enter { go() }.semantics { contentDescription = "New entry" }, textStyle = style(), cursorBrush = SolidColor(Ink.accent), maxLines = 5,
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { go() }),
             decorationBox = { inner -> Box { if (text.isEmpty()) T(if (name == "notes") "Write a note" else "Add to ${Lists.title(name)}", color = Ink.dim, lines = 1); inner() } })
         Round(Draw.PLUS, "Add", back = if (text.isBlank()) Ink.button else Ink.accent, ink = if (text.isBlank()) Ink.dim else Ink.ink) { go() }

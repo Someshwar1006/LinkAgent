@@ -197,6 +197,8 @@ pub struct Phone {
     pub spot: Option<bool>,
     /// It is on Wi-Fi, but finds no internet there.
     pub dead: bool,
+    /// The app has just started, so it only knows what it had written down.
+    pub fresh: bool,
 }
 
 /// Something for a phone that is listening right now.

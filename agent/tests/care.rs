@@ -21,6 +21,10 @@ fn switches_quiet_and_ringing() {
     let on = |n: &News, p: &str| n.auto.as_ref().unwrap().iter().find(|a| a.name == p).unwrap().on;
     assert!(on(&n, "codes") && n.auto.as_ref().unwrap().len() == 11);
     assert!(news(&mut c, n.rev).auto.is_none());
+    // An app that has just started again has no list yet, although it knows the conversation.
+    let phone = linkagent_core::chat::Phone { fresh: true, ..Default::default() };
+    let ToPhone::Chat { news: again, .. } = c.ask(&ToLaptop::Chat { id: "q".into(), since: n.rev, wait: true, hold: 5, calm: false, phone }).unwrap() else { panic!() };
+    assert!(again.auto.is_some() && again.jobs.is_some());
 
     // A code is ready to paste, unless that is switched off.
     let note = |id: &str, code: &str| ToLaptop::Note { id: id.into(), app: "a.b".into(), name: "Bank".into(), title: "Bank".into(), text: "Your code".into(), reply: false, code: Some(code.into()), at: 0 };

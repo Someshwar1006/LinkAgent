@@ -115,8 +115,14 @@ pub fn act(items: &mut Vec<Item>, a: ListAct, now: i64) -> (Result<String, Strin
         }
         ListAct::Drop(list, words) => {
             let low = words.to_lowercase();
-            let hit: Vec<String> = of(items, &list).iter().filter(|i| i.text.to_lowercase() == low).map(|i| i.id.clone()).collect();
-            let hit = if hit.is_empty() { of(items, &list).iter().filter(|i| i.text.to_lowercase().contains(&low)).map(|i| i.id.clone()).collect() } else { hit };
+            // "the milk" and "milk" are the same.
+            let core = |s: &str| s.to_lowercase().split_whitespace().filter(|w| !matches!(*w, "the" | "a" | "an" | "my")).collect::<Vec<_>>().join(" ");
+            let low = core(&low);
+            if low.is_empty() {
+                return (Err(format!("What should go off {}?", title(&list).to_lowercase())), false);
+            }
+            let hit: Vec<String> = of(items, &list).iter().filter(|i| core(&i.text) == low).map(|i| i.id.clone()).collect();
+            let hit = if hit.is_empty() { of(items, &list).iter().filter(|i| core(&i.text).contains(&low)).map(|i| i.id.clone()).collect() } else { hit };
             match hit.len() {
                 0 => return (Err(format!("There is no \"{words}\" in {}.", title(&list).to_lowercase())), false),
                 1 => {}
@@ -282,6 +288,17 @@ mod tests {
         for s in ["add a reminder at 5pm to call", "reminders", "note", "check my mails", "open Notes", "play my workout playlist", "what's playing"] {
             assert!(!matches!(parse(s, &now), Intent::Do(Action::List(_))), "{s}");
         }
+    }
+
+    #[test]
+    fn small_words_do_not_matter() {
+        let mut l = vec![Item { id: "1".into(), list: "shopping".into(), text: "Fish from the market".into(), at: 1, ..Default::default() }];
+        let now = "2026-12-25T21:00:00+05:30[Asia/Kolkata]".parse().unwrap();
+        let Intent::Do(Action::List(a)) = parse("take fish from the market off the shopping list", &now) else { panic!() };
+        assert!(act(&mut l, a, 5).0.is_ok() && l[0].gone);
+        // Nothing but small words is not every entry.
+        l[0].gone = false;
+        assert!(act(&mut l, ListAct::Drop("shopping".into(), "the".into()), 6).0.is_err() && !l[0].gone);
     }
 
     #[test]

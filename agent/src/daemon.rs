@@ -1971,7 +1971,8 @@ impl Phones {
     fn news(&mut self, since: u64, device: &str, most: usize) -> News {
         let since = if since > self.chat.rev { 0 } else { since };
         let mut n = News { rev: self.chat.rev, lines: self.chat.since(since, 60), ..Default::default() };
-        if self.jobs_rev > since || since == 0 {
+        let fresh = since == 0 || self.heard.get(device).is_some_and(|h| h.phone.fresh);
+        if self.jobs_rev > since || fresh {
             n.jobs = Some(self.jobs.list());
             n.after = match self.jobs.after {
                 Some(Power::Sleep) => "Sleep when all are done".into(),
@@ -1987,7 +1988,7 @@ impl Phones {
         let mine = |(d, _, o): &(String, i64, Order)| (d == device).then(|| o.clone());
         n.orders = self.orders.iter().filter_map(mine).collect();
         n.notices = if device.is_empty() { None } else { self.notices.since(since) };
-        if !device.is_empty() && (since == 0 || self.auto_rev > since) {
+        if !device.is_empty() && (fresh || self.auto_rev > since) {
             let rules = self.triggers.list.iter().map(|t| linkagent_core::chat::Auto { name: format!("rule {}", t.id), text: t.text(), on: !t.off });
             n.auto = Some(self.care.parts().into_iter().chain(rules).collect());
         }

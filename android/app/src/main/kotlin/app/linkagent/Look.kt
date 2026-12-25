@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -168,6 +169,14 @@ object Veil : IndicationNodeFactory {
 @Composable
 fun Modifier.press(label: String? = null, shape: Shape = RoundedCornerShape(14.dp), on: Boolean = true, act: () -> Unit): Modifier =
     clip(shape).clickable(remember { MutableInteractionSource() }, Veil, on, label, Role.Button, act)
+
+/** The Enter key of a real keyboard, such as the laptop's when this app is in a window there. With Shift it starts a new line. */
+fun Modifier.enter(act: () -> Unit): Modifier = onPreviewKeyEvent {
+    val key = it.nativeKeyEvent
+    val hit = (key.keyCode == android.view.KeyEvent.KEYCODE_ENTER || key.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER) && !key.isShiftPressed
+    if (hit && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) act()
+    hit
+}
 
 /** A line drawing on a 22 by 22 grid, given as an SVG path. */
 @Composable

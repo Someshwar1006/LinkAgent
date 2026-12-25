@@ -87,16 +87,20 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] A routine from the app and from the widget.
 
 ## App 1.3: the features picked on 25 December 2026
-- [ ] The app wears the PC's wallpaper after some minutes, or its own landscape if the wallpaper is drawn by a program.
-- [ ] "See screen" shows a picture, and the live screen reacts to touch after the question at the laptop.
+- [x] The app shows its own landscape, because this PC's wallpaper is drawn by a program (25 December 2026).
+- [ ] The app wears the PC's wallpaper when that is a picture.
+- [x] "Show my screen" shows a picture, and the live screen shows moving pictures (25 December 2026).
+- [ ] The live screen reacts to touch after the question at the laptop.
 - [ ] Phone sound over Bluetooth, on and off, from the app and by a sentence. Android asks nothing.
-- [ ] Phone app windows: phone shape, tablet layout in full screen, and one that opens by itself after unlocking.
+- [x] Phone app windows over Wi-Fi: phone shape, and tablet layout in full screen (25 December 2026).
+- [ ] A phone app that opens by itself after unlocking.
 - [ ] "Files": browse a folder and a drive, fetch something above 1 GB, break the Wi-Fi in the middle.
 - [ ] "Scan" with two pages of paper.
 - [ ] "text ... I'm late" as an answer in a chat app and as an SMS, "call ..." shows the number on the phone.
 - [ ] "continue on my phone" with a YouTube video, and "Go on there" from the phone.
 - [ ] Do Not Disturb on both, and quiet while a game runs.
 - [ ] "what did I miss", "how much did I spend this week" with the bank's own wording, the morning brief, a nudge.
+- [x] A list changed on one side is right on the other within about two seconds, both ways (25 December 2026).
 - [ ] A list changed on both sides while they were apart.
 - [ ] An automation with headphones and one with leaving home.
 - [ ] Pull the plug of the router: hotspot on within two minutes, and off again when the Wi-Fi is back.

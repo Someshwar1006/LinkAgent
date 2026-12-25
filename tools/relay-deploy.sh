@@ -5,9 +5,25 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . ./env.sh
 [ -x relay/node_modules/.bin/wrangler ] && [ -x .toolchain/node/bin/node ] || tools/relay-setup.sh
+export WRANGLER_HIDE_BANNER=true
 w="$PWD/relay/node_modules/.bin/wrangler"
 cd relay
-if "$w" whoami 2>&1 | grep -qi 'not authenticated'; then "$w" login; fi
+# Opens the sign-in page in your own browser: env.sh points programs at settings inside this folder, and a browser started
+# that way would know nothing of you.
+mine() {
+  (if [ -n "${LINKAGENT_SAVED_XDG_CONFIG_HOME:-}" ]; then export XDG_CONFIG_HOME="$LINKAGENT_SAVED_XDG_CONFIG_HOME"; else unset XDG_CONFIG_HOME; fi
+   if [ -n "${LINKAGENT_SAVED_XDG_DATA_HOME:-}" ]; then export XDG_DATA_HOME="$LINKAGENT_SAVED_XDG_DATA_HOME"; else unset XDG_DATA_HOME; fi
+   if [ -n "${LINKAGENT_SAVED_XDG_CACHE_HOME:-}" ]; then export XDG_CACHE_HOME="$LINKAGENT_SAVED_XDG_CACHE_HOME"; else unset XDG_CACHE_HOME; fi
+   if [ -n "${LINKAGENT_SAVED_TMPDIR:-}" ]; then export TMPDIR="$LINKAGENT_SAVED_TMPDIR"; else unset TMPDIR; fi
+   PATH="$LINKAGENT_SAVED_PATH" "${LINKAGENT_OPEN:-xdg-open}" "$1" >/dev/null 2>&1 &)
+}
+if "$w" whoami 2>&1 | grep -qi 'not authenticated'; then
+  # Only what a small Worker needs. Without the list it asks for everything, billing included.
+  "$w" login --browser=false --scopes account:read user:read workers:write workers_scripts:write 2>&1 | while IFS= read -r line; do
+    printf '%s\n' "$line"
+    if [[ "$line" =~ https://dash\.cloudflare\.com/oauth2/[^[:space:]]+ ]]; then mine "${BASH_REMATCH[0]}"; fi
+  done
+fi
 # The secrets are made here and stay the same on every deploy.
 if [ ! -f ../keys/relay.env ]; then (umask 077; mkdir -p ../keys; node ../tools/relay-keys.mjs > ../keys/relay.env); fi
 out="$TMPDIR/deploy.$$.json"; trap 'rm -f "$out"' EXIT

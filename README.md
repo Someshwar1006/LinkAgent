@@ -136,7 +136,8 @@ https://dash.cloudflare.com/sign-up, then:
 tools/relay-deploy.sh
 ```
 
-A browser opens once to sign in. The script makes the keys, uploads the relay and writes `data/relay.json`. Then restart
+Your browser opens once to sign in and allow it. A new account also has to pick a name for its free `workers.dev`
+address, which the script asks for. The script makes the keys, uploads the relay and writes `data/relay.json`. Then restart
 the agent, and open the app once on your home Wi-Fi so that it learns about the relay.
 
 - `./linkagent status` shows whether the relay is connected.
@@ -174,17 +175,13 @@ Android then cancels the app's alarms until you open it again.
 ## AI, only as a last resort (optional)
 
 Everything above works without AI. For other sentences, such as "organise my downloads folder by file type", the agent
-can ask Google's Gemini. Make a free key at https://aistudio.google.com/api-keys and put it into `.env.local` in this folder:
-
-```
-GEMINI_API_KEY=your-key
-```
-
-Then keep other users of the laptop from reading it:
+can ask Google's Gemini. Make a free key at https://aistudio.google.com/api-keys, then run this and paste it:
 
 ```bash
-chmod 600 .env.local
+tools/ai-key.sh
 ```
+
+It checks the key with Google and keeps it in `.env.local`, readable only by you.
 
 - The AI can only suggest steps the agent already knows, plus sorting the loose files of Downloads, Desktop, Documents,
   Pictures, Music or Videos into subfolders. Volume, music, opening an app and reminders happen at once. For anything else you

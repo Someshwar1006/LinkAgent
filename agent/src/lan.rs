@@ -6,10 +6,7 @@ use crate::relay;
 use crate::sound::{Player, Tap};
 use jiff::Zoned;
 use linkagent_core::chat::News;
-use linkagent_core::{
-    device_id, random, Channel, Handshake, Hello, Key, PairCode, PhoneAct, RelayAccess, ToLaptop, ToPhone, MODE_PAIR,
-    MODE_SESSION, SERVICE, SOUND,
-};
+use linkagent_core::{Channel, device_id, FILE, Handshake, Hello, Key, MAX_PLAIN, MODE_PAIR, MODE_SESSION, PairCode, PhoneAct, random, RelayAccess, SERVICE, SOUND, ToLaptop, ToPhone};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -129,6 +126,12 @@ pub enum Msg {
     /// An answer that took a moment.
     Reply(crate::daemon::Back, ToPhone),
     Glance(linkagent_core::chat::Laptop),
+    /// A phone wants an offered file.
+    Pull(Device, String, oneshot::Sender<Result<(std::fs::File, String, u64), String>>),
+    /// A phone has sent a file in one go. Its answer comes back.
+    Came(Device, Box<ToLaptop>, Result<std::path::PathBuf, String>, oneshot::Sender<ToPhone>),
+    /// A phone wants a file opened on this laptop.
+    Show(Device, std::path::PathBuf, oneshot::Sender<ToPhone>),
     /// The laptop was plugged in or runs on its battery now.
     Mains,
     /// Something was copied on this laptop.
@@ -495,6 +498,12 @@ impl Shared {
                 }
                 return;
             }
+            if let (ToLaptop::Pull { .. } | ToLaptop::Push { .. } | ToLaptop::Folder { .. } | ToLaptop::Show { .. }, Some(d)) = (&m, self.device(&key)) {
+                match self.files(&mut s, &mut ch, &key, &d, m, &tx).await {
+                    Ok(()) => continue,
+                    Err(_) => return,
+                }
+            }
             // Looked up for every message: a phone revoked mid-connection is out at once.
             let answer = match self.device(&key) {
                 None => ToPhone::Refused { why: "This phone was removed from the laptop.".into() },
@@ -510,6 +519,152 @@ impl Shared {
                 return;
             }
         }
+    }
+
+    /// The laptop's folders, and files that go either way in one go. Afterwards the connection is as before.
+    async fn files(&self, s: &mut TcpStream, ch: &mut Channel, key: &Key, d: &Device, m: ToLaptop, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
+        let shelf = crate::files::Shelf::new(&self.root);
+        let gone = |_| "The agent is stopping.".to_string();
+        let no = |id: &str, msg: String| ToPhone::Result { id: id.into(), ok: false, msg, ask: None };
+        let answer = match m {
+            ToLaptop::Folder { id, path, from, deep } => {
+                // Drives may have to wake up.
+                let r = tokio::task::spawn_blocking(move || shelf.list(&path, from, deep)).await.map_err(|e| e.to_string())?;
+                match r {
+                    Ok((name, up, list, more)) => ToPhone::Folder { id, name, up, list, more },
+                    Err(e) => no(&id, e),
+                }
+            }
+            ToLaptop::Show { id, path } => match shelf.show(&path) {
+                Err(e) => no(&id, e),
+                Ok(p) => {
+                    let (otx, orx) = oneshot::channel();
+                    let _ = tx.send(Msg::Show(d.clone(), p, otx)).await;
+                    match orx.await.map_err(gone)? {
+                        ToPhone::Result { ok, msg, ask, .. } => ToPhone::Result { id, ok, msg, ask },
+                        m => m,
+                    }
+                }
+            },
+            ToLaptop::Pull { id, path, at } => {
+                let r = if path.is_empty() {
+                    let (otx, orx) = oneshot::channel();
+                    let _ = tx.send(Msg::Pull(d.clone(), id.clone(), otx)).await;
+                    orx.await.map_err(gone)?
+                } else {
+                    tokio::task::spawn_blocking(move || shelf.open(&path)).await.map_err(|e| e.to_string())?
+                };
+                match r {
+                    Ok((f, name, size)) if at <= size => {
+                        tell(s, ch, &ToPhone::Flow { id: id.clone(), name, size, at }).await?;
+                        match self.give(s, ch, key, f, at, size).await? {
+                            None => return Ok(()),
+                            Some(why) => no(&id, why),
+                        }
+                    }
+                    Ok(_) => no(&id, "The file has changed. Get it again.".into()),
+                    Err(e) => no(&id, e),
+                }
+            }
+            ToLaptop::Push { ref id, ref name, ref folder, size, ref kind, .. } => {
+                let dir = self.root.join("data/received");
+                let r = match crate::transfer::begin(&dir, &d.id, id, size) {
+                    Err(e) => return tell(s, ch, &no(id, e)).await,
+                    Ok((f, at, part)) => {
+                        tell(s, ch, &ToPhone::Flow { id: id.clone(), name: String::new(), size, at }).await?;
+                        match self.take(s, ch, key, f, at, size).await? {
+                            None => crate::transfer::name_it(&part, &crate::transfer::place(&dir, kind, folder), name),
+                            Some(why) => Err(why),
+                        }
+                    }
+                };
+                let lost = r.is_err();
+                let (otx, orx) = oneshot::channel();
+                let _ = tx.send(Msg::Came(d.clone(), Box::new(m), r, otx)).await;
+                let answer = orx.await.map_err(gone)?;
+                if lost {
+                    // The phone may be in the middle of sending. It reads this once it notices that nobody listens.
+                    let _ = tell(s, ch, &answer).await;
+                    let _ = timeout(Duration::from_secs(5), async { while recv(s).await.is_ok() {} }).await;
+                    return Err("not saved".into());
+                }
+                answer
+            }
+            _ => unreachable!("only files come here"),
+        };
+        timeout(HANDSHAKE, tell(s, ch, &answer)).await.map_err(|e| e.to_string())?
+    }
+
+    /// Sends a file from `at` on. Some if something is wrong with it, an error if the connection is gone.
+    async fn give(&self, s: &mut TcpStream, ch: &mut Channel, key: &Key, f: std::fs::File, mut at: u64, size: u64) -> Result<Option<String>, String> {
+        use std::os::unix::fs::FileExt;
+        let f = std::sync::Arc::new(f);
+        while at < size {
+            if self.device(key).is_none() {
+                return Ok(Some("This phone was removed.".into()));
+            }
+            let (g, n) = (f.clone(), (size - at).min(1 << 20) as usize);
+            // Away from the thread that does everything else, because drives can be slow.
+            let read = tokio::task::spawn_blocking(move || {
+                let mut b = vec![0; n];
+                g.read_exact_at(&mut b, at).map(|()| b)
+            });
+            let Ok(b) = read.await.map_err(|e| e.to_string())? else { return Ok(Some("The file changed while it was being sent.".into())) };
+            let mut out = Vec::with_capacity(n + n / 500 + 100);
+            for piece in b.chunks(MAX_PLAIN - 1) {
+                let mut plain = Vec::with_capacity(piece.len() + 1);
+                plain.push(FILE);
+                plain.extend_from_slice(piece);
+                let sealed = ch.seal_raw(&plain).map_err(|e| e.to_string())?;
+                out.extend((sealed.len() as u16).to_be_bytes());
+                out.extend(sealed);
+            }
+            timeout(Duration::from_secs(40), s.write_all(&out)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            at += n as u64;
+        }
+        Ok(None)
+    }
+
+    /// Writes what the phone sends to the end of `f`. Some if that is not possible, an error if the connection is gone.
+    async fn take(&self, s: &mut TcpStream, ch: &mut Channel, key: &Key, f: std::fs::File, mut at: u64, size: u64) -> Result<Option<String>, String> {
+        let f = std::sync::Arc::new(f);
+        const MUCH: usize = 1 << 20;
+        let mut have = Vec::with_capacity(MUCH + MAX_PLAIN);
+        let mut lost = None;
+        while at < size || !have.is_empty() {
+            if at < size && lost.is_none() {
+                let more = match timeout(Duration::from_secs(20), recv(s)).await {
+                    Ok(Ok(frame)) => ch.open_raw(&frame).map_err(|e| e.to_string()),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                match more {
+                    Err(e) => lost = Some(e),
+                    Ok(p) => match p.split_first() {
+                        Some((&FILE, d)) if !d.is_empty() && at + d.len() as u64 <= size => {
+                            have.extend_from_slice(d);
+                            at += d.len() as u64;
+                        }
+                        _ => return Ok(Some("The parts of the file do not fit together. Send it again.".into())),
+                    },
+                }
+            }
+            if have.len() >= MUCH || at == size || lost.is_some() {
+                let (g, b) = (f.clone(), std::mem::take(&mut have));
+                let wrote = tokio::task::spawn_blocking(move || std::io::Write::write_all(&mut &*g, &b));
+                if let Err(e) = wrote.await.map_err(|e| e.to_string())? {
+                    return Ok(Some(format!("The laptop could not save the file: {e}")));
+                }
+                if let Some(e) = lost {
+                    // What came so far stays, for the next try.
+                    return Err(e);
+                }
+                if self.device(key).is_none() {
+                    return Ok(Some("This phone was removed.".into()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Plays live sound until either side stops it. Returns how it ended.

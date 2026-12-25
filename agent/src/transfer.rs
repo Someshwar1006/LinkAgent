@@ -1,7 +1,7 @@
 //! Files to and from a phone, in parts over the encrypted local connection.
 //! What a phone sends lands in data/received, under a name of its own: nothing is overwritten or opened.
 use linkagent_core::{base64, hex, random, unbase64, Offer, MAX_FILE, PART};
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 const PHOTOS: &str = "photos";
 const OFFER_FOR: i64 = 3600;
 const UPLOAD_FOR: i64 = 600;
+/// What was not finished is kept for so many seconds, so that it can go on.
+const KEEP: u64 = 2 * 86400;
+/// This much stays free.
+const ROOM: u64 = 300_000_000;
 const MAX_OFFERS: usize = 20;
 const MAX_UPLOADS: usize = 4;
 
@@ -47,7 +51,8 @@ pub fn size(n: u64) -> String {
     match n {
         0..1_000 => format!("{n} bytes"),
         1_000..1_000_000 => format!("{} kB", n.div_ceil(1000)),
-        _ => format!("{:.1} MB", n as f64 / 1e6),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
+        _ => format!("{:.1} GB", n as f64 / 1e9),
     }
 }
 
@@ -60,10 +65,64 @@ pub fn open(p: &Path) -> Result<(File, u64), String> {
     if !m.is_file() {
         return Err(format!("{name} is not a file."));
     }
-    if m.len() > MAX_FILE {
-        return Err(format!("{name} has {}. The limit is {}.", size(m.len()), size(MAX_FILE)));
-    }
     Ok((f, m.len()))
+}
+
+/// Where a file that a phone sends is collected. Another try with the same id finds what is there already.
+fn part(dir: &Path, device: &str, id: &str) -> Option<PathBuf> {
+    let plain = |s: &str| (8..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    (plain(device) && plain(id)).then(|| dir.join(format!(".part-{device}-{id}")))
+}
+
+/// Opens it to go on. Also says how much is there.
+pub fn begin(dir: &Path, device: &str, id: &str, size: u64) -> Result<(File, u64, PathBuf), String> {
+    let part = part(dir, device, id).ok_or("That file has no valid id.")?;
+    let io = |e: io::Error| format!("The laptop could not save the file: {e}");
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let file = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&part).map_err(io)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        // The connection that was lost has not ended here yet.
+        Err(TryLockError::WouldBlock) => return Err("The laptop is still busy with this file. Try again in a moment.".into()),
+        Err(TryLockError::Error(e)) => return Err(io(e)),
+    }
+    let mut have = file.metadata().map_err(io)?.len();
+    if have > size {
+        file.set_len(0).map_err(io)?;
+        have = 0;
+    }
+    if let Some((free, _)) = crate::alerts::space(dir).filter(|(free, _)| size - have + ROOM > *free) {
+        if have == 0 {
+            let _ = std::fs::remove_file(&part);
+        }
+        return Err(format!("The laptop has not enough room for {}. {} are free.", self::size(size), self::size(free)));
+    }
+    Ok((file, have, part))
+}
+
+/// Gives a complete file its name. Nothing is overwritten.
+pub fn name_it(part: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let io = |e: io::Error| format!("The laptop could not save the file: {e}");
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let name = safe(name);
+    let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+    for n in 1..1000 {
+        let to = dir.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") });
+        match crate::files::rename(part, &to) {
+            Ok(()) => return Ok(to),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(e)),
+        }
+    }
+    Err("There are too many files with that name.".into())
+}
+
+/// The folder in which a file lands.
+pub fn place(dir: &Path, kind: &str, folder: &str) -> PathBuf {
+    if kind == "photo" {
+        return dir.join(PHOTOS);
+    }
+    folder.split('/').filter(|f| !f.trim().is_empty()).take(12).fold(dir.into(), |d, f| d.join(safe(f)))
 }
 
 /// Only the last part of a name, without anything that hides the file or confuses a terminal.
@@ -92,7 +151,8 @@ impl Transfers {
         // Left over if the agent was killed in the middle.
         for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
-            if name.starts_with(".upload-") {
+            let old = || f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() > KEEP));
+            if name.starts_with(".upload-") || (name.starts_with(".part-") && old()) {
                 let _ = std::fs::remove_file(f.path());
             }
         }
@@ -129,6 +189,27 @@ impl Transfers {
         let mut b = vec![0; o.offer.size.saturating_sub(at).min(PART as u64) as usize];
         o.file.read_exact_at(&mut b, at).map_err(|_| "The file changed while it was being sent.")?;
         Ok(base64(&b))
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// An offered file, to be sent in one go.
+    pub fn pull(&mut self, device: &str, id: &str, now: i64) -> Result<(File, String, u64), String> {
+        self.tidy(now);
+        let o = self.offers.iter_mut().find(|o| o.device == device && o.offer.id == id);
+        let o = o.ok_or("That file is no longer offered. Ask for it again.")?;
+        // Large files take their time.
+        o.until = now + OFFER_FOR;
+        Ok((o.file.try_clone().map_err(|e| e.to_string())?, o.offer.name.clone(), o.offer.size))
+    }
+
+    /// The phone gave up on a file it was sending.
+    pub fn forget(&self, device: &str, id: &str) {
+        if let Some(p) = part(&self.dir, device, id) {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     /// Returns the file's name if it was offered to that phone.
@@ -197,17 +278,7 @@ impl Transfers {
             return Ok(None);
         }
         u.file.sync_data().map_err(io)?;
-        let name = safe(name);
-        let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
-        for n in 1..1000 {
-            let to = dir.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") });
-            match crate::files::rename(&u.part, &to) {
-                Ok(()) => return Ok(Some(to)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(io(e)),
-            }
-        }
-        Err("There are too many files with that name.".into())
+        name_it(&u.part, &dir, name).map(Some)
     }
 }
 
@@ -233,6 +304,31 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(t.put_as(true, "p", "2", "../b.jpg", 3, 0, &b, 0), Ok(Some(dir.join("photos/b.jpg"))));
         assert_eq!(t.photos(1), [dir.join("photos/b.jpg")]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn goes_on_where_it_stopped() {
+        let dir = std::env::temp_dir().join(format!("linkagent-test-{}-part", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = "0a1b2c3d-1111";
+        let (mut f, at, p) = begin(&dir, "device01", id, 6).unwrap();
+        f.write_all(b"abc").unwrap();
+        assert_eq!(at, 0);
+        assert!(begin(&dir, "device01", id, 6).unwrap_err().contains("still busy"));
+        drop(f);
+        assert_eq!(begin(&dir, "device01", id, 6).unwrap().1, 3);
+        assert_eq!(begin(&dir, "device02", id, 6).unwrap().1, 0, "another phone has its own");
+        assert_eq!(begin(&dir, "device01", id, 2).unwrap().1, 0, "another file with that id");
+        assert!(begin(&dir, "device01", "../../evil-id", 2).is_err());
+        assert!(begin(&dir, "device01", "0a1b2c3d-2222", 1 << 60).unwrap_err().contains("not enough room"));
+        // Not thrown away by a restart of the agent.
+        let t = Transfers::new(dir.clone());
+        assert!(p.exists());
+        t.forget("device01", id);
+        assert!(!p.exists());
+        assert_eq!(place(&dir, "", "Trip/../.ssh//Day 1"), dir.join("Trip/file/ssh/Day 1"));
+        assert_eq!(place(&dir, "photo", "x"), dir.join("photos"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

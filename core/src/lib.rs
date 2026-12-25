@@ -37,6 +37,8 @@ pub const MAX_PLAIN: usize = 65535 - 16;
 pub const MAX_FILE: u64 = 25 * 1024 * 1024;
 /// Bytes of a file per message. A little over 60 000 characters once encoded.
 pub const PART: usize = 45_000;
+/// First byte of a frame with a piece of a file, after `Flow`.
+pub const FILE: u8 = 0;
 
 const PAIR: &str = "Noise_XKpsk3_25519_ChaChaPoly_SHA256";
 const SESSION: &str = "Noise_XK_25519_ChaChaPoly_SHA256";
@@ -344,6 +346,43 @@ pub enum ToLaptop {
     },
     /// Asks for the part of an offered file that starts at `at`.
     Get { id: String, at: u64 },
+    /// What is in a folder of the laptop, from entry `from` on. An empty path asks for the places where one can begin.
+    /// `deep` asks for every file below it instead.
+    Folder {
+        id: String,
+        path: String,
+        #[serde(default)]
+        from: usize,
+        #[serde(default)]
+        deep: bool,
+    },
+    /// Fetches a file from `at` on, all in one go: one that was offered, or the one at `path`. After `Flow` only frames
+    /// that begin with `FILE` come until it is complete, then the connection goes on as before.
+    Pull {
+        id: String,
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        at: u64,
+    },
+    /// Sends a file in one go. `Flow` says from where on: the laptop keeps what it got when the connection was lost.
+    Push {
+        id: String,
+        name: String,
+        /// Where it goes below the folder for received files.
+        #[serde(default)]
+        folder: String,
+        size: u64,
+        #[serde(default)]
+        kind: String,
+        /// It is number `nth`, from 1, of so many that belong together.
+        #[serde(default)]
+        nth: u32,
+        #[serde(default)]
+        of: u32,
+    },
+    /// Opens a film, a song, a picture or a document on the laptop.
+    Show { id: String, path: String },
     /// An alarm rings on the phone, or the phone rings to be found. Over the local network the answer is held back
     /// until somebody decides, for a short while, and the phone then asks again.
     Ringing {
@@ -476,6 +515,19 @@ pub struct Offer {
     pub ready: bool,
 }
 
+/// A file or a folder on the laptop.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub name: String,
+    pub path: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dir: bool,
+    pub size: u64,
+    /// When it was changed last.
+    pub at: i64,
+}
+
 /// Laptop to phone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -508,6 +560,22 @@ pub enum ToPhone {
     Part {
         id: String,
         data: String,
+    },
+    /// `name` is the folder's own. `up` is the one above it, if the phone may look there.
+    Folder {
+        id: String,
+        name: String,
+        #[serde(default)]
+        up: Option<String>,
+        list: Vec<Entry>,
+        more: bool,
+    },
+    /// A file goes over this connection now, from `at` on.
+    Flow {
+        id: String,
+        name: String,
+        size: u64,
+        at: u64,
     },
     Chat {
         id: String,

@@ -11,6 +11,8 @@ use linkagent_core::remind::Reminder;
 use linkagent_core::{device_id, generate, hex, public, unhex, Error, PairCode, ToLaptop, ToPhone};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
 mod reach;
@@ -67,6 +69,26 @@ enum Op {
         path: String,
         #[serde(default)]
         kind: String,
+    },
+    /// Fetches a file in one go: `m` is a `Pull`. It is written to `fd`, which now belongs to this call.
+    Pull {
+        key: String,
+        laptop: String,
+        to: Vec<To>,
+        m: ToLaptop,
+        fd: i32,
+    },
+    /// Sends a file in one go: `m` is a `Push`. It is read from `fd`, which now belongs to this call.
+    Push {
+        key: String,
+        laptop: String,
+        to: Vec<To>,
+        m: ToLaptop,
+        fd: i32,
+    },
+    /// Ends a `Pull` or `Push` with this id.
+    Halt {
+        id: String,
     },
     /// Plays the laptop's sound into a pipe, whose writing end now belongs to this call.
     Hear {
@@ -142,6 +164,29 @@ fn bytes(hex: &str) -> Result<Vec<u8>, Error> {
     hex.as_bytes().chunks(2).map(pair).collect()
 }
 
+/// Files that somebody wants no more.
+static HALTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether the file of this message is still wanted.
+fn going(m: &ToLaptop) -> impl Fn() -> bool {
+    let id = match m {
+        ToLaptop::Pull { id, .. } | ToLaptop::Push { id, .. } => id.clone(),
+        _ => String::new(),
+    };
+    HALTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    move || !HALTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&id)
+}
+
+/// Takes over a descriptor from the app.
+fn own(fd: i32) -> Result<std::fs::File, Error> {
+    use std::os::fd::FromRawFd;
+    if fd < 3 {
+        return Err(Error::Format("Bad file.".into()));
+    }
+    // SAFETY: the app detached this descriptor and gave it to us; nothing else closes it.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
 fn command(id: String, at: i64, text: Option<String>, msg: Option<ToLaptop>) -> ToLaptop {
     if let Some(m) = msg {
         return m;
@@ -207,6 +252,7 @@ fn run(op: Op) -> Result<Value, Error> {
                 Ok(m @ ToPhone::Act { .. }) => json!({"state": "done", "ok": true, "act": m, "addr": addr}),
                 Ok(ToPhone::Chat { news, .. }) => json!({"state": "done", "ok": true, "chat": news, "addr": addr}),
                 Ok(ToPhone::Part { data, .. }) => json!({"state": "done", "ok": true, "data": data, "addr": addr}),
+                Ok(m @ ToPhone::Folder { .. }) => json!({"state": "done", "ok": true, "folder": m, "addr": addr}),
                 Ok(m @ ToPhone::Look { .. }) => json!({"state": "done", "ok": true, "look": m, "addr": addr}),
                 Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
@@ -224,6 +270,40 @@ fn run(op: Op) -> Result<Value, Error> {
             let size = f.metadata()?.len();
             let (mut c, _) = reach::open(&unhex(&key)?, &unhex(&laptop)?, &to)?;
             state("done", c.upload(&id, &name, size, &mut f, &kind)?)
+        }
+        Op::Pull { key, laptop, to, m, fd } => {
+            let mut f = own(fd)?;
+            let go = going(&m);
+            let (mut c, _) = match reach::open(&unhex(&key)?, &unhex(&laptop)?, &to) {
+                Ok(c) => c,
+                Err(e) => return Ok(state("unreachable", e)),
+            };
+            reach::give_up_after(c.stream_ref(), 15_000);
+            match c.pull(&m, &mut f, &go) {
+                Ok(true) => state("done", ""),
+                Ok(false) => state("cut", ""),
+                Err(Error::Refused(why)) => state("refused", why),
+                Err(e) => state("lost", e),
+            }
+        }
+        Op::Push { key, laptop, to, m, fd } => {
+            let mut f = own(fd)?;
+            let go = going(&m);
+            let (mut c, _) = match reach::open(&unhex(&key)?, &unhex(&laptop)?, &to) {
+                Ok(c) => c,
+                Err(e) => return Ok(state("unreachable", e)),
+            };
+            reach::give_up_after(c.stream_ref(), 15_000);
+            match c.push(&m, &mut f, &go) {
+                Ok(Some(msg)) => state("done", msg),
+                Ok(None) => state("cut", ""),
+                Err(Error::Refused(why)) => state("refused", why),
+                Err(e) => state("lost", e),
+            }
+        }
+        Op::Halt { id } => {
+            HALTED.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+            state("done", "")
         }
         Op::Hear { key, laptop, to: ways, id, fd } => {
             use std::os::fd::FromRawFd;

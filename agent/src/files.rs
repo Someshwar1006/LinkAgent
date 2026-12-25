@@ -1,6 +1,6 @@
 //! Tidying one of the user's own folders into subfolders, with a log that lets it be undone.
 //! Files are only ever renamed inside that folder: never deleted, never overwritten, never opened.
-use linkagent_core::hex;
+use linkagent_core::{hex, Entry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CString;
@@ -180,6 +180,172 @@ pub fn undo(log: &Path) -> Result<String, String> {
     })
 }
 
+/// Which of the laptop's files a phone may see: the user's own, but nothing hidden, and of LinkAgent itself only what
+/// phones have sent.
+#[derive(Clone)]
+pub struct Shelf {
+    pub home: PathBuf,
+    /// LinkAgent's own folder.
+    pub root: PathBuf,
+    /// Where drives show up.
+    pub drives: Vec<PathBuf>,
+}
+
+/// Room for JSON in one message.
+const MAX_LIST: usize = 55_000;
+const MAX_DEEP: usize = 20_000;
+
+fn entry(p: &Path, name: String, m: &std::fs::Metadata) -> Entry {
+    let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    Entry { name, path: p.to_string_lossy().into_owned(), dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() }, at }
+}
+
+/// What somebody would call that drive.
+fn drive_name(p: &Path) -> String {
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let id = name.len() >= 8 && name.contains(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    match crate::alerts::space(p).filter(|_| id) {
+        Some((_, all)) => format!("Drive, {}", crate::transfer::size(all).replace(".0 ", " ")),
+        None => name,
+    }
+}
+
+impl Shelf {
+    pub fn new(root: &Path) -> Shelf {
+        let user = std::env::var("USER").unwrap_or_default();
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        Shelf { home, root: root.into(), drives: vec![Path::new("/run/media").join(&user), Path::new("/media").join(&user), "/mnt".into()] }
+    }
+
+    fn received(&self) -> PathBuf {
+        self.root.join("data/received")
+    }
+
+    pub fn places(&self) -> Vec<Entry> {
+        let mut l = Vec::new();
+        let mut add = |p: PathBuf, name: String| {
+            if let Ok(m) = std::fs::metadata(&p) {
+                if m.is_dir() {
+                    l.push(entry(&p, name, &m));
+                }
+            }
+        };
+        for f in FOLDERS {
+            add(locate(&self.home, f), f.into());
+        }
+        add(self.home.clone(), "Home".into());
+        add(self.received(), "From the phone".into());
+        for d in &self.drives {
+            for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                add(f.path(), drive_name(&f.path()));
+            }
+        }
+        l
+    }
+
+    /// The real place of a path from a phone, if it may look there.
+    pub fn check(&self, path: &str) -> Result<PathBuf, String> {
+        let no = || "That folder is not open to the phone.".to_string();
+        // Links are followed first, so that they lead to nothing that is not open itself.
+        let p = Path::new(path).canonicalize().map_err(|_| "That is no longer there.".to_string())?;
+        let real = |p: &Path| p.canonicalize().ok();
+        let inside = |top: &Path| {
+            let rest = p.strip_prefix(real(top)?).ok()?;
+            (!rest.components().any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))).then_some(())
+        };
+        if inside(&self.received()).is_some() {
+            return Ok(p);
+        }
+        if real(&self.root).is_some_and(|r| p.starts_with(r)) {
+            return Err(no());
+        }
+        let drive = self.drives.iter().any(|d| inside(d).is_some() && real(d).is_some_and(|d| d != p));
+        let own = FOLDERS.iter().any(|f| inside(&locate(&self.home, f)).is_some());
+        if inside(&self.home).is_some() || own || drive {
+            Ok(p)
+        } else {
+            Err(no())
+        }
+    }
+
+    /// Name, the folder above, and what is inside: folders first, then the newest files. With `deep` every file below it.
+    pub fn list(&self, path: &str, from: usize, deep: bool) -> Result<(String, Option<String>, Vec<Entry>, bool), String> {
+        if path.is_empty() {
+            return Ok(("Laptop".into(), None, self.places(), false));
+        }
+        let top = self.check(path)?;
+        let mut l = Vec::new();
+        let mut dirs = vec![top.clone()];
+        while let Some(d) = dirs.pop() {
+            let read = std::fs::read_dir(&d);
+            if d == top {
+                if let Err(e) = &read {
+                    return Err(format!("The laptop could not open that folder: {e}"));
+                }
+            }
+            for f in read.into_iter().flatten().flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                let p = f.path();
+                if name.starts_with('.') || p == self.root {
+                    continue;
+                }
+                let Ok(m) = f.metadata() else { continue };
+                // A link shows as what it leads to, if that is open, too.
+                let m = if m.is_symlink() {
+                    match self.check(&p.to_string_lossy()).ok().and_then(|p| std::fs::metadata(p).ok()) {
+                        Some(m) if !deep => m,
+                        _ => continue,
+                    }
+                } else {
+                    m
+                };
+                if deep && m.is_dir() {
+                    dirs.push(p);
+                } else if m.is_dir() || m.is_file() {
+                    let name = if deep { p.strip_prefix(&top).unwrap_or(&p).to_string_lossy().into_owned() } else { name };
+                    l.push(entry(&p, name, &m));
+                }
+                if l.len() > MAX_DEEP {
+                    return Err("There are too many files in that folder.".into());
+                }
+            }
+        }
+        if deep {
+            l.sort_by(|a, b| a.name.cmp(&b.name));
+        } else {
+            l.sort_by_cached_key(|e| (!e.dir, if e.dir { 0 } else { -e.at }, e.name.to_lowercase()));
+        }
+        let mut room = MAX_LIST;
+        let page: Vec<Entry> = l.iter().skip(from).take_while(|e| {
+            let n = serde_json::to_vec(e).map_or(0, |v| v.len() + 1);
+            let fits = n <= room;
+            room = room.saturating_sub(n);
+            fits
+        }).cloned().collect();
+        let more = from + page.len() < l.len();
+        let up = top.parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| self.check(p).is_ok());
+        let name = self.places().into_iter().find(|e| Path::new(&e.path).canonicalize().is_ok_and(|p| p == top)).map(|e| e.name);
+        Ok((name.unwrap_or_else(|| top.file_name().unwrap_or_default().to_string_lossy().into_owned()), up, page, more))
+    }
+
+    /// A file the phone wants to have.
+    pub fn open(&self, path: &str) -> Result<(std::fs::File, String, u64), String> {
+        let p = self.check(path)?;
+        let (f, size) = crate::transfer::open(&p)?;
+        Ok((f, crate::transfer::safe(&p.file_name().unwrap_or_default().to_string_lossy()), size))
+    }
+
+    /// A file that may be opened on the laptop from far: nothing that runs.
+    pub fn show(&self, path: &str) -> Result<PathBuf, String> {
+        let p = self.check(path)?;
+        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        match kind(&ext) {
+            "Images" | "Videos" | "Audio" | "Documents" if p.is_file() => Ok(p),
+            _ => Err("I only open films, music, pictures and documents.".into()),
+        }
+    }
+}
+
 /// Files in the user's folders with all these words in their names, newest first. "last screenshot" is the
 /// newest one this program took.
 pub fn find(home: &Path, shots: &Path, words: &str) -> Vec<PathBuf> {
@@ -241,6 +407,41 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_phone_may_see() {
+        let top = std::env::temp_dir().join(format!("linkagent-test-{}-shelf", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (home, drive) = (top.join("home"), top.join("media/STICK"));
+        let root = drive.join("LinkAgent");
+        for d in [home.join("Downloads/Series/S1"), home.join(".ssh"), root.join("data/received"), root.join("keys")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for f in ["home/.ssh/id", "home/Downloads/a.mkv", "home/Downloads/run.sh", "home/Downloads/Series/S1/e1.mkv", "secret"] {
+            std::fs::write(top.join(f), "x").unwrap();
+        }
+        std::fs::write(root.join("data/received/b.jpg"), "x").unwrap();
+        std::os::unix::fs::symlink(top.join("secret"), home.join("Downloads/link")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("Downloads/keys")).unwrap();
+        let s = Shelf { home: home.clone(), root: root.clone(), drives: vec![top.join("media")] };
+        let at = |p: PathBuf| p.to_string_lossy().into_owned();
+        let names = |p: PathBuf, deep| s.list(&at(p), 0, deep).unwrap().2.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(s.list("", 0, false).unwrap().2.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Downloads", "Home", "From the phone", "STICK"]);
+        let mut l = names(home.join("Downloads"), false);
+        assert_eq!(l.remove(0), "Series", "folders first");
+        l.sort();
+        assert_eq!(l, ["a.mkv", "run.sh"], "links that lead elsewhere do not show");
+        assert_eq!(names(home.join("Downloads"), true), ["Series/S1/e1.mkv", "a.mkv", "run.sh"]);
+        assert!(names(drive.clone(), false).is_empty(), "LinkAgent's own folder does not show");
+        for bad in [home.join(".ssh"), home.join("Downloads/keys/id"), home.join("Downloads/../.ssh/id"), root.join("keys"), root.clone(), top.join("secret"), "/etc/passwd".into(), top.join("media")] {
+            assert!(s.check(&at(bad.clone())).is_err(), "{}", bad.display());
+        }
+        assert_eq!(s.open(&at(root.join("data/received/b.jpg"))).unwrap().2, 1);
+        assert!(s.show(&at(home.join("Downloads/a.mkv"))).is_ok() && s.show(&at(home.join("Downloads/run.sh"))).is_err());
+        assert_eq!(s.list(&at(home.join("Downloads/Series")), 0, false).unwrap().1, Some(at(home.join("Downloads"))));
+        assert_eq!(s.list(&at(home), 0, false).unwrap().1, None);
+        std::fs::remove_dir_all(top).unwrap();
+    }
 
     #[test]
     fn sorts_and_undoes() {

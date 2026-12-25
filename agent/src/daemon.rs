@@ -1623,7 +1623,7 @@ impl Phones {
             self.agent.log("jobs", &j.name, ok, &text);
             let state = if ok { State::Done } else { State::Failed };
             let mut buttons = Vec::new();
-            if ok && j.by != "Program" && j.total <= linkagent_core::MAX_FILE && j.total > 0 {
+            if ok && j.by != "Program" && j.total > 0 {
                 buttons.push(button("Send to phone", &format!("send {} to my phone", j.name)));
             }
             if !ok && j.by == "LinkAgent" {
@@ -1900,6 +1900,7 @@ impl Phones {
                 Err(e) => (id, false, e),
             },
             ToLaptop::Drop { id, got } => {
+                self.files.forget(&d.id, &id);
                 if let Some(name) = self.files.take(&d.id, &id) {
                     self.agent.log(&source, &format!("receive {name}"), got, if got { "sent" } else { "declined" });
                 }
@@ -1928,6 +1929,40 @@ impl Phones {
                 }
             },
             _ => unreachable!("only parts of files come here"),
+        };
+        ToPhone::Result { id, ok, msg, ask: None }
+    }
+
+    /// A phone has sent a file in one go.
+    async fn came(&mut self, d: &Device, m: ToLaptop, r: Result<std::path::PathBuf, String>) -> ToPhone {
+        let ToLaptop::Push { id, kind, folder, nth, of, .. } = m else { unreachable!("only files come here") };
+        let (ok, msg) = match r {
+            Err(e) => {
+                self.agent.log(&d.source(), "send a file", false, &e);
+                (false, e)
+            }
+            Ok(p) => {
+                let dir = self.files.dir().to_path_buf();
+                let p = p.strip_prefix(&self.agent.paths.root).unwrap_or(&p).display().to_string();
+                if kind == "photo" {
+                    self.photos = self.files.photos(PHOTOS);
+                    self.chat.touch();
+                } else {
+                    self.agent.log(&d.source(), "send a file", true, &p);
+                }
+                // One notification for all that belong together, with the last one.
+                if kind != "photo" && nth >= of {
+                    let (title, text) = match (of, folder.split('/').next()) {
+                        (..=1, _) => (format!("File from {}", d.name), p.clone()),
+                        (n, Some(f)) if !f.is_empty() => (format!("{n} files from {}", d.name), crate::transfer::place(&dir, "", f).strip_prefix(&self.agent.paths.root).unwrap_or(&dir).display().to_string()),
+                        (n, _) => (format!("{n} files from {}", d.name), "They are in data/received.".into()),
+                    };
+                    if let Err(e) = self.agent.exec.notify(&title, &text, &[], false).await {
+                        eprintln!("{e}");
+                    }
+                }
+                (true, format!("Saved on the laptop as {p}"))
+            }
         };
         ToPhone::Result { id, ok, msg, ask: None }
     }
@@ -2079,6 +2114,10 @@ impl Phones {
             ToLaptop::Sound { .. } | ToLaptop::Hear { .. } | ToLaptop::View { .. } => {
                 return self
                     .reply(back(String::new()), ToPhone::Refused { why: "Sound only goes over the local network.".into() })
+            }
+            // Over the local network they never come this far.
+            ToLaptop::Pull { .. } | ToLaptop::Push { .. } | ToLaptop::Folder { .. } | ToLaptop::Show { .. } => {
+                return self.reply(back(String::new()), ToPhone::Refused { why: "Files only go over the local network.".into() });
             }
             m @ (ToLaptop::Put { .. } | ToLaptop::Get { .. } | ToLaptop::Drop { .. }) => {
                 let m = match letter {
@@ -2756,6 +2795,22 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                     }
                     Msg::Mains => {
                         p.power();
+                        continue;
+                    }
+                    Msg::Pull(d, id, back) => {
+                        let _ = back.send(p.files.pull(&d.id, &id, Zoned::now().timestamp().as_second()));
+                        continue;
+                    }
+                    Msg::Came(d, m, r, back) => {
+                        let _ = back.send(p.came(&d, *m, r).await);
+                        continue;
+                    }
+                    Msg::Show(d, path, back) => {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let r = agent.exec.open(&App::new(name.clone(), vec!["xdg-open".into(), path.to_string_lossy().into_owned()]));
+                        agent.log(&d.source(), &format!("open {name}"), r.is_ok(), r.as_ref().map_or_else(|e| e.as_str(), |_| ""));
+                        let (ok, msg) = r.map_or_else(|e| (false, e), |_| (true, format!("{name} is open on the laptop.")));
+                        let _ = back.send(ToPhone::Result { id: String::new(), ok, msg, ask: None });
                         continue;
                     }
                     Msg::Game(on) => {

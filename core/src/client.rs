@@ -1,6 +1,6 @@
 //! The phone's side of a connection, over a plain blocking socket. The tests use the same code as the app.
 use crate::*;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -121,6 +121,87 @@ impl Conn {
                 ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
                 _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
             }
+        }
+    }
+
+    /// Fetches a file in one go; `m` is a `Pull`. `go` is asked all the time whether to go on. False if it did not.
+    pub fn pull(&mut self, m: &ToLaptop, out: &mut impl Write, go: &dyn Fn() -> bool) -> Result<bool, Error> {
+        let (size, mut at) = match self.ask(m)? {
+            ToPhone::Flow { size, at, .. } => (size, at),
+            ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
+            _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+        };
+        // A hard drive may have to wake up first.
+        self.s.set_read_timeout(Some(Duration::from_secs(30)))?;
+        while at < size {
+            let f = recv(&mut self.s)?;
+            let plain = self.ch.open_raw(&f)?;
+            let Some((&FILE, data)) = plain.split_first() else {
+                return Err(match serde_json::from_slice(&plain)? {
+                    ToPhone::Result { msg, .. } | ToPhone::Refused { why: msg } => Error::Refused(msg),
+                    _ => Error::Format("Unexpected answer from the laptop.".into()),
+                });
+            };
+            at += data.len() as u64;
+            if data.is_empty() || at > size {
+                return Err(Error::Format("The file changed while it was being sent.".into()));
+            }
+            out.write_all(data)?;
+            if !go() {
+                return Ok(false);
+            }
+        }
+        out.flush()?;
+        if let ToLaptop::Pull { id, path, .. } = m {
+            if path.is_empty() {
+                // It was offered, and that is settled now. The file is here even if this gets lost.
+                let _ = self.ask(&ToLaptop::Drop { id: id.clone(), got: true });
+            }
+        }
+        Ok(true)
+    }
+
+    /// Sends a file in one go; `m` is a `Push`. Returns what the laptop says about it, or none if `go` ended it.
+    pub fn push(&mut self, m: &ToLaptop, from: &mut std::fs::File, go: &dyn Fn() -> bool) -> Result<Option<String>, Error> {
+        let (size, mut at) = match self.ask(m)? {
+            ToPhone::Flow { size, at, .. } => (size, at),
+            ToPhone::Result { ok: true, msg, .. } => return Ok(Some(msg)),
+            ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
+            _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+        };
+        // Some apps hand out a pipe, which only goes forward.
+        if from.seek(SeekFrom::Start(at)).is_err() {
+            std::io::copy(&mut (&*from).take(at), &mut std::io::sink())?;
+        }
+        self.s.set_write_timeout(Some(Duration::from_secs(30)))?;
+        let mut plain = vec![FILE; MAX_PLAIN];
+        while at < size {
+            let most = (size - at).min(MAX_PLAIN as u64 - 1) as usize;
+            let mut n = 0;
+            while n < most {
+                match from.read(&mut plain[1 + n..1 + most])? {
+                    0 => return Err(Error::Refused("The file got shorter while it was being sent.".into())),
+                    k => n += k,
+                }
+            }
+            let sealed = self.ch.seal_raw(&plain[..1 + n])?;
+            if let Err(e) = send(&mut self.s, &sealed) {
+                // Perhaps it said why before it closed.
+                return match self.read() {
+                    Ok(ToPhone::Result { msg, .. } | ToPhone::Refused { why: msg }) => Err(Error::Refused(msg)),
+                    _ => Err(e),
+                };
+            }
+            at += n as u64;
+            if !go() {
+                return Ok(None);
+            }
+        }
+        self.s.set_read_timeout(Some(Duration::from_secs(60)))?;
+        match self.read()? {
+            ToPhone::Result { ok: true, msg, .. } => Ok(Some(msg)),
+            ToPhone::Result { msg, .. } | ToPhone::Refused { why: msg } => Err(Error::Refused(msg)),
+            _ => Err(Error::Format("Unexpected answer from the laptop.".into())),
         }
     }
 

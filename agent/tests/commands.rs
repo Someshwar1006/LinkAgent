@@ -4,6 +4,7 @@ use common::*;
 use linkagent_core::client::Conn;
 use linkagent_core::{Ask, Pair, PairCode, ToLaptop, ToPhone};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 struct Phone {
     key: Pair,
@@ -279,4 +280,68 @@ fn files_both_ways() {
     assert_eq!(c.upload("u2", "evil.bin", 0, &mut [].as_slice(), "").unwrap(), "Saved on the laptop as data/received/evil (2).bin");
     assert!(std::fs::read(l.home.join("data/received/evil.bin")).unwrap() == big);
     assert!(c.upload("u3", "x", MAX_FILE + 1, &mut std::io::repeat(0), "").unwrap_err().to_string().contains("limit"));
+}
+
+#[test]
+fn large_files_and_folders() {
+    use linkagent_core::Entry;
+    use std::cell::Cell;
+    let (l, home) = ai_laptop("cmd-large", 1, "");
+    let big: Vec<u8> = (0..5_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    put(&home.join("Videos/Trip/film.mkv"), "");
+    std::fs::write(home.join("Videos/Trip/film.mkv"), &big).unwrap();
+    put(&home.join("Videos/Trip/notes/a.txt"), "hello");
+    put(&home.join("Videos/run.sh"), "echo");
+    let (key, code) = l.paired("Note");
+    let open = || Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let mut c = open();
+    let folder = |c: &mut Conn, path: &str, deep| match c.ask(&ToLaptop::Folder { id: "f".into(), path: path.into(), from: 0, deep }) {
+        Ok(ToPhone::Folder { list, more: false, .. }) => list,
+        r => panic!("{r:?}"),
+    };
+    let find = |l: Vec<Entry>, n: &str| l.into_iter().find(|e| e.name == n).unwrap_or_else(|| panic!("no {n}"));
+    let videos = find(folder(&mut c, "", false), "Videos");
+    let trip = find(folder(&mut c, &videos.path, false), "Trip");
+    assert!(trip.dir && find(folder(&mut c, &videos.path, true), "Trip/notes/a.txt").size == 5);
+    let film = find(folder(&mut c, &trip.path, false), "film.mkv");
+    assert_eq!(film.size, big.len() as u64);
+
+    // From the laptop, in two goes, with the same connection still good for other things.
+    let pull = |at| ToLaptop::Pull { id: "p".into(), path: film.path.clone(), at };
+    let left = Cell::new(20);
+    let mut got = Vec::new();
+    assert!(!open().pull(&pull(0), &mut got, &|| left.replace(left.get() - 1) > 1).unwrap());
+    assert!(got.len() > 1_000_000 && got.len() < big.len());
+    assert!(c.pull(&pull(got.len() as u64), &mut got, &|| true).unwrap() && got == big);
+    let secret = ToLaptop::Pull { id: "p".into(), path: "/etc/passwd".into(), at: 0 };
+    assert!(c.pull(&secret, &mut got, &|| true).unwrap_err().to_string().contains("not open to the phone"));
+
+    // To the laptop: what was there when the connection was lost is not sent again.
+    let from = home.join("from");
+    std::fs::write(&from, &big).unwrap();
+    let push = |id: &str, name: &str, nth, of| ToLaptop::Push { id: id.into(), name: name.into(), folder: "Trip/Day 1".into(), size: big.len() as u64, kind: String::new(), nth, of };
+    let count = Cell::new(0);
+    let id = "aaaabbbb-1";
+    assert!(open().push(&push(id, "x.mkv", 1, 2), &mut std::fs::File::open(&from).unwrap(), &|| count.replace(count.get() + 1) < 39).unwrap().is_none());
+    count.set(0);
+    until("the lost connection is over", || !l.home.join("data/received").join("x").exists());
+    let said = loop {
+        match c.push(&push(id, "x.mkv", 1, 2), &mut std::fs::File::open(&from).unwrap(), &|| count.replace(count.get() + 1) < 1000) {
+            Ok(s) => break s.unwrap(),
+            Err(e) if e.to_string().contains("still busy") => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(said, "Saved on the laptop as data/received/Trip/Day 1/x.mkv");
+    assert!(count.get() < 60, "only the rest was sent, in {} pieces", count.get());
+    assert!(std::fs::read(l.home.join("data/received/Trip/Day 1/x.mkv")).unwrap() == big);
+    assert!(!l.output().contains("2 files from Note"));
+    c.push(&push("aaaabbbb-2", "y.mkv", 2, 2), &mut std::fs::File::open(&from).unwrap(), &|| true).unwrap();
+    assert!(l.output().contains("2 files from Note"), "{}", l.output());
+    assert_eq!(std::fs::read_dir(l.home.join("data/received")).unwrap().count(), 1, "nothing is left over");
+
+    let show = |p: &str| ToLaptop::Show { id: "s".into(), path: p.into() };
+    let r = result(c.ask(&show(&film.path)));
+    assert!(r.0 && r.1.contains("film.mkv is open on the laptop"), "{r:?}");
+    assert!(!result(c.ask(&show(&videos.path))).0 && !result(c.ask(&show(&format!("{}/run.sh", videos.path)))).0);
 }

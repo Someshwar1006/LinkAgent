@@ -116,6 +116,9 @@ Flickable {
                     { name: "See screen", chat: "show my screen", icon: "M3 4h16v10H3ZM8 18h6M11 14v4" },
                     { name: "Games", chat: "list games", icon: "M7 6h8a5 5 0 0 1 5 6l-.500 2a2.500 2.500 0 0 1-4.500 1l-1.500-2h-5L7 15a2.500 2.500 0 0 1-4.500-1L2 12a5 5 0 0 1 5-6ZM7 8.500v3M5.500 10h3M15 10h.010" },
                     { name: "Battery", chat: "battery", icon: "M3 7h14v8H3ZM19.500 10v2M6 10v2" },
+                    { name: "Hotspot", chat: "hotspot on", icon: "M11 13.500v.010M8.170 16.300a4 4 0 1 1 5.660 0M5.340 19.100a8 8 0 1 1 11.320 0" },
+                    { name: "Downloads", chat: "downloads", icon: "M11 3v10M7 9.500l4 4 4-4M4 16v2.500h14V16" },
+                    { name: "Ring phone", chat: "find my phone", icon: "M7 3h8v16H7ZM10 16.500h2M3.500 8v6M18.500 8v6" },
                     { name: "Lock", chat: "lock", icon: "M5 10h12v9H5ZM7.500 10V7a3.500 3.500 0 0 1 7 0v3" },
                     { name: "Sleep", chat: "sleep", icon: "M18.500 13A8 8 0 0 1 9 3.500a8 8 0 1 0 9.500 9.500Z" }
                 ]
@@ -123,6 +126,7 @@ Flickable {
                     id: tile
                     required property var modelData
                     readonly property bool unmute: modelData.name === "Mute" && page.l.muted === true
+                    readonly property bool spot: modelData.name === "Hotspot" && page.link.main?.spot === true
                     width: (tiles.width - 20) / 3
                     height: 78
                     radius: 18
@@ -131,14 +135,14 @@ Flickable {
                     border { width: activeFocus ? 2 : 0; color: Style.accent }
                     Accessible.role: Accessible.Button
                     Accessible.name: title.text
-                    function go() { if (modelData.chat) page.link.say(modelData.chat); else page.link.run(unmute ? "unmute" : modelData.say) }
+                    function go() { if (spot) page.link.say("hotspot off"); else if (modelData.chat) page.link.say(modelData.chat); else page.link.run(unmute ? "unmute" : modelData.say) }
                     Keys.onReturnPressed: go()
                     Keys.onSpacePressed: go()
                     Column {
                         anchors.centerIn: parent
                         spacing: 8
                         Icon { path: tile.modelData.icon; color: Style.accent; anchors.horizontalCenter: parent.horizontalCenter }
-                        Say { id: title; text: tile.unmute ? "Unmute" : tile.modelData.name; font { pixelSize: 14; weight: Font.DemiBold } wrapMode: Text.NoWrap }
+                        Say { id: title; text: tile.unmute ? "Unmute" : tile.spot ? "Hotspot off" : tile.modelData.name; font { pixelSize: 14; weight: Font.DemiBold } wrapMode: Text.NoWrap }
                     }
                     HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: { tile.go(); if (tile.modelData.chat) page.asked() } }

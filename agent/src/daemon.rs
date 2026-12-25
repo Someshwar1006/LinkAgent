@@ -1607,7 +1607,7 @@ impl Phones {
                         let p = self.heard.get(&d.id).map(|h| h.phone.clone()).unwrap_or_default();
                         let asleep = via.is_none() && rope.is_some();
                         let via = via.or(rope.map(|s| if crate::adb::wireless(s) { Via::Wifi } else { Via::Cable }));
-                        serde_json::json!({"name": d.name, "here": via.is_some(), "via": via, "asleep": asleep, "nap": p.nap, "battery": p.battery, "charging": p.charging, "locked": p.locked})
+                        serde_json::json!({"name": d.name, "here": via.is_some(), "via": via, "asleep": asleep, "nap": p.nap, "battery": p.battery, "charging": p.charging, "locked": p.locked, "spot": p.spot})
                     })
                     .collect();
                 let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);

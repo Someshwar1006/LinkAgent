@@ -896,6 +896,12 @@ impl Phones {
             title.clone_from(&name);
         }
         let now = Zoned::now().timestamp().as_second();
+        if let Some(was) = self.inbox.same(&id, &app, &title, &text) {
+            if let Some(n) = self.notes.iter_mut().find(|n| n.device == d.id && n.id == was) {
+                n.id = id;
+            }
+            return Ok(());
+        }
         // One-time codes are for this moment only.
         if code.is_none() {
             self.inbox.take(&id, &app, &name, &title, &text, reply, if at > 0 { at.min(now) } else { now });

@@ -241,6 +241,14 @@ impl Inbox {
         self.kept.talks.push(t);
     }
 
+    /// The same words of the same person under another number: the app on the phone has started again. Says the old number.
+    pub fn same(&mut self, id: &str, app: &str, who: &str, text: &str) -> Option<String> {
+        let text: String = text.chars().take(600).collect();
+        let t = self.kept.talks.iter_mut().rev().find(|t| t.id != id && !t.gone && t.app == app && t.who == who && t.words() == text)?;
+        self.dirty = true;
+        Some(std::mem::replace(&mut t.id, id.into()))
+    }
+
     /// It was read on the phone, or answered. Either way nobody has to be reminded of it.
     pub fn gone(&mut self, id: &str) {
         if let Some(t) = self.kept.talks.iter_mut().find(|t| t.id == id) {

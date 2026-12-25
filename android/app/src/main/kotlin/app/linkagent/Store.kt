@@ -92,15 +92,20 @@ class Store private constructor(c: Context) {
 
     @Synchronized fun entries(): List<Entry> = list.toList()
 
-    @Synchronized fun add(e: Entry) { list.add(e); save() }
+    // Whoever listens takes locks of its own, so it is only told when this one is free again. Otherwise two threads can wait for each other for ever.
+    fun add(e: Entry) { synchronized(this) { list.add(e); keep() }; changed?.invoke() }
 
-    @Synchronized fun clear() { list.removeAll { !it.waiting }; save() }
+    fun clear() { synchronized(this) { list.removeAll { !it.waiting }; keep() }; changed?.invoke() }
 
-    /** Settles a command once. Returns false if it was settled before, so nobody is told twice. */
-    @Synchronized fun settle(id: String, ok: Boolean, answer: String, ask: JSONObject? = null): Entry? {
-        val e = list.find { it.id == id && it.waiting } ?: return null
-        e.ok = ok; e.answer = answer; e.until = 0; e.ask = ask
-        save()
+    /** Settles a command once. Returns null if it was settled before, so nobody is told twice. */
+    fun settle(id: String, ok: Boolean, answer: String, ask: JSONObject? = null): Entry? {
+        val e = synchronized(this) {
+            val e = list.find { it.id == id && it.waiting } ?: return null
+            e.ok = ok; e.answer = answer; e.until = 0; e.ask = ask
+            keep()
+            e
+        }
+        changed?.invoke()
         e.then?.invoke(e)
         return e
     }
@@ -113,7 +118,9 @@ class Store private constructor(c: Context) {
         return true
     }
 
-    @Synchronized fun save() {
+    fun save() { synchronized(this) { keep() }; changed?.invoke() }
+
+    private fun keep() {
         while (list.size > 50) list.removeAt(0)
         val a = JSONArray()
         for (e in list) {
@@ -121,7 +128,6 @@ class Store private constructor(c: Context) {
                 .put("until", e.until).put("offline", e.offline).put("copy", e.copy).put("ask", e.ask))
         }
         p.edit().putString("history", a.toString()).apply()
-        changed?.invoke()
     }
 
     companion object {

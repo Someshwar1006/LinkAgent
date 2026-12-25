@@ -243,13 +243,23 @@ class Talk private constructor(private val context: Context) {
     }
 
     private var saved: JSONObject? = null
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "talk").apply { priority = Thread.MIN_PRIORITY } }
+    private val due = AtomicBoolean()
+
+    /** Written a moment later and away from here, so that nobody waits for the storage while it holds the lock. */
     private fun save(m: JSONObject?) {
         if (m != null) saved = m
+        if (due.compareAndSet(false, true)) writer.execute { Thread.sleep(400); due.set(false); write(synchronized(this) { text() }) }
+    }
+
+    private fun text(): String {
         val o = JSONObject().put("rev", synced).put("lines", JSONArray(raw.values)).put("laptop", saved).put("notices", JSONArray(notices.map {
             JSONObject().put("id", it.id).put("rev", it.rev).put("at", it.at).put("app", it.app).put("title", it.title).put("text", it.text)
         }))
-        runCatching { File(file.path + ".new").let { it.writeText(o.toString()); it.renameTo(file) } }.onFailure { Log.w("LinkAgent", "talk: $it") }
+        return o.toString()
     }
+
+    private fun write(s: String) { runCatching { File(file.path + ".new").let { it.writeText(s); it.renameTo(file) } }.onFailure { Log.w("LinkAgent", "talk: $it") } }
 
     /** How long the laptop may keep an answer back while there is no news, in seconds. In a pocket the phone sleeps meanwhile. */
     fun hold() = when { watchers > 0 -> 25; LinkService.lit(context) -> 60; else -> POCKET }
@@ -280,15 +290,15 @@ class Talk private constructor(private val context: Context) {
     @Synchronized fun clear() { raw.clear(); jobs = emptyList(); after = ""; save(null); store.clear(); rebuild() }
 
     /** Nothing of the laptop stays on a phone that was locked out. */
-    @Synchronized fun forget() { synced = 0; saved = null; laptop = Machine(); notices = emptyList(); unread = 0; store["blue"] = null; store["rems"] = null; clear(); Progress.show(context, this) }
+    @Synchronized fun forget() { synced = 0; saved = null; laptop = Machine(); notices = emptyList(); unread = 0; store["blue"] = null; store["rems"] = null; Told.clear(context); clear(); Progress.show(context, this) }
 
-    @Volatile var watchers = 0
-        private set
+    private val looking = java.util.concurrent.atomic.AtomicInteger()
+    val watchers get() = looking.get()
     private val following = AtomicBoolean()
 
     /** Someone looks, or a download is followed: stay connected. Each call needs one [leave]. */
-    @Synchronized fun watch() { watchers++; if (calm || !here) poke() else follow() }
-    @Synchronized fun leave() { watchers-- }
+    fun watch() { looking.incrementAndGet(); if (calm || !here) poke() else follow() }
+    fun leave() { looking.decrementAndGet() }
 
     @Volatile private var until = 0L
 

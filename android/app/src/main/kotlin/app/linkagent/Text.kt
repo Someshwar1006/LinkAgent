@@ -117,7 +117,7 @@ object Later {
     @Synchronized fun put(c: Context, m: JSONObject) {
         if (m.has("code") && !m.isNull("code")) return
         val now = System.currentTimeMillis() / 1000
-        write(c, (read(c).filter { now - it.getLong("at") < KEEP && it.getString("id") != m.getString("id") } + m.put("at", now)).takeLast(MOST))
+        write(c, (read(c).filter { now - it.getLong("at") < KEEP && it.getString("id") != m.getString("id") } + (if (m.has("at")) m else m.put("at", now))).takeLast(MOST))
     }
 
     /** Read or removed on this phone in the meantime. Payments still count, so only answerable ones are dropped. */

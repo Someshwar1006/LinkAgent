@@ -223,7 +223,7 @@ class AlarmListener : NotificationListenerService() {
     override fun onListenerConnected() {
         it = this
         // If Android stopped this app while an alarm was turned down, the next alarm must be loud again.
-        if (runCatching { activeNotifications.forEach(::onNotificationPosted) }.isSuccess) loud()
+        if (runCatching { activeNotifications.forEach { s -> posted(s, true) } }.isSuccess) loud()
     }
 
     private fun loud() {
@@ -236,10 +236,20 @@ class AlarmListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() { it = null }
 
-    /** What the laptop shows: notification key to its short id there. */
-    private val told = HashMap<String, String>()
+    /** What was written in a conversation: when, and the words. In a group with the name before them. Empty if the app does not say. */
+    private fun said(n: Notification): List<Pair<Long, String>> {
+        @Suppress("DEPRECATION")
+        val l = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
+        val group = n.extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)
+        return Notification.MessagingStyle.Message.getMessagesFromBundleArray(l).mapNotNull { m ->
+            // Without a sender it is the owner's own answer.
+            val who = m.senderPerson?.name?.toString() ?: return@mapNotNull null
+            m.timestamp to (if (group) "$who: " else "") + (m.text ?: "").toString().ifEmpty { "sent something" }
+        }
+    }
 
-    private fun tell(s: StatusBarNotification) {
+    /** With [old] it was already there when this app started, so the laptop only takes note of it. */
+    private fun tell(s: StatusBarNotification, old: Boolean) {
         val store = Store.get(this)
         if (store["notes"] != "1" || store.laptop == null || s.packageName == packageName) return
         val n = s.notification
@@ -247,31 +257,35 @@ class AlarmListener : NotificationListenerService() {
         if (s.isOngoing || n.flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE) != 0 || n.category == Notification.CATEGORY_TRANSPORT) return
         val rank = Ranking()
         if (currentRanking.getRanking(s.key, rank) && (rank.importance < NotificationManager.IMPORTANCE_DEFAULT || rank.isSuspended)) return
-        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty().take(600)
+        val title = (n.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) ?: n.extras.getCharSequence(Notification.EXTRA_TITLE))?.toString().orEmpty().replace(COUNT, "")
+        val was = Told.of(this, s.key)
+        val chat = said(n)
+        // Messengers post every conversation again when one of them has something new. Only words that came since then count.
+        val new = if (was != null) chat.filter { it.first > was.at } else chat.filter { it.first > s.postTime - 60_000 }.ifEmpty { chat.takeLast(1) }
+        if (chat.isNotEmpty() && new.isEmpty()) return
+        val text = if (chat.isNotEmpty()) new.joinToString("\n") { it.second }.takeLast(600)
+            else (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty().take(600)
         if (title.isEmpty() && text.isEmpty()) return
         val again = "$title\n$text"
         // Apps post the same again and again, for example to change an icon.
-        if (last[s.key] == again) return
-        last[s.key] = again
-        if (last.size > 60) last.remove(last.keys.first())
-        val id = told.getOrPut(s.key) { UUID.randomUUID().toString().take(12) }
+        if (chat.isEmpty() && was?.hash == again.hashCode()) return
+        val id = was?.id?.ifEmpty { null } ?: UUID.randomUUID().toString().take(12)
+        Told.put(this, s.key, Told.One(id, again.hashCode(), chat.lastOrNull()?.first ?: s.postTime))
         val name = runCatching { packageManager.run { getApplicationLabel(getApplicationInfo(s.packageName, 0)).toString() } }.getOrDefault(s.packageName)
         val m = JSONObject().put("t", "note").put("id", id).put("app", s.packageName).put("name", name).put("title", title).put("text", text)
-            .put("reply", reply(n) != null).put("code", code(again))
+            .put("reply", reply(n) != null).put("code", if (old) null else code(again))
+        if (old) m.put("at", s.postTime / 1000)
         Laptop.pool.execute {
             if (runCatching { Laptop.get(this).near(m) }.getOrDefault(false)) Talk.get(this).listen(if (reply(n) != null) 600_000 else 120_000)
             else Later.put(this, m)
         }
     }
 
-    private val last = LinkedHashMap<String, String>()
-
     private fun reply(n: Notification) = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
 
     /** From the laptop: an answer to a message, or "I have seen it" if there is no [text]. */
     private fun answered(id: String, text: String?) {
-        val key = told.entries.find { it.value == id }?.key ?: return
+        val key = Told.key(this, id) ?: return
         val s = runCatching { getActiveNotifications(arrayOf(key)) }.getOrNull()?.firstOrNull() ?: return
         if (text == null) return cancelNotification(key)
         val a = reply(s.notification) ?: return
@@ -280,8 +294,10 @@ class AlarmListener : NotificationListenerService() {
         runCatching { a.actionIntent.send(this, 0, i) }.onFailure { Log.w("LinkAgent", "reply: $it") }
     }
 
-    override fun onNotificationPosted(s: StatusBarNotification) {
-        if (Store.get(this)["alarms"] == "0" || !ringing(s)) { tell(s); return onNotificationRemoved(s, true) }
+    override fun onNotificationPosted(s: StatusBarNotification) = posted(s, false)
+
+    private fun posted(s: StatusBarNotification, old: Boolean) {
+        if (Store.get(this)["alarms"] == "0" || !ringing(s)) { tell(s, old); return onNotificationRemoved(s, true) }
         if (s.key in seen) return
         val id = UUID.randomUUID().toString()
         seen[s.key] = id
@@ -316,8 +332,7 @@ class AlarmListener : NotificationListenerService() {
 
     /** With [stays] it only stopped ringing. */
     private fun onNotificationRemoved(s: StatusBarNotification, stays: Boolean) {
-        if (!stays) told.remove(s.key)?.let { id ->
-            last.remove(s.key)
+        if (!stays) Told.gone(this, s.key)?.let { id ->
             Laptop.pool.execute { Later.gone(this, id); runCatching { Laptop.get(this).near(JSONObject().put("t", "gone").put("id", id)) } }
         }
         val id = seen.remove(s.key) ?: return
@@ -345,7 +360,34 @@ class AlarmListener : NotificationListenerService() {
         /** A one-time code in a message, so that the laptop can offer to copy it. */
         fun code(s: String): String? = if (ABOUT.containsMatchIn(s)) CODE.find(s)?.groupValues?.get(1)?.filter { it.isDigit() } else null
 
+        private val COUNT = Regex(" *\\(\\d+ (new )?messages?\\)$")
         private val STOP = Regex("dismiss|stop|turn off|^off$|^end$|^ok$|^done$", RegexOption.IGNORE_CASE)
         private val SNOOZE = Regex("snooze|later", RegexOption.IGNORE_CASE)
     }
+}
+
+/**
+ * What the laptop was told about each notification. Kept over a restart of this app: Android then hands over everything that
+ * is still in the bar, and the laptop would show it all again.
+ */
+object Told {
+    private const val MOST = 150
+    /** Its number on the laptop, empty once it is gone, what it said, and when the newest words in it were written. */
+    class One(val id: String, val hash: Int, val at: Long)
+    private fun p(c: Context) = c.getSharedPreferences("told", Context.MODE_PRIVATE)
+    fun of(c: Context, key: String): One? = p(c).getString(key, null)?.split("|")?.let { One(it[0], it[1].toInt(), it[2].toLong()) }
+
+    fun put(c: Context, key: String, o: One) {
+        val e = p(c).edit().putString(key, "${o.id}|${o.hash}|${o.at}")
+        val all = p(c).all
+        if (all.size > MOST) all.entries.sortedBy { it.value.toString().substringAfterLast('|').toLongOrNull() ?: 0 }.take(20).forEach { e.remove(it.key) }
+        e.apply()
+    }
+
+    fun key(c: Context, id: String): String? = p(c).all.entries.find { it.value.toString().startsWith("$id|") }?.key
+
+    /** Its number, if the laptop knows it. How far the conversation was told stays, because messengers show old words again. */
+    fun gone(c: Context, key: String): String? = of(c, key)?.takeIf { it.id.isNotEmpty() }?.let { put(c, key, One("", 0, it.at)); it.id }
+
+    fun clear(c: Context) = p(c).edit().clear().apply()
 }

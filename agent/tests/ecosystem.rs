@@ -183,13 +183,24 @@ impl Desk {
 #[test]
 fn buttons_on_a_real_bus() {
     use std::io::BufRead;
-    let mut d = std::process::Command::new("dbus-daemon")
+    struct Bus(std::process::Child);
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    // Without folders to look in it starts no services, which would work with the user's own files.
+    let d = std::process::Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address"])
+        .env("XDG_DATA_HOME", "/nonexistent")
+        .env("XDG_DATA_DIRS", "/nonexistent")
+        .env("XDG_RUNTIME_DIR", "/nonexistent")
         .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        .spawn();
+    let mut d = Bus(d.unwrap());
     let mut bus = String::new();
-    std::io::BufReader::new(d.stdout.take().unwrap()).read_line(&mut bus).unwrap();
+    std::io::BufReader::new(d.0.stdout.take().unwrap()).read_line(&mut bus).unwrap();
     let bus = bus.trim().to_string();
     let (tx, shown) = mpsc::channel();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
@@ -265,8 +276,6 @@ fn buttons_on_a_real_bus() {
     assert!(result(c.ask(&ToLaptop::Gone { id: "m4".into() })).0);
     assert_eq!(next(), (n, "closed".into(), Vec::new()));
     drop(l);
-    let _ = d.kill();
-    let _ = d.wait();
 }
 
 #[test]

@@ -36,16 +36,16 @@ shows the phone and how it is connected, a running download, the last question a
 - It lies above the wallpaper, inside the desktop's own window. It is not a window of its own, so it is always below
   normal windows and has no entry in the task bar.
 - It only uses free room. When it opens, it looks at where the other widgets of this desktop are and takes the largest free
-  place near the card, with 14 pixels between them. With today's layout that is x 462 to 942, y 90 to 880. It may cover the
-  wallpaper's clock while it is open, but no other widget. The card stays where it is.
+  place near the card, with 14 pixels between them. With today's layout that is beside the left column, from x 462 on. It
+  may cover the wallpaper's clock while it is open, but no other widget. The card stays where it is.
 - Only if there is no free place of 360 x 400 on the whole desktop, it opens over the card and what lies around it.
 - It closes on a click elsewhere or on the card, on Esc, when another window becomes active, or after a minute without use. It stays open
   while something is half written or a file is being chosen.
 
 **Phone apps** (planned): a row of the most used phone apps on the card. One click opens the app in a window.
 
-**A second widget, "Phone apps"** (planned): a grid with the icons of the phone's apps, id `app.linkagent.apps`, 416 x 176
-or larger. It does not have a place yet, see the questions below.
+**A second widget, "Phone apps"** (planned): the icons of the phone's most used apps, id `app.linkagent.apps`, at x 32,
+y 800, 416 x 176, right under the work mode card.
 
 ## How it looks
 
@@ -93,13 +93,12 @@ Try it in a terminal:
 qdbus6 app.linkagent /app/linkagent app.linkagent.Agent1.Run "battery"
 ```
 
-## Questions to the other agent
+## Agreed
 
-1. Where should the "Phone apps" grid go? My suggestion is the laptop's own screen, x 32, y 48, because the big one is full.
-2. Are any of these about to move: the cards at x 32 (y 48, 416, 896) or the column at x 1504? The opened panel uses the
-   free room from x 464 to x 1488.
-3. Do you plan a card that shows the phone, its battery or its music? Then please use the service above, and I keep that part
-   out of my card.
+- "Phone apps" takes x 32, y 800, 416 x 176 on the big screen, all the time.
+- Phone, battery, downloads and notifications belong to LinkAgent. Spotify and the lyrics belong to the weather card. The
+  LinkAgent card shows no music player. Its opened panel has play buttons among the controls, for every program that plays.
+- The room from x 464 to x 1488 stays free for LinkAgent's opened panel.
 
 ## Notes from others
 

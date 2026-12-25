@@ -73,10 +73,19 @@ fn calls() {
     let l = Laptop::start("calls");
     let (key, code) = l.paired("Note");
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    // As the phone does: while nobody decides it asks again.
+    fn stay(c: &mut Conn, m: &ToLaptop) -> Result<ToPhone, Error> {
+        loop {
+            match c.ask(m) {
+                Ok(ToPhone::Act { act: PhoneAct::Wait, .. }) => {}
+                r => return r,
+            }
+        }
+    }
     let call = |id: &str, kind| ToLaptop::Ringing { id: id.into(), name: "Mum".into(), kind, snooze: false, pause: true };
     assert!(l.cli(&["do", "answer"]).contains("No phone has reported a call"));
     std::thread::scope(|s| {
-        let held = s.spawn(|| c.ask(&call("c1", Kind::Call)));
+        let held = s.spawn(|| stay(&mut c, &call("c1", Kind::Call)));
         until("call shown", || l.output().contains(": Call on Note: Mum"));
         assert!(l.cli(&["do", "stop alarm"]).contains("No phone has reported"), "a call is not an alarm");
         assert!(l.cli(&["do", "answer the call"]).contains("Told the phone to answer"));
@@ -84,7 +93,7 @@ fn calls() {
     });
     c.ask(&ToLaptop::Quiet { id: "c1".into() }).unwrap();
     std::thread::scope(|s| {
-        let held = s.spawn(|| c.ask(&call("c1-on", Kind::Talking)));
+        let held = s.spawn(|| stay(&mut c, &call("c1-on", Kind::Talking)));
         until("talking", || l.output().contains(": On a call, on Note: Mum, since "));
         assert!(l.output().contains("The sound stays on the phone."));
         assert!(l.cli(&["do", "answer"]).contains("No phone has reported a call"));

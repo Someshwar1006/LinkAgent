@@ -20,6 +20,9 @@ use zbus::{interface, message::Type, Connection, MatchRule, MessageStream};
 
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
+const DEVICE: &str = "org.bluez.Device1";
+/// "Audio Source": a device that plays its sound on others.
+const SOURCE: &str = "0000110a-0000-1000-8000-00805f9b34fb";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const PATH: &str = "/app/linkagent/bluetooth";
 /// Small enough that a file does not hold up a short message for long.
@@ -101,11 +104,16 @@ async fn open(shared: &Rc<Shared>, tx: &mpsc::Sender<Msg>) -> zbus::Result<()> {
     }
 }
 
+type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+
+async fn objects(c: &Connection) -> zbus::Result<Objects> {
+    let m = c.call_method(Some(BLUEZ), "/", Some("org.freedesktop.DBus.ObjectManager"), "GetManagedObjects", &()).await?;
+    m.body().deserialize()
+}
+
 /// The first Bluetooth radio and its address.
 async fn adapter(c: &Connection) -> zbus::Result<(OwnedObjectPath, String)> {
-    type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
-    let m = c.call_method(Some(BLUEZ), "/", Some("org.freedesktop.DBus.ObjectManager"), "GetManagedObjects", &()).await?;
-    let all: Objects = m.body().deserialize()?;
+    let all = objects(c).await?;
     let mut found: Vec<_> = all
         .into_iter()
         .filter_map(|(path, mut i)| {
@@ -115,6 +123,43 @@ async fn adapter(c: &Connection) -> zbus::Result<(OwnedObjectPath, String)> {
         .collect();
     found.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     found.into_iter().next().ok_or_else(|| io::Error::other("This laptop has no Bluetooth.").into())
+}
+
+/// Of the paired devices, the one that is the phone: the one with this name, or one that is connected, or any phone.
+fn phone(all: Objects, name: &str) -> Option<(OwnedObjectPath, String)> {
+    let text = |v: Option<&OwnedValue>| v.and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
+    let yes = |v: Option<&OwnedValue>| v.and_then(|v| v.downcast_ref::<bool>().ok()).unwrap_or(false);
+    let l = all.into_iter().filter_map(|(path, i)| {
+        let d = i.get(DEVICE)?;
+        let plays = d.get("UUIDs").and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok()).is_some_and(|l| l.iter().any(|u| u == SOURCE));
+        if !plays || !yes(d.get("Paired")) {
+            return None;
+        }
+        let n = text(d.get("Alias"));
+        // Another laptop can also play music, but it is no phone.
+        let like = (!name.is_empty() && (n == name || text(d.get("Name")) == name), text(d.get("Icon")) == "phone", yes(d.get("Connected")));
+        (like.0 || like.1).then_some((like, path, n))
+    });
+    l.max_by(|a, b| a.0.cmp(&b.0).then(b.1.as_str().cmp(a.1.as_str()))).map(|(_, p, n)| (p, n))
+}
+
+/// Plays the phone's sound here, as a Bluetooth speaker would, or ends that. Android asks nothing for it.
+pub async fn tune(name: &str, on: bool) -> Result<String, String> {
+    let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
+    let c = crate::exec::connect(true).await.map_err(bad)?;
+    let (path, name) = phone(objects(&c).await.map_err(bad)?, name)
+        .ok_or("No phone is paired with this laptop over Bluetooth yet. In the app: Settings, then \"Bluetooth, for when there is no Wi-Fi\".")?;
+    let call = c.call_method(Some(BLUEZ), &path, Some(DEVICE), if on { "ConnectProfile" } else { "DisconnectProfile" }, &(SOURCE,));
+    let r = tokio::time::timeout(Duration::from_secs(15), call).await.map_err(|_| format!("{name} does not answer over Bluetooth."))?;
+    match r {
+        Ok(_) => {}
+        Err(zbus::Error::MethodError(n, ..)) if n.ends_with(".AlreadyConnected") || !on && n.ends_with(".NotConnected") => {}
+        Err(e) => {
+            eprintln!("bluetooth sound: {e}");
+            return Err(format!("{name} is not in reach over Bluetooth, or its Bluetooth is off."));
+        }
+    }
+    Ok(if on { format!("The sound of {name} plays on this laptop.") } else { format!("The sound of {name} is back on the phone.") })
 }
 
 /// Lets a new phone reach the laptop over Bluetooth for three minutes, so that the two can pair. After that, only
@@ -233,6 +278,24 @@ mod tests {
     use tokio::net::TcpListener;
 
     /// Two connections at the same time over one link, and what happens when one of them ends.
+    #[test]
+    fn which_is_the_phone() {
+        let dev = |alias: &str, icon: &str, paired: bool, uuids: &[&str]| {
+            let v = |v: Value<'static>| OwnedValue::try_from(v).unwrap();
+            let l: Vec<String> = uuids.iter().map(|u| u.to_string()).collect();
+            let d = HashMap::from([("Alias".to_string(), v(alias.to_string().into())), ("Icon".into(), v(icon.to_string().into())), ("Paired".into(), v(paired.into())), ("UUIDs".into(), v(l.into()))]);
+            HashMap::from([(DEVICE.to_string(), d)])
+        };
+        let all = || {
+            let l = [("a", dev("My buds", "audio-headset", true, &["0000110b-0000-1000-8000-00805f9b34fb"])), ("b", dev("Old laptop", "computer", true, &[SOURCE])), ("c", dev("Tab", "phone", true, &[SOURCE])), ("d", dev("Note", "phone", true, &[SOURCE])), ("e", dev("Stranger", "phone", false, &[SOURCE]))];
+            l.into_iter().map(|(p, d)| (OwnedObjectPath::try_from(format!("/{p}")).unwrap(), d)).collect::<Objects>()
+        };
+        assert_eq!(phone(all(), "Note").unwrap().1, "Note");
+        assert_eq!(phone(all(), "").unwrap().1, "Tab");
+        assert_eq!(phone(all(), "Old laptop").unwrap().1, "Old laptop");
+        assert!(phone(all().into_iter().filter(|(p, _)| ["/a", "/b", "/e"].contains(&p.as_str())).collect(), "").is_none());
+    }
+
     #[test]
     fn carries_several_connections() {
         let root = std::env::temp_dir().join(format!("linkagent-test-{}-blue", std::process::id()));

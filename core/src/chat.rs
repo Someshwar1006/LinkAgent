@@ -167,6 +167,9 @@ pub struct Laptop {
     /// The laptop's Bluetooth address, for a phone that is near but not on the same network.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub blue: String,
+    /// The picture on its desktop, by name and size, if it is one. The phone asks for it like for any picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paper: Option<(String, u64)>,
 }
 
 /// Something the laptop does without being asked.
@@ -238,7 +241,7 @@ pub struct News {
     pub jobs: Option<Vec<Job>>,
     /// What happens once they are done, such as "Shut down".
     pub after: String,
-    pub laptop: Option<Laptop>,
+    pub laptop: Option<Box<Laptop>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<Order>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -249,6 +252,12 @@ pub struct News {
     /// What was copied on the laptop, for the phone's clipboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip: Option<String>,
+    /// Grows with every change to the notes and lists. The phone asks for them when it is near.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lists: u64,
+    /// The version of the app that the laptop has ready, for a phone with an older one.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub app: u64,
     /// A file waits to be fetched.
     pub files: bool,
     /// Grows with every change to the reminders.
@@ -257,3 +266,7 @@ pub struct News {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub asleep: bool,
 }
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+

@@ -38,6 +38,8 @@ pub struct Program {
     /// 0 plays, 1 is paused, 2 has nothing to play.
     rank: u8,
     browser: bool,
+    /// The page or song on the web, for the phone to go on with.
+    url: Option<String>,
 }
 
 /// One sound that a program makes, see `pactl list sink-inputs`.
@@ -139,6 +141,7 @@ fn read(bus: &str, about: &Map, player: &Map, now: i64) -> Program {
         full,
         rank,
         browser,
+        url: Some(text(&song, "xesam:url")).filter(|u| u.starts_with("https://") || u.starts_with("http://")),
     }
 }
 
@@ -244,6 +247,19 @@ async fn all_of(bus: &Connection, player: &str, interface: &str) -> Option<Map> 
     tokio::time::timeout(QUICK, call).await.ok()?.ok()?.body().deserialize().ok()
 }
 
+/// YouTube takes the place in a video from its address.
+fn at_place(url: &str, at: i64) -> String {
+    let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?']).next()).unwrap_or_default();
+    let tube = matches!(host.trim_start_matches("www.").trim_start_matches("m."), "youtube.com" | "youtu.be" | "music.youtube.com");
+    if !tube || at < 5 {
+        return url.into();
+    }
+    let (page, query) = url.split('#').next().unwrap_or(url).split_once('?').unwrap_or((url, ""));
+    let mut q: Vec<String> = query.split('&').filter(|p| !p.is_empty() && !p.starts_with("t=") && !p.starts_with("start=")).map(String::from).collect();
+    q.push(format!("t={at}s"));
+    format!("{page}?{}", q.join("&"))
+}
+
 impl Exec {
     /// Everything that plays, is paused, or makes a sound.
     pub async fn programs(&self) -> Res<Vec<Program>> {
@@ -265,6 +281,23 @@ impl Exec {
         };
         let (_, sounds) = tokio::join!(heard, pactl(&["--format=json", "list", "sink-inputs"]));
         Ok(merge(players, &pids, streams(&sounds.unwrap_or_default())))
+    }
+
+    /// The page whose video or music plays here, or did last. It is paused, and the address knows the place in it.
+    pub async fn playing_page(&self) -> Option<(String, String)> {
+        if self.dry {
+            return None;
+        }
+        let l = self.programs().await.ok()?;
+        // What plays before what is on hold, and videos before music.
+        let p = l.iter().filter(|p| p.url.is_some()).min_by_key(|p| (p.rank, !p.browser))?;
+        let at = if p.rank == 0 { jiff::Timestamp::now().as_second() - p.show.at } else { p.show.at };
+        if p.rank == 0 {
+            if let Err(e) = self.tell_player(p, "Pause").await {
+                eprintln!("{e}");
+            }
+        }
+        Some((p.show.title.clone(), at_place(p.url.as_deref()?, at)))
     }
 
     async fn tell_player(&self, p: &Program, method: &str) -> Res<()> {
@@ -519,6 +552,15 @@ mod tests {
         assert_eq!((l[2].show.playing, l[2].show.volume, l[2].full), (false, Some(80), Some(100.0)));
         assert_eq!((l[3].show.playing, l[3].bus.as_str()), (true, ""));
         assert!(merge(Vec::new(), &HashMap::new(), streams("not json")).is_empty());
+    }
+
+    #[test]
+    fn the_place_in_a_video() {
+        assert_eq!(at_place("https://www.youtube.com/watch?v=1&t=3s&list=a#x", 95), "https://www.youtube.com/watch?v=1&list=a&t=95s");
+        assert_eq!(at_place("https://youtu.be/1", 60), "https://youtu.be/1?t=60s");
+        assert_eq!(at_place("https://www.youtube.com/watch?v=1", 2), "https://www.youtube.com/watch?v=1");
+        assert_eq!(at_place("https://example.com/film?a=1", 60), "https://example.com/film?a=1");
+        assert_eq!(some().iter().filter_map(|p| p.url.as_deref()).collect::<Vec<_>>(), ["https://open.spotify.com/track/1", "https://www.youtube.com/watch?v=1"]);
     }
 
     #[test]

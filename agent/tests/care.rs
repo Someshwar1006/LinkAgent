@@ -19,11 +19,11 @@ fn switches_quiet_and_ringing() {
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     let n = news(&mut c, 0);
     let on = |n: &News, p: &str| n.auto.as_ref().unwrap().iter().find(|a| a.name == p).unwrap().on;
-    assert!(on(&n, "codes") && n.auto.as_ref().unwrap().len() == 10);
+    assert!(on(&n, "codes") && n.auto.as_ref().unwrap().len() == 11);
     assert!(news(&mut c, n.rev).auto.is_none());
 
     // A code is ready to paste, unless that is switched off.
-    let note = |id: &str, code: &str| ToLaptop::Note { id: id.into(), app: "a.b".into(), name: "Bank".into(), title: "Bank".into(), text: "Your code".into(), reply: false, code: Some(code.into()) };
+    let note = |id: &str, code: &str| ToLaptop::Note { id: id.into(), app: "a.b".into(), name: "Bank".into(), title: "Bank".into(), text: "Your code".into(), reply: false, code: Some(code.into()), at: 0 };
     assert!(result(c.ask(&note("1", "482913"))).0);
     assert!(l.output().contains("Bank: Bank. Code 482913 is copied") && !l.log().contains("482913"), "{}", l.output());
     assert!(l.cli(&["do", "auto codes off"]).contains("Copy one-time codes from the phone to this laptop is off."));

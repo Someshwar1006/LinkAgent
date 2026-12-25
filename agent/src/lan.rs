@@ -86,6 +86,8 @@ pub struct Peer {
 pub type Places = Vec<(String, i32, i32)>;
 
 pub enum Msg {
+    /// What the small AI made of long conversations: with whom, and the sentence.
+    Short(Vec<(String, String)>),
     Call(Request, String, oneshot::Sender<Reply>),
     /// A message from a phone that is near.
     Remote(Device, ToLaptop, Peer, oneshot::Sender<ToPhone>),
@@ -136,6 +138,8 @@ pub enum Msg {
     Mains,
     /// Something was copied on this laptop.
     Copied,
+    /// The picture on the desktop.
+    Paper(Option<(String, u64)>),
     /// Whether a game runs.
     Game(bool),
     /// A phone wants the live screen, or only to be the mouse. The answer is where each monitor stands, or why not.
@@ -551,6 +555,10 @@ impl Shared {
                     let (otx, orx) = oneshot::channel();
                     let _ = tx.send(Msg::Pull(d.clone(), id.clone(), otx)).await;
                     orx.await.map_err(gone)?
+                } else if path == crate::files::APP {
+                    // Android checks that it is signed with the same key as the one that is there.
+                    let f = std::fs::File::open(self.root.join("bin/linkagent.apk")).and_then(|f| f.metadata().map(|m| (f, "linkagent.apk".to_string(), m.len())));
+                    f.map_err(|_| "The laptop has no app to give.".to_string())
                 } else {
                     tokio::task::spawn_blocking(move || shelf.open(&path)).await.map_err(|e| e.to_string())?
                 };

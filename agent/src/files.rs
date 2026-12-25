@@ -180,6 +180,14 @@ pub fn undo(log: &Path) -> Result<String, String> {
     })
 }
 
+/// Instead of a path: the newest LinkAgent for the phone.
+pub const APP: &str = "linkagent:app";
+
+/// The version of that app, as tools/build-app.sh wrote it down.
+pub fn app(root: &Path) -> u64 {
+    std::fs::read_to_string(root.join("bin/linkagent.apk.version")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
 /// Which of the laptop's files a phone may see: the user's own, but nothing hidden, and of LinkAgent itself only what
 /// phones have sent.
 #[derive(Clone)]

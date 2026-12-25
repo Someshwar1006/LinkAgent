@@ -7,7 +7,10 @@ pub mod chat;
 pub mod client;
 mod code;
 pub mod fuzzy;
+pub mod insight;
 pub mod intent;
+pub mod lists;
+pub mod looks;
 pub mod mail;
 pub mod messy;
 pub mod programs;
@@ -423,6 +426,9 @@ pub enum ToLaptop {
         /// A one-time code found in it.
         #[serde(default)]
         code: Option<String>,
+        /// When it came, if that was while the laptop was away. Such a one is only counted, not shown.
+        #[serde(default)]
+        at: i64,
     },
     /// That notification is gone from the phone.
     Gone { id: String },
@@ -430,6 +436,21 @@ pub enum ToLaptop {
     Apps { id: String, first: bool, last: bool, list: Vec<PhoneApp> },
     /// That ringing has ended.
     Quiet { id: String },
+    /// Play the phone's sound on the laptop over Bluetooth, or end that. `name` is what the phone is called there.
+    Tune {
+        id: String,
+        on: bool,
+        #[serde(default)]
+        name: String,
+    },
+    /// Notes and lists that changed on the phone, or none to say hello. Answered with what the laptop has, starting
+    /// with number `from`.
+    Lists {
+        id: String,
+        items: Vec<lists::Item>,
+        #[serde(default)]
+        from: usize,
+    },
     /// Something to show on the laptop, such as how an Act went.
     Said { id: String, text: String },
     /// The offered file arrived, or is not wanted.
@@ -503,6 +524,10 @@ pub enum PhoneAct {
     /// Do not disturb on the phone.
     QuietOn,
     QuietOff,
+    /// Sends `text` to the person whose name is in `ring`, as an SMS.
+    Text,
+    /// Opens the address in `text`.
+    Link,
 }
 
 /// A file the laptop has for a phone.
@@ -570,6 +595,8 @@ pub enum ToPhone {
         list: Vec<Entry>,
         more: bool,
     },
+    /// Notes and lists, including the deleted ones. There may be `more`.
+    Lists { id: String, items: Vec<lists::Item>, more: bool },
     /// A file goes over this connection now, from `at` on.
     Flow {
         id: String,

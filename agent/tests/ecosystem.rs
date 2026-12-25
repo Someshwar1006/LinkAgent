@@ -16,6 +16,7 @@ fn note(id: &str, title: &str, code: Option<&str>) -> ToLaptop {
         text: "Are you <b>there</b>?\nCall me".into(),
         reply: true,
         code: code.map(Into::into),
+        at: 0,
     }
 }
 
@@ -39,6 +40,51 @@ fn notifications() {
     until("closed", || l.output().contains("close notification 1000002"));
     // What people write to each other stays out of the log.
     assert!(!l.log().contains("Mum") && !l.log().contains("482913"));
+}
+
+#[test]
+fn what_messages_say() {
+    let l = Laptop::start("insight");
+    assert!(l.cli(&["do", "what did i miss"]).contains("Switch that on in the app"));
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let mut tell = |id: &str, name: &str, title: &str, text: &str, reply: bool, code: Option<&str>, at: i64| {
+        let m = ToLaptop::Note { id: id.into(), app: "a.b".into(), name: name.into(), title: title.into(), text: text.into(), reply, code: code.map(Into::into), at };
+        assert!(result(c.ask(&m)).0);
+    };
+    tell("a1", "WhatsApp", "Mum", "when will you be home?", true, None, 0);
+    // It came while the laptop was away: it counts, and nothing pops up.
+    tell("a2", "Messages", "VM-HDFCBK", "Rs.450.00 debited from a/c XX1234 to VPA swiggy@icici", false, None, now() - 3600);
+    tell("a3", "Messages", "VM-HDFCBK", "482913 is your OTP", false, Some("482913"), 0);
+    assert!(l.output().contains("the phone: WhatsApp: Mum") && !l.output().contains("Rs.450"));
+    let out = l.cli(&["do", "wat did i mis"]);
+    assert!(out.contains("Waits for your answer:\n• Mum: when will you be home?") && out.contains("Spent: Rs 450, Swiggy") && !out.contains("482913"), "{out}");
+    assert!(l.cli(&["do", "how much did i spend this month"]).contains("Rs 450 in 1 payment"));
+
+    // Texting asks first, and then takes the way that is open.
+    let r = c.ask(&say("text mum I'm late, sorry")).unwrap();
+    let ToPhone::Result { ask: Some(a), msg: q, .. } = r else { panic!("{r:?}") };
+    assert_eq!(q, "Send this to Mum in WhatsApp?\n\u{201c}I'm late, sorry\u{201d}");
+    let (ok, msg) = result(c.ask(&ToLaptop::Pick { id: "p1".into(), ask: a.id, n: Some(0), chat: false }));
+    assert!(ok && msg == "Your phone sends it to Mum in WhatsApp.", "{msg}");
+    let news = |c: &mut Conn| {
+        let m = ToLaptop::Chat { id: "q".into(), since: 0, wait: false, hold: 0, calm: true, phone: Default::default() };
+        let ToPhone::Chat { news, .. } = c.ask(&m).unwrap() else { panic!() };
+        news
+    };
+    let n = news(&mut c);
+    assert!(n.orders.iter().any(|o| o.act == linkagent_core::PhoneAct::Reply && o.ring == "a1" && o.text == "I'm late, sorry"), "{:?}", n.orders);
+    assert!(l.cli(&["do", "who is waiting for a reply"]).contains("Nobody"));
+    // What was answered shows in the conversation, and stays out of the log.
+    let typed = ToLaptop::Do { id: "m1".into(), at: 0, text: "messages from mum".into(), chat: true };
+    assert!(result(c.ask(&typed)).0);
+    assert!(news(&mut c).lines.iter().any(|x| x.text.contains("when will you be home?")));
+    assert!(!l.log().contains("when will you be home") && !l.log().contains("Rs 450"));
+    let r = c.ask(&say("sms ravi kumar: happy birthday")).unwrap();
+    let ToPhone::Result { ask: Some(a), msg: q, .. } = r else { panic!("{r:?}") };
+    assert!(q.starts_with("Send this to ravi kumar as an SMS from your phone?"), "{q}");
+    assert!(result(c.ask(&ToLaptop::Pick { id: "p2".into(), ask: a.id, n: Some(0), chat: false })).0);
+    assert!(news(&mut c).orders.iter().any(|o| o.act == linkagent_core::PhoneAct::Text && o.ring == "ravi kumar" && o.text == "happy birthday"));
 }
 
 #[test]
@@ -342,4 +388,46 @@ fn messy_typing() {
     assert!(tell("use my fone as webcam").contains("open Phone camera"));
     assert!(tell("heyy").contains("What should I do?") && tell("thx bro").contains("Any time"));
     assert!(tell("the weather is nice").contains("I don't know how to do that"));
+}
+
+#[test]
+fn rules_and_lists() {
+    use linkagent_core::lists::Item;
+    let l = Laptop::start("rules");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    assert!(l.cli(&["do", "when my phone starts charging add tea to my shopping list"]).contains("Okay. When your phone starts charging: add tea to my shopping list"));
+    assert!(l.cli(&["do", "when i leave home blorf the wumpus"]).contains("I do not understand \"blorf the wumpus\""));
+    assert!(l.cli(&["do", "every day at 10pm volume 20"]).contains("Every day at 22:00: volume 20"));
+    let mut news = |charging: bool| {
+        let phone = linkagent_core::chat::Phone { battery: Some(50), charging, ..Default::default() };
+        let ToPhone::Chat { news, .. } = c.ask(&ToLaptop::Chat { id: "q".into(), since: 0, wait: false, hold: 0, calm: true, phone }).unwrap() else { panic!() };
+        news
+    };
+    let n = news(false);
+    assert!(n.auto.unwrap().iter().any(|a| a.name == "rule 1" && a.on && a.text.starts_with("When your phone")));
+    assert_eq!(l.cli(&["do", "shopping list"]).trim(), "Shopping list is empty.");
+    let old = n.lists;
+    news(true);
+    until("the rule has run", || l.cli(&["do", "shopping list"]).contains("• tea"));
+    let n = news(true);
+    assert!(n.lists > old && n.lines.iter().any(|x| x.from == "Automation"), "{:?}", n.lines);
+    assert!(l.cli(&["do", "auto rule 1 off"]).contains("is off."));
+    assert!(l.cli(&["do", "delete automation 2"]).contains("Gone."));
+
+    // The phone brings its own entries and takes the laptop's.
+    let mine = Item { id: "p1".into(), list: "shopping".into(), text: "Bread".into(), done: false, gone: false, at: now() * 1000 };
+    let ToPhone::Lists { items, .. } = c.ask(&ToLaptop::Lists { id: "l".into(), items: vec![mine], from: 0 }).unwrap() else { panic!() };
+    let mut names: Vec<_> = items.iter().map(|i| i.text.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Bread", "tea"]);
+    assert!(l.cli(&["do", "take bread off the shopping list"]).contains("Took Bread off shopping list."));
+
+    // A newer app for the phone.
+    let mut got = Vec::new();
+    let pull = ToLaptop::Pull { id: "u".into(), path: "linkagent:app".into(), at: 0 };
+    assert!(c.pull(&pull, &mut got, &|| true).unwrap_err().to_string().contains("no app to give"));
+    std::fs::create_dir_all(l.home.join("bin")).unwrap();
+    std::fs::write(l.home.join("bin/linkagent.apk"), b"PK app").unwrap();
+    assert!(c.pull(&pull, &mut got, &|| true).unwrap() && got == b"PK app");
 }

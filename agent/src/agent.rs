@@ -16,7 +16,7 @@ use crate::routines::{Routines, Said};
 use crate::transfer;
 use jiff::Zoned;
 use linkagent_core::chat::{Button, Card, JobAct};
-use linkagent_core::intent::{Knob, Media, Power};
+use linkagent_core::intent::{Knob, ListAct, Look, Media, Power};
 use linkagent_core::{Ask, PhoneAct};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -92,6 +92,8 @@ pub struct Agent {
     waiting: RefCell<Vec<Waiting>>,
     ai: Ai,
     pub routines: Routines,
+    /// Who can be answered through a notification of the phone, the newest first, and in which app.
+    pub people: RefCell<Vec<(String, String)>>,
 }
 
 /// What only the daemon can finish.
@@ -107,6 +109,16 @@ pub enum Next {
     Auto(Option<(String, bool)>),
     Quiet(Option<i64>),
     Ring,
+    Look(Look),
+    List(ListAct),
+    /// The phone's sound over Bluetooth.
+    Tune(bool),
+    /// Something about what happens by itself, already understood.
+    Rule(crate::triggers::Said),
+    /// The page or video that is open, for the phone.
+    Handoff,
+    /// To whom, and what. The way is found when it is sent.
+    Text(String, String),
     /// The laptop's notifications: read them out, or with true forget them.
     Notices(bool),
     Jobs,
@@ -117,6 +129,8 @@ pub enum Next {
     /// One after the other.
     Many(Vec<Next>),
 }
+
+const COPIED: &str = "clipboard sent";
 
 /// What came of a command.
 pub struct Answer {
@@ -146,9 +160,9 @@ impl Answer {
         self.instead = Some(what);
     }
 
-    /// Not for the conversation's file either.
+    /// Not for the conversation either.
     pub fn private(&self) -> bool {
-        self.instead.is_some()
+        self.instead == Some(COPIED)
     }
 }
 
@@ -187,7 +201,12 @@ send the trip plan to my phone
 find my phone
 movie mode
 volume 40 and pause the music
-what is using memory";
+what is using memory
+what did I miss
+how much did I spend this week
+text mum I'm late
+do not disturb for an hour
+what do you do by yourself";
 
 /// How the source of a command from the conversation begins.
 pub const CHAT: &str = "chat, ";
@@ -242,7 +261,7 @@ impl Agent {
         let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
         let store = RefCell::new(store);
         let routines = Routines::new(paths.root.join("data/routines.json"));
-        Ok(Agent { ai, routines, paths, store, exec: Exec::new(dry), devices, waiting: RefCell::new(Vec::new()) })
+        Ok(Agent { ai, routines, paths, store, exec: Exec::new(dry), devices, waiting: RefCell::new(Vec::new()), people: Default::default() })
     }
 
     fn device_list(&self) -> String {
@@ -291,6 +310,14 @@ impl Agent {
         };
         let (input, intent) = match req {
             Request::Do { text } => {
+                if let Some(s) = crate::triggers::read(&text, &now) {
+                    let bad = match &s {
+                        crate::triggers::Said::Add(_, say) if !self.knows(say, &now) => Some(format!("I do not understand \"{say}\", so I would not know what to do then.")),
+                        _ => None,
+                    };
+                    let res = bad.map_or(Ok(Outcome::Next(Next::Rule(s), String::new())), Err);
+                    return self.answer(res, text, source, &now);
+                }
                 if let Some(said) = self.routines.understand(&text, &now) {
                     let res = self.routine(said, source, &now).await;
                     return self.answer(res, text, source, &now);
@@ -348,6 +375,7 @@ impl Agent {
         // The clipboard often holds passwords, so its text stays out of the log.
         let private = matches!(intent, Intent::Do(Action::ClipboardGet));
         let res = match intent {
+            Intent::Do(Action::Text(who, text)) => self.letter(who, text),
             Intent::Do(a) => match a.confirm() {
                 Some(q) => Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a))),
                 None => match self.run(a.clone(), source, &now).await {
@@ -368,7 +396,7 @@ impl Agent {
             },
         };
         let mut a = self.answer(res, input, source, &now);
-        a.instead = private.then_some("clipboard sent");
+        a.instead = private.then_some(COPIED);
         a
     }
 
@@ -450,7 +478,7 @@ impl Agent {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
                     Ok(Outcome::Show(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::List(_) | Next::Tune(_) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
                         later.push(n);
                         continue;
                     }
@@ -584,6 +612,35 @@ impl Agent {
         }
     }
 
+    /// Whether a sentence is a command as it stands, without guessing.
+    pub fn knows(&self, text: &str, now: &Zoned) -> bool {
+        matches!(self.routines.understand(text, now), Some(Said::Run(..))) || matches!(intent::parse(text, now), Intent::Do(_)) || crate::routines::several(text, now).is_some()
+    }
+
+    /// Asks before a message goes out, with the name and the way it takes.
+    fn letter(&self, who: String, text: String) -> Result<Outcome, String> {
+        let people = self.people.borrow();
+        if who.is_empty() {
+            let Some((who, app)) = people.first() else { return Err("Nobody wrote to you just now. Say to whom, for example \"text mum I'm late\".".into()) };
+            return Ok(Outcome::Ask(format!("Send this to {who} in {app}?\n\u{201c}{text}\u{201d}"), vec!["Yes".into()], Then::Do(Action::Text(who.clone(), text))));
+        }
+        // "text ravi kumar see you": the name may be longer than one word.
+        let whole = format!("{who} {text}").to_lowercase();
+        let longer = people.iter().find(|(n, _)| n.contains(' ') && whole.strip_prefix(&n.to_lowercase()).is_some_and(|r| r.starts_with(' ') && r.len() > 1));
+        if let Some((n, app)) = longer {
+            let words = n.split_whitespace().count() - who.split_whitespace().count();
+            let rest = text.split_whitespace().skip(words).collect::<Vec<_>>().join(" ");
+            return Ok(Outcome::Ask(format!("Send this to {n} in {app}?\n\u{201c}{rest}\u{201d}"), vec!["Yes".into()], Then::Do(Action::Text(n.clone(), rest))));
+        }
+        let low = who.to_lowercase();
+        let fits = |n: &str| n.to_lowercase() == low || n.to_lowercase().split_whitespace().any(|w| w == low);
+        let (who, way) = match people.iter().find(|(n, _)| fits(n)) {
+            Some((n, app)) => (n.clone(), format!("in {app}")),
+            None => (who, "as an SMS from your phone".into()),
+        };
+        Ok(Outcome::Ask(format!("Send this to {who} {way}?\n\u{201c}{text}\u{201d}"), vec!["Yes".into()], Then::Do(Action::Text(who, text))))
+    }
+
     async fn run(&self, a: Action, source: &str, now: &Zoned) -> Result<Outcome, String> {
         if let Action::Open(name) = a {
             return self.open(name).await;
@@ -599,6 +656,11 @@ impl Agent {
             Action::Spot(on) => Next::Spot(on),
             Action::SpotAuto(on) => Next::SpotAuto(on),
             Action::Notices(clear) => Next::Notices(clear),
+            Action::Look(l) => Next::Look(l),
+            Action::Handoff => Next::Handoff,
+            Action::List(l) => Next::List(l),
+            Action::Tune(on) => Next::Tune(on),
+            Action::Text(who, text) => Next::Text(who, text),
             Action::Auto(what) => Next::Auto(what),
             Action::Quiet(secs) => Next::Quiet(secs),
             Action::Ring => Next::Ring,
@@ -714,6 +776,11 @@ impl Agent {
             | Action::Spot(_)
             | Action::SpotAuto(_)
             | Action::Notices(_)
+            | Action::Look(_)
+            | Action::Text(..)
+            | Action::Handoff
+            | Action::List(_)
+            | Action::Tune(_)
             | Action::Auto(_)
             | Action::Quiet(_)
             | Action::Ring

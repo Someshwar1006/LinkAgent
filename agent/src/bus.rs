@@ -13,6 +13,10 @@ pub enum Wish {
     State(u64, oneshot::Sender<String>),
     /// A sentence for the conversation.
     Say(String),
+    /// What it would do with this sentence, if anything, and whether that is certain.
+    Guess(String, oneshot::Sender<Option<(String, bool)>>),
+    /// The same as Say, from somewhere the conversation is not seen, so the answer shows as a notification.
+    Quick(String),
     /// A file for the phones.
     File(std::path::PathBuf),
     /// The answer to a question in it; below zero means no.
@@ -29,6 +33,35 @@ pub enum Wish {
 }
 
 struct Service(mpsc::Sender<Wish>);
+
+/// KDE's search bar: what is typed there can be a sentence for LinkAgent.
+struct Runner(mpsc::Sender<Wish>);
+
+type Hit = (String, String, String, i32, f64, std::collections::HashMap<String, zbus::zvariant::OwnedValue>);
+
+#[interface(name = "org.kde.krunner1")]
+impl Runner {
+    fn actions(&self) -> Vec<(String, String, String)> {
+        Vec::new()
+    }
+
+    #[zbus(name = "Match")]
+    async fn matches(&self, query: String) -> Vec<Hit> {
+        let (tx, rx) = oneshot::channel();
+        if query.len() > 300 || self.0.send(Wish::Guess(query.clone(), tx)).await.is_err() {
+            return Vec::new();
+        }
+        let Ok(Some((say, sure))) = rx.await else { return Vec::new() };
+        let about = zbus::zvariant::Value::from("LinkAgent").try_into();
+        let more = about.map(|v| std::collections::HashMap::from([("subtext".to_string(), v)])).unwrap_or_default();
+        // 100 is KDE's number for a match that is meant exactly.
+        vec![(say.clone(), say, "phone".into(), if sure { 100 } else { 30 }, if sure { 0.95 } else { 0.4 }, more)]
+    }
+
+    async fn run(&self, id: String, _action: String) {
+        let _ = self.0.send(Wish::Quick(id)).await;
+    }
+}
 
 fn gone<E>(_: E) -> fdo::Error {
     fdo::Error::Failed("LinkAgent is stopping.".into())
@@ -104,7 +137,8 @@ pub async fn start(tx: mpsc::Sender<Wish>) -> Option<Connection> {
     };
     let go = async {
         let c = crate::exec::connect(false).await?;
-        c.object_server().at(PATH, Service(tx)).await?;
+        c.object_server().at(PATH, Service(tx.clone())).await?;
+        c.object_server().at("/runner", Runner(tx)).await?;
         c.request_name(name).await?;
         Ok::<_, zbus::Error>(c)
     };

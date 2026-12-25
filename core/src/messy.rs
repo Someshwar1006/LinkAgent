@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// What commands are made of.
-const WORDS: &str = "disturb notifications codes nudges automatic brightness screenshot clipboard reminders reminder remind downloads download downloading volume sound \
+const WORDS: &str = "shopping grocery automations messages parcel parcels package delivery spent spend spending expenses bills waiting reply missed summarize disturb notifications codes nudges automatic brightness screenshot clipboard reminders reminder remind downloads download downloading volume sound \
     battery restart reboot shutdown previous snooze finished finishes done complete laptop computer screen phone music song track \
     video next skip pause play playing resume continue stop cancel open launch start lock mute unmute louder quieter brighter \
     dimmer darker loud bright dark increase decrease raise lower reduce turn switch power sleep suspend undo find where show \
@@ -658,7 +658,7 @@ mod tests {
             "look", "clock", "find my keys", "stop the car", "lock the front door", "clean my screen", "turn off", "turn off the lights",
             "shut down the project", "restart firefox", "play chess", "send my clipboard to the laptop", "stop", "cancel", "keep", "off",
             "the space station", "how much is a car", "what is the weather", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
-            "call me when dinner is done", "shut down when I say so", "how are you", "good morning", "asdfghjkl", "lol", "?!", "",
+            "call me when dinner is done", "shut down when I say so", "how are you", "asdfghjkl", "lol", "?!", "",
             "is the sound of music a good movie", "buy a new battery for the car", "my laptop is old", "next week", "music theory",
             "mute the lights volume", "mute the volume of the tv", "is my phone charging", "the battery of my car is dead", "don't pause the music", "what is running late", "how long is the song",
             "who is calling", "picture of a cat", "turn on the lights", "she keeps on talking", "change my password",

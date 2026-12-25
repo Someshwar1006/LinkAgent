@@ -1,4 +1,7 @@
 //! Deterministic text-to-action parser. No network, no AI.
+use crate::looks::look;
+pub use crate::lists::ListAct;
+pub use crate::looks::{Look, Span};
 use crate::chat::JobAct;
 use crate::fuzzy::{command_word, distance};
 use crate::timeparse::{self, When};
@@ -52,6 +55,16 @@ pub enum Action {
     Quiet(Option<i64>),
     /// Makes a noise so that somebody finds the laptop.
     Ring,
+    /// What the phone's messages and mails are about.
+    Look(Look),
+    /// The phone's sound comes out of the laptop, over Bluetooth.
+    Tune(bool),
+    /// Notes and lists that the laptop and the phone share.
+    List(ListAct),
+    /// Go on with this page or video on the phone.
+    Handoff,
+    /// Send a message to somebody. Without a name it goes to whoever wrote last.
+    Text(String, String),
     /// What programs on the laptop announced, or true to forget it.
     Notices(bool),
     /// How the downloads and other long jobs are going.
@@ -137,7 +150,8 @@ impl Action {
                 | Watch(_)
                 | Screen
                 | Help
-        )
+        ) || matches!(self, Look(l) if l.harmless())
+            || matches!(self, List(ListAct::Show(_) | ListAct::All))
     }
 
     /// Whether it may be done although the sentence had to be guessed. What asks by itself is fine too.
@@ -145,7 +159,7 @@ impl Action {
         use Action::*;
         self.harmless()
             || self.confirm().is_some()
-            || matches!(self, Phone(_) | Lock | Screenshot | SendFile(_) | ClipboardGet | After(None))
+            || matches!(self, Phone(_) | Handoff | Lock | Screenshot | SendFile(_) | ClipboardGet | After(None))
             || matches!(self, Job(JobAct::Pause | JobAct::Resume, _))
     }
 
@@ -167,6 +181,11 @@ impl Action {
             SendFile(_) => "Looking for the file",
             Phone(_) | Spot(_) | SpotAuto(_) => "Calling the phone",
             Notices(_) => "Looking at the notifications",
+            Look(_) => "Looking at your messages",
+            Text(..) => "Sending it",
+            Handoff => "Looking at what is open",
+            List(_) => "Looking at your lists",
+            Tune(_) => "Calling the phone over Bluetooth",
             Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
             Fetch(_) => "Starting the download",
@@ -217,7 +236,9 @@ pub fn understand(input: &str, now: &Zoned) -> Intent {
         _ => return strict,
     }
     match crate::messy::guess(input, now) {
-        Some((_, a, off)) if a.fine_as_a_guess() && off <= 5.0 => Intent::Do(a),
+        Some((_, a, off)) if !matches!(a, Action::Text(..)) && a.fine_as_a_guess() && off <= 5.0 => Intent::Do(a),
+        // A message is only sent in the words that were typed.
+        Some((_, Action::Text(..), _)) => strict,
         Some((say, a, _)) => Intent::Maybe(say, a),
         None => strict,
     }
@@ -257,10 +278,12 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
     let t: Vec<&str> = low.iter().map(String::as_str).collect();
     match t.as_slice() {
         [] => Intent::Unknown,
+        t if crate::looks::handoff(t) => Intent::Do(Action::Handoff),
         ["remind", "me", ..] => remind(&raw[2..], &t[2..], now),
         ["remind", ..] => remind(&raw[1..], &t[1..], now),
         ["set" | "add" | "create" | "make", "a" | "an", "reminder", ..] => remind(&raw[3..], &t[3..], now),
         ["set" | "add" | "create" | "make", "reminder", ..] => remind(&raw[2..], &t[2..], now),
+        t if crate::lists::read(&raw, t).is_some() => crate::lists::read(&raw, t).map_or(Intent::Unknown, |l| Intent::Do(Action::List(l))),
         ["download" | "get" | "fetch", _] | ["download" | "get" | "fetch", _, "on" | "to", ..]
             if raw[1].starts_with("http://") || raw[1].starts_with("https://") =>
         {
@@ -280,6 +303,9 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
             }
         }
         _ => {
+            if let Some(a) = crate::looks::text(&raw, &t) {
+                return Intent::Do(a);
+            }
             // "in 30 min remind me to stretch"
             if let Some(p) = t.windows(2).position(|w| w == ["remind", "me"]) {
                 if let Some(Ok((when, n))) = timeparse::parse(&t[..p], now, true) {
@@ -490,7 +516,7 @@ pub(crate) fn simple(t: &[&str]) -> Intent {
         | ["what", "are", "reminders"] => return Intent::Do(Action::ListReminders),
         _ => {}
     }
-    if let Some(a) = jobs(t).or_else(|| spot(t)).or_else(|| notices(t)).or_else(|| mirror(t)).or_else(|| quiet(t)).or_else(|| auto(t)) {
+    if let Some(a) = jobs(t).or_else(|| spot(t)).or_else(|| notices(t)).or_else(|| mirror(t)).or_else(|| quiet(t)).or_else(|| auto(t)).or_else(|| look(t).map(Action::Look)) {
         return Intent::Do(a);
     }
     if let Some(m) = seek(t) {
@@ -563,7 +589,7 @@ fn spot(t: &[&str]) -> Option<Action> {
 
 /// "auto codes off", "what do you do by yourself"
 fn auto(t: &[&str]) -> Option<Action> {
-    const PARTS: [(&str, &[&str]); 10] = [
+    const PARTS: [(&str, &[&str]); 11] = [
         ("power", &["power", "cut"]),
         ("data", &["data", "downloads", "download"]),
         ("codes", &["codes", "code", "otp", "otps"]),
@@ -573,6 +599,7 @@ fn auto(t: &[&str]) -> Option<Action> {
         ("notices", &["notices", "notifications", "notification"]),
         ("brief", &["brief", "briefing", "overview"]),
         ("nudges", &["nudges", "nudge"]),
+        ("summaries", &["summaries", "summary", "summarize"]),
         ("updates", &["updates", "update"]),
     ];
     let itself = t.iter().any(|w| matches!(*w, "auto" | "automatic" | "automatically" | "automations" | "automation"));
@@ -679,6 +706,15 @@ fn whole(t: &[&str]) -> Option<Action> {
         | ["turn", "off", "alarm"]
         | ["turn", "alarm", "off"] => return Some(Action::Phone(PhoneAct::Stop)),
         ["snooze"] | ["snooze", "alarm"] => return Some(Action::Phone(PhoneAct::Snooze)),
+        ["play" | "put" | "hear" | "stream" | "send" | "connect", "phone" | "phone's" | "phones", "sound" | "audio" | "music" | "media", ..]
+            if t[3..].iter().all(|w| device(w) || matches!(*w, "here" | "on" | "to" | "over" | "through" | "via" | "bluetooth")) =>
+        {
+            return Some(Action::Tune(true));
+        }
+        ["phone" | "phone's" | "phones", "sound" | "audio", rest @ ..] if !rest.is_empty() && rest.iter().all(|w| device(w) || matches!(*w, "here" | "on" | "to" | "off" | "back")) => {
+            return Some(Action::Tune(!rest.contains(&"off") && !rest.contains(&"back")));
+        }
+        ["stop" | "end" | "disconnect", "phone" | "phone's" | "phones", "sound" | "audio" | "music"] => return Some(Action::Tune(false)),
         ["listen", "phone"]
         | ["listen", "phone", "microphone" | "mic"]
         | ["stream", "phone", "microphone" | "mic" | "audio" | "sound"] => {
@@ -924,6 +960,10 @@ mod tests {
             ("answer the call", "Phone(Answer)"),
             ("hang up", "Phone(Reject)"),
             ("listen to my phone", "Phone(Listen)"),
+            ("play my phone's sound on the laptop", "Tune(true)"),
+            ("play my phone audio here", "Tune(true)"),
+            ("phone sound off", "Tune(false)"),
+            ("stop my phone's sound", "Tune(false)"),
             ("stop listening", "Phone(Unlisten)"),
             ("forget chrome", r#"Forget("chrome")"#),
             ("Set brigness at 100", "BrightnessSet(100)"),

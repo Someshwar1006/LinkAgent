@@ -22,6 +22,10 @@ and 250 wake-ups in 3600 seconds. The M9 row shows this per minute. At the end 1
 it never used more than 3.9 MB. The laptop was swapping for part of that hour, which lowers the first figure, so the highest
 one is the fair one to compare. The 24 hours on the phone are not measured yet: `phone-checks.md` says how.
 
+**25 December 2026, with the chat, the widget's service, routines and messy typing:** the agent is 4.79 MB, used 6.3 MB of
+memory shortly after its start without a phone, and answered typed commands in 2 to 9 ms. Its idle hour has not been
+measured again. The app is 4.43 MB, most of the growth being Jetpack Compose.
+
 The Android app is 1.80 MB at M9 (budget: under 8 MB; 1.12 MB at M3, before the time zone data that reminders need). It keeps nothing running in the background; a push or an alarm starts it.
 
 M1 and M2 timed the very first start, which also creates the keys and files. From M3 on that is listed apart: it took

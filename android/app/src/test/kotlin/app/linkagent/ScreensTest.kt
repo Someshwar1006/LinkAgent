@@ -52,17 +52,22 @@ class ScreensTest {
 
     private fun view(f: View.() -> Unit = {}) = app.linkagent.View().apply { paired = true; name = "My laptop"; switches = mapOf(More.NOTES to true, More.CALLS to true) }
 
+    private var warm = 0
+
     private fun shoot(name: String, content: @Composable () -> Unit): Bitmap {
         // Frames only as time goes by. Otherwise an endless animation keeps the computer busy forever.
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         shadowOf(c.packageManager).addActivityIfNotPresent(ComponentName(c, ComponentActivity::class.java))
-        val a = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val made = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val a = made.get()
         a.setContent(content = content)
         // Pictures are drawn on other threads, so real time has to pass as well.
-        repeat(25) { Snapshot.sendApplyNotifications(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(40) }
+        // The first ones take longer, until the computer has warmed up.
+        repeat(if (File("build/screens/$name.png").let { it.delete(); warm++ < 2 }) 120 else 40) { Snapshot.sendApplyNotifications(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(40) }
         val v = a.window.decorView
-        return save(name, v)
+        // Closed afterwards: a page that goes on living would change the example of the next one.
+        return save(name, v).also { made.pause().stop().destroy() }
     }
 
     private fun save(name: String, v: View): Bitmap {

@@ -110,11 +110,12 @@ interface Acts {
     fun hear(what: Hear) {}
     fun mic() {}
     fun share(on: Boolean) {}
+    fun step(s: Step) {}
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Controls", Draw.SLIDERS), DOWNLOADS("Downloads", Draw.DOWN) }
 enum class Page { MAIN, SETTINGS, SOUND, PAIR }
-enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES }
+enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES, LINK }
 
 /** A question in this app's own look. */
 class Ask(val title: String, val text: String = "", val options: List<Pair<String, () -> Unit>>, val strong: Boolean = true, val no: String? = "Cancel", val field: String? = null, val typed: (String) -> Unit = {}, val gone: () -> Unit = {})
@@ -133,6 +134,9 @@ class View {
     var switches by mutableStateOf<Map<More, Boolean>>(emptyMap())
     var locked by mutableStateOf(false)
     var full by mutableStateOf<ImageBitmap?>(null)
+    /** What the user still has to allow, and whether that was put off. */
+    var steps by mutableStateOf<List<Step>>(emptyList())
+    var later by mutableStateOf(false)
 }
 
 @Composable
@@ -191,10 +195,11 @@ fun song(s: String): Pair<String, String> = s.split(" by ", " - ", limit = 2).le
 
 fun wayText(t: Talk): Pair<String, Color> = when (t.way) {
     null -> "Looking for the laptop" to Ink.dim
-    Way.LOCAL -> "Home Wi-Fi" to Ink.good
-    Way.RELAY -> "Away, over the internet" to Ink.good
-    Way.OFFLINE -> "The laptop is asleep or off" to Ink.bad
-    Way.NO_RELAY -> "Not on the laptop's Wi-Fi" to Ink.bad
+    Way.LOCAL -> when (t.via) { Via.CABLE -> "Connected by cable"; Via.BLUE -> "Connected over Bluetooth"; else -> "Connected, same Wi-Fi" } to Ink.good
+    Way.RELAY -> "Connected over the internet" to Ink.good
+    Way.ASLEEP -> "The laptop is asleep" to Ink.dim
+    Way.OFFLINE -> "The laptop is off or has no network" to Ink.bad
+    Way.NO_RELAY -> "The laptop is not near" to Ink.bad
     Way.NO_NETWORK -> "This phone has no connection" to Ink.bad
     Way.REFUSED -> "The laptop no longer knows this phone" to Ink.bad
 }
@@ -215,6 +220,17 @@ private fun ChatPage(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, reverseLayout = true, contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp, 232.dp, 20.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.Bottom)) {
             items(lines.asReversed(), { it.id }) { l -> Box(Modifier.fillMaxWidth().animateItem()) { Bubble(l, t, v, a) } }
+        }
+        if (v.steps.isNotEmpty() && !v.later) Row(
+            Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 10.dp).background(Ink.card, RoundedCornerShape(20.dp)).press("Finish setting up", RoundedCornerShape(20.dp)) { v.page = Page.SETTINGS }.padding(16.dp, 6.dp, 4.dp, 6.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Icon(v.steps[0].icon, color = Ink.accent)
+            Column(Modifier.weight(1f)) {
+                T(if (v.steps.size == 1) "One thing left to switch on" else "${v.steps.size} things left to switch on", size = 15f, weight = 600, lines = 1)
+                T(v.steps.joinToString(", ") { it.short }, size = 13f, color = Ink.dim, lines = 1)
+            }
+            Round(Draw.CLOSE, "Later", back = Color.Transparent, ink = Ink.dim) { v.later = true }
         }
         Chips(t, a)
         Writer(v, a)
@@ -497,13 +513,18 @@ private fun SettingsPage(v: View, a: Acts) = Column(Modifier.fillMaxSize().verti
     val on = v.switches
     @Composable fun Group(name: String) = T(name, Modifier.padding(12.dp, 18.dp, 12.dp, 4.dp).semantics { heading() }, size = 13f, weight = 600, color = Ink.dim)
     Row(Modifier.padding(start = 2.dp)) { Head("Settings", null) { v.page = Page.MAIN } }
+    if (v.steps.isNotEmpty()) {
+        Group("Finish setting up")
+        Column(Modifier.padding(4.dp, 0.dp).background(Ink.card, RoundedCornerShape(22.dp)).padding(4.dp)) { for (s in v.steps) Item(s.icon, s.title, s.text) { a.step(s) } }
+    }
     Group("Together")
+    Item(Draw.LINK, "Always connected", "Finds the laptop by itself, also from your pocket", on[More.LINK] == true) { a.more(More.LINK) }
     Item(Draw.HEAD, "Headphones and sound", "Hear the phone and the laptop at once") { v.page = Page.SOUND }
     Item(Draw.BELL, "Notifications on the laptop", "Read and answer them there. One-time codes get a copy button", on[More.NOTES] == true) { a.more(More.NOTES) }
     Item(Draw.CALL, "Calls on the laptop", "See who calls, answer or reject. Music pauses", on[More.CALLS] == true) { a.more(More.CALLS) }
     Item(Draw.CLOCK, "Alarms on the laptop", "Stop or snooze them there", on[More.ALARMS] == true) { a.more(More.ALARMS) }
     Item(Draw.IMAGE, "New photos on the laptop", "Every new picture shows up in the widget there", on[More.PHOTOS] == true) { a.more(More.PHOTOS) }
-    Item(Draw.SCREEN, "Phone apps without the cable", "They open on the laptop over this Wi-Fi too", on[More.WINDOWS] == true) { a.more(More.WINDOWS) }
+    Item(Draw.SCREEN, "Phone apps without the cable", "They open on the laptop over the Wi-Fi too", on[More.WINDOWS] == true) { a.more(More.WINDOWS) }
     Item(Draw.FILE, "Save files without asking", "What the laptop sends goes straight to Download", on[More.FILE] == true) { a.more(More.FILE) }
     Group("On this phone")
     Item(Draw.CLOCK, "Reminders") { a.more(More.REMINDERS) }

@@ -195,7 +195,7 @@ object Widget {
         val v = RemoteViews(c.packageName, R.layout.home)
         val j = t.jobs.firstOrNull { it.active }
         val m = t.laptop
-        val asleep = t.way == Way.OFFLINE
+        val asleep = t.way == Way.OFFLINE || t.way == Way.ASLEEP
         v.setTextViewText(R.id.name, j?.name ?: m.name.ifEmpty { "LinkAgent" })
         v.setTextViewText(R.id.sub, when {
             j != null -> j.time() ?: j.detail()
@@ -225,7 +225,7 @@ object Widget {
         if (m.getAppWidgetIds(me).isEmpty()) return
         val t = Talk.get(c)
         val j = t.jobs.firstOrNull { it.active }
-        val now = "${j?.name} ${j?.percent} ${j?.time()} ${t.laptop.copy(volume = null, brightness = null)} ${t.way == Way.OFFLINE} ${Scene.hour().toInt()}"
+        val now = "${j?.name} ${j?.percent} ${j?.time()} ${t.laptop.copy(volume = null, brightness = null)} ${t.here} ${Scene.hour().toInt()}"
         if (now == last && !force) return
         last = now
         runCatching { m.updateAppWidget(me, views(c, t)) }.onFailure { Log.w("LinkAgent", "widget: $it") }
@@ -246,7 +246,7 @@ class ScenePaper : WallpaperService() {
         private fun paint() {
             val (w, h) = surfaceHolder.surfaceFrame.let { it.width() to it.height() }
             if (w <= 0 || h <= 0) return
-            val light = if (Talk.get(this@ScenePaper).way == Way.OFFLINE) 0.35f else 0.85f
+            val light = if (Talk.get(this@ScenePaper).way.let { it == Way.OFFLINE || it == Way.ASLEEP }) 0.35f else 0.85f
             val hour = Scene.hour()
             val now = "$w $h $light ${(hour * 12).toInt()}"
             if (now == shown) return

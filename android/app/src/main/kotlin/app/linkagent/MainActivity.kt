@@ -2,10 +2,15 @@ package app.linkagent
 
 import android.Manifest
 import android.app.WallpaperManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.hardware.biometrics.BiometricManager.Authenticators
@@ -55,6 +60,13 @@ class MainActivity : ComponentActivity(), Acts {
         shade()
         setContent { App(talk, view, this) }
         if (saved == null) came(intent)
+        // Only Android itself sends this.
+        registerReceiver(bond, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        unregisterReceiver(bond)
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -191,6 +203,7 @@ class MainActivity : ComponentActivity(), Acts {
             view.pairing = ""
             view.paired = true
             view.page = Page.MAIN
+            LinkService.look(this)
             refresh()
             // Needed from Android 13 on, for progress and late answers.
             if (Build.VERSION.SDK_INT >= 33) allow.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
@@ -260,8 +273,9 @@ class MainActivity : ComponentActivity(), Acts {
             More.PAIR -> { view.pairing = ""; view.page = Page.PAIR }
             More.CLEAR -> ask(Ask("Clear the conversation?", "Only on this phone. The laptop keeps its own.", listOf("Clear" to { talk.clear(); view.page = Page.MAIN })))
             More.FORGET -> ask(Ask("Forget ${store.laptop?.getString("name")}?", getString(R.string.forget_q, store.laptop?.getString("name")), listOf("Forget" to {
-                store.laptop = null; Reminders.get(this).clear(); talk.forget(); SyncJob.schedule(this); view.paired = false; view.name = ""; view.page = Page.MAIN
+                store.laptop = null; Reminders.get(this).clear(); talk.forget(); SyncJob.schedule(this); LinkService.look(this); view.paired = false; view.name = ""; view.page = Page.MAIN
             })))
+            More.LINK -> { flip("link", view.switches[what] != true); LinkService.look(this) }
             More.LOCK -> if (view.locked) unlock { view.locked = false } else unlock { flip("lock", view.switches[what] != true); shade() }
             More.DESK -> ask(Ask("Charger display", "Android shows it by itself while the phone charges, if LinkAgent is chosen as the screen saver.", listOf(
                 "Choose it as screen saver" to { open(Intent(Settings.ACTION_DREAM_SETTINGS)) },
@@ -283,8 +297,55 @@ class MainActivity : ComponentActivity(), Acts {
     /** Android's own switch for reading notifications. */
     private fun access(name: String, title: Int, text: Int) = ask(Ask(getString(title), getString(text), listOf(getString(R.string.open_settings) to {
         store[name] = "1"
-        open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        // Straight to LinkAgent's own switch, where Android has that page.
+        val mine = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+            .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, AlarmListener::class.java).flattenToString())
+        runCatching { startActivity(mine) }.onFailure { open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
     })))
+
+    // ---- What only the user can allow
+
+    override fun step(s: Step) = when (s) {
+        Step.AWAKE -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)
+        Step.BLUE -> blue()
+    }
+
+    private val blueAllowed = registerForActivityResult(RequestMultiplePermissions()) { refresh(); if (Near.get(this).blue.allowed) blue() }
+    private val blueOn = registerForActivityResult(StartActivityForResult()) { if (it.resultCode == RESULT_OK) blue() }
+
+    /** Pairs this phone with the laptop over Bluetooth. Android and the laptop both show a number to compare. */
+    private fun blue() {
+        val b = Near.get(this).blue
+        if (!b.allowed) return blueAllowed.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+        if (b.adapter == null) return toast("This phone has no Bluetooth.")
+        if (b.adapter?.isEnabled != true) return blueOn.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        toast("Look at both screens. They show the same number to confirm.")
+        later({ laptop.blue() }) { (ok, said) ->
+            if (!ok) return@later toast(said)
+            store["blue"] = said
+            if (b.paired) return@later tried()
+            if (runCatching { b.device()?.createBond() }.getOrNull() != true) toast("Android did not start the pairing. Please try again.")
+        }
+    }
+
+    /** Whether it works shows only by doing it. */
+    private fun tried() = later({ val b = Near.get(this).blue; (0 until 3).any { b.again(); b.reach() || run { Thread.sleep(1500); false } } }) { ok ->
+        toast(if (ok) "Bluetooth works. The laptop stays reachable without Wi-Fi." else "Paired, but the laptop did not answer over Bluetooth yet. LinkAgent keeps trying by itself.")
+        refresh()
+    }
+
+    private val bond = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            @Suppress("DEPRECATION")
+            val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+            if (d == null || d.address != store["blue"]) return
+            val now = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, 0)
+            val was = i.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, 0)
+            if (now == BluetoothDevice.BOND_BONDED) tried()
+            else if (now == BluetoothDevice.BOND_NONE && was == BluetoothDevice.BOND_BONDING) toast("The pairing was not confirmed on both sides. Please try again.")
+        }
+    }
 
     private val allow = registerForActivityResult(RequestMultiplePermissions()) { refresh(); PhotoJob.schedule(this) }
 
@@ -294,9 +355,10 @@ class MainActivity : ComponentActivity(), Acts {
             More.CALLS to (store["calls"] != "0" && CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }),
             More.ALARMS to (listening() && store["alarms"] != "0"), More.NOTES to (listening() && store["notes"] == "1"),
             More.WINDOWS to (Apps.mayDebug(this) && store["windows"] == "1"),
-            More.FILE to (store["auto_files"] == "1"), More.LOCK to (store["lock"] == "1"),
+            More.FILE to (store["auto_files"] == "1"), More.LOCK to (store["lock"] == "1"), More.LINK to (store["link"] != "0"),
             More.PHOTOS to (store["photos"] == "1" && CallReceiver.allowed(this, PhotoJob.NEEDED)),
         )
+        view.steps = if (store.laptop == null) emptyList() else Step.entries.filter { it.missing(this) }
         Share.look(this)
     }
 
@@ -402,6 +464,7 @@ class MainActivity : ComponentActivity(), Acts {
         super.onStart()
         if (store["lock"] == "1" && left > 0 && SystemClock.elapsedRealtime() - left > 30_000) view.locked = true
         store.visible = true
+        LinkService.look(this)
         talk.watch()
         laptop.offered = { o -> runOnUiThread { offered(o) } }
         if (view.locked) unlock { view.locked = false }
@@ -419,7 +482,6 @@ class MainActivity : ComponentActivity(), Acts {
         store.visible = false
         talk.leave()
         laptop.offered = null
-        if (!isChangingConfigurations && talk.way == Way.LOCAL) WatchService.start(this)
     }
 
     private fun check() = Laptop.pool.execute {

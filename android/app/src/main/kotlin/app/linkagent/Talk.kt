@@ -5,19 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.RemoteInput
-import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.RemoteViews
 import androidx.compose.runtime.getValue
@@ -91,6 +88,10 @@ class Talk private constructor(private val context: Context) {
     var laptop by mutableStateOf(Machine()); private set
     var way by mutableStateOf<Way?>(null)
     val here get() = way == Way.LOCAL || way == Way.RELAY
+    /** By which way it is reached, if it is near. */
+    var via by mutableStateOf<Via?>(null)
+    /** The laptop said that it goes to sleep, and nothing since. It knocks when it is back. */
+    @Volatile var asleep = false
 
     /** Everything up to this revision is known. Only answers to a request count, because single messages may get lost. */
     private var synced = 0L
@@ -160,11 +161,20 @@ class Talk private constructor(private val context: Context) {
                 jobs = list
                 after = n.optString("after")
             }
-            n.optJSONObject("laptop")?.let { laptop = machine(it) }
+            n.optJSONObject("laptop")?.let {
+                laptop = machine(it)
+                it.optString("blue").ifEmpty { null }?.let { b -> if (store["blue"] != b) store["blue"] = b }
+            }
             if (whole) synced = n.getLong("rev")
             save(n.optJSONObject("laptop"))
         }
+        if (whole) asleep = n.optBoolean("asleep")
         rebuild()
+        // Reminders ring from this phone's own list, so it has to know every change.
+        val rems = n.optLong("reminders").toString()
+        if (whole && rems != "0" && rems != store["rems"]) Laptop.pool.execute {
+            runCatching { Laptop.get(context).sync(true) }.onSuccess { store["rems"] = rems }.onFailure { Log.i("LinkAgent", "reminders later: $it") }
+        }
         for (o in n.optJSONArray("orders").all()) Ringing.act(context, o)
         if (n.optBoolean("files")) Laptop.pool.execute { runCatching { Laptop.get(context).offers() } }
         if (n.has("jobs") && !n.isNull("jobs")) Progress.show(context, this)
@@ -185,13 +195,23 @@ class Talk private constructor(private val context: Context) {
         runCatching { File(file.path + ".new").let { it.writeText(o.toString()); it.renameTo(file) } }.onFailure { Log.w("LinkAgent", "talk: $it") }
     }
 
-    /** Asks for everything newer than what is known. With [wait] the laptop answers when there is something. */
-    fun request(wait: Boolean): JSONObject {
+    /** How long the laptop may keep an answer back while there is no news, in seconds. In a pocket the phone sleeps meanwhile. */
+    fun hold() = when { watchers > 0 -> 25; LinkService.lit(context) -> 60; else -> POCKET }
+
+    /** The laptop only says what matters at once: this phone is in a pocket. */
+    @Volatile var calm = false
+        private set
+
+    /** Asks for everything newer than what is known. The laptop answers when there is something, at the latest after [hold] seconds. */
+    fun request(hold: Int): JSONObject {
         val b = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val phone = JSONObject()
         if (b != null) phone.put("battery", b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / b.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1))
             .put("charging", b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
-        return JSONObject().put("t", "chat").put("id", "s").put("since", synchronized(this) { synced }).put("wait", wait).put("phone", phone)
+        phone.put("locked", LinkService.locked(context)).put("door", LinkService.door)
+        calm = hold == POCKET
+        return JSONObject().put("t", "chat").put("id", "s").put("since", synchronized(this) { synced }).put("wait", hold > 0).put("hold", hold)
+            .put("calm", calm).put("phone", phone)
     }
 
     /** Shows at once what was chosen, before the laptop says so. */
@@ -203,14 +223,14 @@ class Talk private constructor(private val context: Context) {
     @Synchronized fun clear() { raw.clear(); jobs = emptyList(); after = ""; save(null); store.clear(); rebuild() }
 
     /** Nothing of the laptop stays on a phone that was locked out. */
-    @Synchronized fun forget() { synced = 0; saved = null; laptop = Machine(); clear(); Progress.show(context, this) }
+    @Synchronized fun forget() { synced = 0; saved = null; laptop = Machine(); store["blue"] = null; store["rems"] = null; clear(); Progress.show(context, this) }
 
     @Volatile var watchers = 0
         private set
     private val following = AtomicBoolean()
 
     /** Someone looks, or a download is followed: stay connected. Each call needs one [leave]. */
-    @Synchronized fun watch() { watchers++; follow() }
+    @Synchronized fun watch() { watchers++; if (calm || !here) poke() else follow() }
     @Synchronized fun leave() { watchers-- }
 
     @Volatile private var until = 0L
@@ -218,23 +238,51 @@ class Talk private constructor(private val context: Context) {
     /** Stays connected for [ms], to hear quickly what somebody does on the laptop. */
     fun listen(ms: Long) { until = System.currentTimeMillis() + ms; follow() }
 
-    private fun wanted() = watchers > 0 || WatchService.on || System.currentTimeMillis() < until
+    private fun wanted() = watchers > 0 || LinkService.on || System.currentTimeMillis() < until
+
+    private val bell = Object()
+    private var rung = false
+
+    /** Something changed, such as the network: ask the laptop now instead of waiting any longer. */
+    fun poke() = Laptop.pool.execute {
+        synchronized(bell) { rung = true; bell.notifyAll() }
+        Native.ask("cut")
+        follow()
+    }
+
+    /** Waits, unless somebody rings. */
+    private fun nap(ms: Long): Boolean = synchronized(bell) {
+        val end = SystemClock.elapsedRealtime() + ms
+        while (!rung) { val left = end - SystemClock.elapsedRealtime(); if (left <= 0) break; bell.wait(left) }
+        rung.also { rung = false }
+    }
 
     private fun follow() {
         if (!following.compareAndSet(false, true)) return
         Laptop.pool.execute {
             var first = true
-            var pause = 1000L
+            var pause = SHORT
+            var lost = 0L
             try {
                 while (wanted()) {
-                    if (store.laptop == null) { Thread.sleep(500); continue }
-                    val start = System.currentTimeMillis()
+                    if (store.laptop == null) { nap(2000); continue }
+                    val start = SystemClock.elapsedRealtime()
                     val ok = runCatching { Laptop.get(context).follow(first) }.onFailure { Log.w("LinkAgent", "follow: $it") }.getOrDefault(false)
                     first = !ok
-                    pause = if (ok) 1000 else (pause * 2).coerceAtMost(15_000)
-                    // Never in a tight loop, whatever goes wrong.
-                    val took = System.currentTimeMillis() - start
-                    if (!ok) Thread.sleep(pause) else if (took < 150) Thread.sleep(150 - took)
+                    if (ok) {
+                        pause = SHORT
+                        lost = 0
+                        // Never in a tight loop, whatever goes wrong.
+                        val took = SystemClock.elapsedRealtime() - start
+                        if (took < 150) Thread.sleep(150 - took)
+                        continue
+                    }
+                    if (lost == 0L) lost = start
+                    // What a download did minutes ago is no news.
+                    if (start - lost > 120_000) Progress.hide(context)
+                    // A knock, another network or the screen ends the pause at once, so a phone in a pocket need not try often.
+                    val most = when { watchers > 0 -> 5_000L; LinkService.lit(context) -> 30_000L; else -> 300_000L }
+                    if (nap(pause.coerceAtMost(most))) pause = SHORT else pause = (pause * 2).coerceAtMost(most)
                 }
             } finally {
                 following.set(false)
@@ -244,10 +292,12 @@ class Talk private constructor(private val context: Context) {
     }
 
     /** Only for pictures of the screens on the computer. */
-    fun pretend(l: List<Line>, j: List<Job>, m: Machine, then: String, w: Way) { lines = l; jobs = j; laptop = m; after = then; way = w }
+    fun pretend(l: List<Line>, j: List<Job>, m: Machine, then: String, w: Way, v: Via = Via.WIFI) { lines = l; jobs = j; laptop = m; after = then; way = w; via = v }
 
     companion object {
         private const val KEEP = 300
+        private const val POCKET = 240
+        private const val SHORT = 700L
         @Volatile private var it: Talk? = null
         fun get(c: Context): Talk = it ?: synchronized(this) { it ?: Talk(c.applicationContext).also { t -> it = t } }
     }
@@ -298,10 +348,10 @@ object Progress {
 
     fun show(c: Context, t: Talk) {
         val n = note(c, t)
-        if (n == null) c.notes().cancel(ID) else if (!WatchService.on || WatchService.placed) c.notes().notify(ID, n)
+        if (n == null) c.notes().cancel(ID) else c.notes().notify(ID, n)
     }
 
-    fun start(s: Service, n: Notification) = s.startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    fun hide(c: Context) = c.notes().cancel(ID)
 
     /** Something the laptop said while nobody looked. Can be answered right there. */
     fun say(c: Context, l: Line) {
@@ -337,53 +387,6 @@ class ActReceiver : BroadcastReceiver() {
             } finally {
                 done.finish()
             }
-        }
-    }
-}
-
-/**
- * Follows a running download on the same Wi-Fi after the app is left, so that the lock screen stays right without any
- * relay. Starts only from the open app, and ends by itself with the last download.
- */
-class WatchService : Service() {
-    override fun onBind(i: Intent?) = null
-
-    override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
-        val t = Talk.get(this)
-        val n = Progress.note(this, t)
-        if (n == null || i == null) { stopSelf(); return START_NOT_STICKY }
-        on = true
-        runCatching { Progress.start(this, n); placed = true }.onFailure { Log.w("LinkAgent", "watch: $it"); on = false; stopSelf(); return START_NOT_STICKY }
-        t.watch(); t.leave()
-        val h = Handler(Looper.getMainLooper())
-        h.post(object : Runnable {
-            var lost = 0
-            override fun run() {
-                if (!on) return
-                lost = if (t.here) 0 else lost + 1
-                // Gone from this Wi-Fi: with a relay the pushes go on from here.
-                if (t.jobs.none { it.active } || lost > 12) end() else h.postDelayed(this, 5000)
-            }
-        })
-        return START_NOT_STICKY
-    }
-
-    private fun end() {
-        on = false; placed = false
-        stopForeground(STOP_FOREGROUND_DETACH)
-        Progress.show(this, Talk.get(this))
-        stopSelf()
-    }
-
-    override fun onTimeout(startId: Int, type: Int) = end()
-    override fun onDestroy() { on = false; placed = false }
-
-    companion object {
-        @Volatile var on = false
-        @Volatile var placed = false
-        fun start(c: Context) {
-            if (on || Talk.get(c).jobs.none { it.phase == "running" }) return
-            runCatching { c.startForegroundService(Intent(c, WatchService::class.java)) }.onFailure { Log.w("LinkAgent", "watch: $it") }
         }
     }
 }

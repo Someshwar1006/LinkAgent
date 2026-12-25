@@ -3,7 +3,8 @@
 use jiff::{tz::TimeZone, Zoned};
 use jni::objects::{JClass, JString};
 use jni::EnvUnowned;
-use linkagent_core::client::{dial, pair, Conn};
+use linkagent_core::client::{dial, pair};
+use reach::To;
 use linkagent_core::intent::{self, Action, Intent};
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::Reminder;
@@ -12,13 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// Without this a lost network goes unnoticed for minutes, because sound is small and fits into the send buffer.
-fn give_up_after(s: &std::net::TcpStream, ms: libc::c_uint) {
-    use std::os::fd::AsRawFd;
-    let size = std::mem::size_of_val(&ms) as libc::socklen_t;
-    // SAFETY: a valid socket, and a pointer to a value of the size given.
-    unsafe { libc::setsockopt(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, (&raw const ms).cast(), size) };
-}
+mod reach;
 
 const DIAL: Duration = Duration::from_millis(1500);
 
@@ -42,20 +37,22 @@ enum Op {
     Ask {
         key: String,
         laptop: String,
-        addrs: Vec<String>,
-        port: u16,
+        to: Vec<To>,
         id: Option<String>,
         at: Option<i64>,
         text: Option<String>,
         /// Any other message, instead of `text`.
         msg: Option<ToLaptop>,
+        /// Seconds until an answer has to be there.
+        patience: Option<u64>,
     },
+    /// Ends the wait for news, so that the phone can ask again in another way.
+    Cut,
     /// Fetches an offered file into `path`.
     Get {
         key: String,
         laptop: String,
-        addrs: Vec<String>,
-        port: u16,
+        to: Vec<To>,
         id: String,
         size: u64,
         path: String,
@@ -64,8 +61,7 @@ enum Op {
     Put {
         key: String,
         laptop: String,
-        addrs: Vec<String>,
-        port: u16,
+        to: Vec<To>,
         id: String,
         name: String,
         path: String,
@@ -76,8 +72,7 @@ enum Op {
     Hear {
         key: String,
         laptop: String,
-        addrs: Vec<String>,
-        port: u16,
+        to: Vec<To>,
         id: String,
         fd: i32,
     },
@@ -85,8 +80,7 @@ enum Op {
     Stream {
         key: String,
         laptop: String,
-        addrs: Vec<String>,
-        port: u16,
+        to: Vec<To>,
         id: String,
         name: String,
         channels: u8,
@@ -180,20 +174,19 @@ fn run(op: Op) -> Result<Value, Error> {
                 Err(_) => state("refused", "The laptop did not accept this code. Show a new one and scan again."),
             }
         }
-        Op::Ask { key, laptop, addrs, port, id, at, text, msg } => {
+        Op::Cut => {
+            reach::cut();
+            state("done", "")
+        }
+        Op::Ask { key, laptop, to, id, at, text, msg, patience } => {
             let (key, laptop) = (unhex(&key)?, unhex(&laptop)?);
-            let s = match dial(&addrs, port, DIAL) {
-                Ok(s) => s,
-                Err(e) => return Ok(state("unreachable", e)),
-            };
-            let addr = s.peer_addr()?.ip().to_string();
-            // A failed handshake also means "somebody else lives at this address now".
-            let mut c = match Conn::open(s, &key, &laptop) {
-                Ok(c) => c,
-                Err(e) => return Ok(state("unreachable", e)),
-            };
             let m = command(id.unwrap_or_default(), at.unwrap_or_default(), text, msg);
-            match c.ask(&m) {
+            let (r, addr) = match reach::ask(&key, &laptop, &to, &m, Duration::from_secs(patience.unwrap_or(20))) {
+                reach::Got::Answer(r, at) => (r, at),
+                reach::Got::Nobody(e) => return Ok(state("unreachable", e)),
+                reach::Got::Cut => return Ok(state("cut", "")),
+            };
+            match r.map(|r| *r) {
                 Ok(ToPhone::Result { ok, msg, ask, .. }) => {
                     json!({"state": "done", "ok": ok, "msg": msg, "ask": ask, "addr": addr})
                 }
@@ -209,37 +202,37 @@ fn run(op: Op) -> Result<Value, Error> {
                 Err(_) => state("unsure", "Sent, but the connection dropped before the laptop answered. It may have run."),
             }
         }
-        Op::Get { key, laptop, addrs, port, id, size, path } => {
-            let mut c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+        Op::Get { key, laptop, to, id, size, path } => {
+            let (mut c, _) = reach::open(&unhex(&key)?, &unhex(&laptop)?, &to)?;
             c.fetch(&id, size, &mut std::io::BufWriter::new(std::fs::File::create(path)?))?;
             state("done", "")
         }
-        Op::Put { key, laptop, addrs, port, id, name, path, kind } => {
+        Op::Put { key, laptop, to, id, name, path, kind } => {
             let mut f = std::fs::File::open(path)?;
             let size = f.metadata()?.len();
-            let mut c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+            let (mut c, _) = reach::open(&unhex(&key)?, &unhex(&laptop)?, &to)?;
             state("done", c.upload(&id, &name, size, &mut f, &kind)?)
         }
-        Op::Hear { key, laptop, addrs, port, id, fd } => {
+        Op::Hear { key, laptop, to: ways, id, fd } => {
             use std::os::fd::FromRawFd;
             if fd < 3 {
                 return Err(Error::Format("Bad pipe.".into()));
             }
             // SAFETY: the app detached this descriptor and gave it to us; nothing else closes it.
             let mut to = unsafe { std::fs::File::from_raw_fd(fd) };
-            let c = Conn::open(dial(&addrs, port, DIAL)?, &unhex(&key)?, &unhex(&laptop)?)?;
+            let (c, _) = reach::open(&unhex(&key)?, &unhex(&laptop)?, &ways)?;
             state("done", c.hear(&id, &mut to)?.unwrap_or_default())
         }
-        Op::Stream { key, laptop, addrs, port, id, name, channels, fd } => {
+        Op::Stream { key, laptop, to, id, name, channels, fd } => {
             use std::os::fd::FromRawFd;
             if fd < 3 {
                 return Err(Error::Format("Bad pipe.".into()));
             }
             // SAFETY: the app detached this descriptor and gave it to us; nothing else closes it.
             let mut from = unsafe { std::fs::File::from_raw_fd(fd) };
-            let s = dial(&addrs, port, DIAL)?;
-            give_up_after(&s, 5000);
-            let c = Conn::open(s, &unhex(&key)?, &unhex(&laptop)?)?;
+            let (c, _) = reach::open(&unhex(&key)?, &unhex(&laptop)?, &to)?;
+            // Without this a lost network goes unnoticed for minutes, because sound is small and fits into the buffer.
+            reach::give_up_after(c.stream_ref(), 5000);
             state("done", c.stream(&id, &name, channels, &mut from)?.unwrap_or_default())
         }
         Op::Seal { key, laptop, id, at, ttl, text, msg } => {
@@ -315,7 +308,7 @@ mod tests {
         assert_eq!(v("nonsense")["state"], "error");
         assert_eq!(v(r#"{"op":"code","code":"https://example.com"}"#)["msg"], "That is not a LinkAgent pairing code.");
         let k = hex(&linkagent_core::random());
-        let ask = json!({"op": "ask", "key": k, "laptop": k, "addrs": ["127.0.0.1"], "port": 1, "text": "lock"});
+        let ask = json!({"op": "ask", "key": k, "laptop": k, "to": [{"at": "127.0.0.1:1"}], "text": "lock"});
         assert_eq!(v(&ask.to_string())["state"], "unreachable");
     }
 

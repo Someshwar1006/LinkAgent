@@ -4,10 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -19,21 +15,20 @@ import java.io.File
 import java.io.IOException
 import java.util.Collections
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
-enum class Way { LOCAL, RELAY, OFFLINE, NO_RELAY, NO_NETWORK, REFUSED }
+/** [LOCAL] is any way that needs no internet: the same network, the cable or Bluetooth. */
+enum class Way { LOCAL, RELAY, ASLEEP, OFFLINE, NO_RELAY, NO_NETWORK, REFUSED }
 
 /**
- * Talks to the laptop: directly on the same Wi-Fi, otherwise through the relay.
- * Nothing stays open in the background, so it does not drain the battery.
+ * Talks to the laptop: straight if it is near in any way, see [Near], otherwise through the relay.
  */
 class Laptop private constructor(private val context: Context) {
     private val store = Store.get(context)
     private val relay = Relay(store)
     private val reminders = Reminders.get(context)
+    private val roads = Near.get(context)
 
     /** Set by the screen while it is visible: told about a file the laptop offers {id, name, size}. */
     @Volatile var offered: ((JSONObject) -> Unit)? = null
@@ -45,10 +40,15 @@ class Laptop private constructor(private val context: Context) {
     private fun hasRelay() = store.laptop?.optJSONObject("relay") != null
     private val talk get() = Talk.get(context)
     private fun said(w: Way) = w.also {
+        talk.via = roads.via
         talk.way = it
         // A phone that was locked out, perhaps because it was lost, must not go on showing anything.
         if (w == Way.REFUSED) { reminders.clear(); talk.forget() }
+        LinkService.show(context)
     }
+
+    /** Why nothing gets through without a relay. */
+    private fun gone() = if (talk.asleep) Way.ASLEEP else if (roads.home()) Way.OFFLINE else Way.NO_RELAY
 
     /** Pairs from the text of a QR code. Returns an error message, or null when paired. */
     fun pair(code: String, phoneName: String): String? {
@@ -57,7 +57,7 @@ class Laptop private constructor(private val context: Context) {
         val key = store.key()
         var r = Native.ask("pair", "code" to code, "key" to key, "name" to phoneName)
         if (r.getString("state") == "unreachable") {
-            find(c.getString("id"))?.let { (addr, port) ->
+            roads.find(c.getString("id"))?.let { (addr, port) ->
                 r = Native.ask("pair", "code" to code, "key" to key, "name" to phoneName, "addrs" to JSONArray().put(addr), "port" to port)
             }
         }
@@ -78,27 +78,21 @@ class Laptop private constructor(private val context: Context) {
         }
     }
 
-    private fun onLocalNetwork(): Boolean {
-        val m = context.getSystemService(ConnectivityManager::class.java)
-        val c = m.getNetworkCapabilities(m.activeNetwork) ?: return false
-        return c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-    }
-
-    /** Straight to the laptop. "unreachable" means nothing was sent. [search] also looks for a new address. */
-    private fun direct(id: String, text: String?, search: Boolean, msg: JSONObject? = null): JSONObject {
+    /**
+     * Straight to the laptop, in the first way that works. "unreachable" means nothing was sent. [search] also tries what
+     * takes a while: asking the network where it is, and Bluetooth.
+     */
+    private fun direct(id: String, text: String?, search: Boolean, msg: JSONObject? = null, patience: Int = 20): JSONObject {
         val l = store.laptop ?: return JSONObject().put("state", "refused").put("msg", "No laptop is paired.")
-        fun send(addrs: JSONArray, port: Int) = Native.ask(
-            "ask", "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to addrs, "port" to port,
+        fun send() = Native.ask(
+            "ask", "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), "patience" to patience,
             "id" to id, "at" to System.currentTimeMillis() / 1000, "text" to text, "msg" to msg,
         )
-        var r = send(l.getJSONArray("addrs"), l.getInt("port"))
-        if (r.getString("state") == "unreachable" && search) {
-            val (addr, port) = find(l.getString("id")) ?: return r
-            r = send(JSONArray().put(addr), port)
-            if (r.getString("state") == "done") store.laptop = l.put("addrs", JSONArray().put(addr)).put("port", port)
-        }
+        var r = send()
+        if (r.getString("state") == "unreachable" && search && roads.search()) r = send()
+        if (r.has("addr")) { roads.took(r.getString("addr")); talk.asleep = false }
         if (r.getString("state") == "done" && r.has("name")) {
-            store.laptop = l.put("relay", r.optJSONObject("relay")).put("name", r.getString("name"))
+            store.laptop = (store.laptop ?: return r).put("relay", r.optJSONObject("relay")).put("name", r.getString("name"))
             status = r.optString("status")
             r.optJSONArray("offers")?.let { a ->
                 for (i in 0 until a.length()) a.getJSONObject(i).let { if (it.getBoolean("ready") || store["auto_files"] == "1") fetch(it) else offered?.invoke(it) }
@@ -109,21 +103,17 @@ class Laptop private constructor(private val context: Context) {
 
     /** How the laptop can be reached right now. */
     fun check(): Way {
-        val local = onLocalNetwork()
-        if (local) {
-            val r = direct("", null, !hasRelay())
-            when (r.getString("state")) {
-                "done" -> return said(Way.LOCAL).also {
-                    runCatching { if (hasRelay()) collect(0, false) }
-                    runCatching { sync(true) }
-                }
-                "refused" -> return said(Way.REFUSED)
+        when (direct("", null, !hasRelay()).getString("state")) {
+            "done" -> return said(Way.LOCAL).also {
+                runCatching { if (hasRelay()) collect(0, false) }
+                runCatching { sync(true) }
             }
+            "refused" -> return said(Way.REFUSED)
         }
-        if (!hasRelay()) return said(Way.NO_RELAY)
+        if (!hasRelay()) return said(gone())
         // On Wi-Fi also ask for the laptop's current address, so the direct way works again next time.
         return try {
-            said(if (collect(0, letter = if (local) seal("", null) else null)) Way.RELAY else Way.OFFLINE).also { runCatching { sync() } }
+            said(if (collect(0, letter = if (roads.any()) seal("", null) else null)) Way.RELAY else Way.OFFLINE).also { runCatching { sync() } }
         } catch (e: Relay.Refused) {
             said(Way.REFUSED)
         } catch (e: IOException) {
@@ -147,19 +137,17 @@ class Laptop private constructor(private val context: Context) {
         val todo = unsent()
         val ask = JSONObject().put("t", "sync").put("id", "")
         if (todo.isEmpty() && !fetch && !reminders.stale) return
-        if (onLocalNetwork()) {
-            // On this Wi-Fi the answer to each change comes back at once, and the new list right after.
-            for ((id, m) in todo + ("" to ask)) {
-                val r = direct(id, null, !hasRelay() && id == todo.firstOrNull()?.first, m)
-                when (r.getString("state")) {
-                    "done" -> r.optJSONObject("reminders")?.let(reminders::update) ?: reminders.settled(id, r.getBoolean("ok"))
-                    "refused" -> { said(Way.REFUSED); return }
-                    else -> break
-                }
-                if (m === ask) return
+        // Near the laptop the answer to each change comes back at once, and the new list right after.
+        for ((id, m) in todo + ("" to ask)) {
+            val r = direct(id, null, !hasRelay() && id == todo.firstOrNull()?.first, m)
+            when (r.getString("state")) {
+                "done" -> r.optJSONObject("reminders")?.let(reminders::update) ?: reminders.settled(id, r.getBoolean("ok"))
+                "refused" -> { said(Way.REFUSED); return }
+                else -> break
             }
+            if (m === ask) return
         }
-        if (!hasRelay()) throw IOException("The laptop is not on this network.")
+        if (!hasRelay()) throw IOException("The laptop is not near.")
         try {
             for ((id, m) in unsent()) {
                 collect(0, letter = seal(id, null, m, SYNC_TTL), ttl = SYNC_TTL)
@@ -179,27 +167,31 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** Looks for files the laptop has for this phone. */
-    fun offers() { if (onLocalNetwork()) direct("", null, false) }
+    fun offers() { direct("", null, false) }
 
     /**
      * Fetches news of the conversation and of downloads. The [first] time it asks for everything new; after that it waits
      * until there is something. Returns false if the laptop was not reached.
      */
     fun follow(first: Boolean): Boolean {
-        val m = talk.request(!first)
-        if (onLocalNetwork()) {
-            val r = direct("", null, first && !hasRelay(), m)
-            when (r.getString("state")) {
-                "done" -> {
-                    r.optJSONObject("chat")?.let { talk.take(it, true) }
-                    // Once in a while there is also mail that was sent while this phone was away.
-                    said(Way.LOCAL)
-                    return true
-                }
-                "refused" -> { said(Way.REFUSED); return false }
+        val hold = if (first) 0 else talk.hold()
+        val m = talk.request(hold)
+        val r = direct("", null, first, m, hold + 20)
+        when (r.getString("state")) {
+            "done" -> {
+                // Time to say the next word before the phone goes back to sleep.
+                LinkService.awake(context)
+                r.optJSONObject("chat")?.let { talk.take(it, true) }
+                said(if (talk.asleep) Way.ASLEEP else Way.LOCAL)
+                return !talk.asleep
             }
+            // Somebody wants to know more, or sooner. Nothing is wrong.
+            "cut" -> return true
+            // The laptop went away in the middle. Where it went shows with the next try.
+            "unsure" -> return false
+            "refused" -> { said(Way.REFUSED); return false }
         }
-        if (!hasRelay()) { said(if (onLocalNetwork()) Way.OFFLINE else Way.NO_RELAY); return false }
+        if (!hasRelay()) { said(gone()); return false }
         return try {
             val online = if (first) collect(3, letter = seal("s", null, m)) else collect(25)
             said(if (online) Way.RELAY else Way.OFFLINE)
@@ -214,7 +206,7 @@ class Laptop private constructor(private val context: Context) {
     /** A message that does not belong into the conversation, such as from a slider. Returns the answer if there is one at once. */
     fun quiet(m: JSONObject): JSONObject? {
         val id = m.optString("id")
-        if (onLocalNetwork()) direct(id, null, false, m).let { if (it.getString("state") != "unreachable") return it }
+        direct(id, null, false, m).let { if (it.getString("state") != "unreachable") return it }
         if (hasRelay()) runCatching { collect(0, false, seal(id, null, m)) }.onFailure { Log.w("LinkAgent", "quiet: $it") }
         return null
     }
@@ -234,7 +226,7 @@ class Laptop private constructor(private val context: Context) {
             while (at < size) {
                 val id = UUID.randomUUID().toString()
                 val m = JSONObject().put("t", "picture").put("id", id).put("name", name).put("at", at)
-                var data = if (onLocalNetwork()) direct(id, null, false, m).optString("data").ifEmpty { null } else null
+                var data = direct(id, null, false, m).optString("data").ifEmpty { null }
                 if (data == null && hasRelay()) {
                     collect(5, false, seal(id, null, m))
                     for (i in 0 until 4) { data = parts.remove(id); if (data != null) break; collect(5, false) }
@@ -332,11 +324,10 @@ class Laptop private constructor(private val context: Context) {
             }
             return true
         }
-        val local = onLocalNetwork()
-        if (local && tryDirect(!hasRelay())) return
+        if (tryDirect(!hasRelay())) return
         if (!hasRelay()) {
-            said(Way.NO_RELAY)
-            store.settle(e.id, false, unsure ?: "Not sent. The laptop is not reachable.")
+            said(gone())
+            store.settle(e.id, false, unsure ?: if (talk.asleep) "Not sent. The laptop is asleep." else "Not sent. The laptop is not reachable.")
             return
         }
         try {
@@ -355,8 +346,8 @@ class Laptop private constructor(private val context: Context) {
         } catch (x: Relay.Unsure) {
             // The answer comes with the next mail.
         } catch (x: IOException) {
-            // No internet. The laptop may still be on this Wi-Fi under a new address.
-            if (local && tryDirect(true)) return
+            // No internet. The laptop may still be near, under a new address or over Bluetooth.
+            if (tryDirect(true)) return
             said(Way.NO_NETWORK)
             store.settle(e.id, false, unsure ?: "Not sent. This phone has no connection to the laptop or the relay.")
         }
@@ -369,9 +360,9 @@ class Laptop private constructor(private val context: Context) {
         while (active()) {
             val start = System.currentTimeMillis()
             // Straight to the laptop, the answer is held back until somebody presses a button there.
-            val r = if (onLocalNetwork()) direct("", null, !hasRelay(), m) else null
-            if (r?.getString("state") == "refused") return
-            if (r?.getString("state") == "done") r.optJSONObject("act")?.let { Ringing.act(context, it) }
+            val r = direct("", null, !hasRelay(), m)
+            if (r.getString("state") == "refused") return
+            if (r.getString("state") == "done") r.optJSONObject("act")?.let { Ringing.act(context, it) }
             else if (hasRelay()) runCatching {
                 if (!told) collect(0, false, seal("", null, m, NEWS_TTL), NEWS_TTL)
                 told = true
@@ -385,8 +376,7 @@ class Laptop private constructor(private val context: Context) {
 
     /** A small message that is worth nothing later: tried once each way. */
     fun news(m: JSONObject) {
-        val r = if (onLocalNetwork()) direct("", null, false, m) else null
-        if (r?.getString("state") == "done" || !hasRelay()) return
+        if (direct("", null, false, m).getString("state") == "done" || !hasRelay()) return
         runCatching { collect(0, false, seal("", null, m, NEWS_TTL), NEWS_TTL) }.onFailure { Log.w("LinkAgent", "news: $it") }
     }
 
@@ -395,10 +385,8 @@ class Laptop private constructor(private val context: Context) {
     /** A file operation on the laptop's current address, off the main thread. Files never go through the relay. */
     private fun file(op: String, vararg more: Pair<String, Any?>): JSONObject {
         val l = store.laptop ?: throw IOException("No laptop is paired.")
-        if (!onLocalNetwork()) throw IOException("Files need the same Wi-Fi as the laptop.")
-        val r = Native.ask(op, "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to l.getJSONArray("addrs"),
-            "port" to l.getInt("port"), *more)
-        if (r.getString("state") != "done") throw IOException(r.getString("msg"))
+        val r = Native.ask(op, "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), *more)
+        if (r.getString("state") != "done") throw IOException(if (talk.way == Way.LOCAL) r.getString("msg") else "Files go straight to the laptop, and it is not near right now.")
         return r
     }
 
@@ -481,16 +469,14 @@ class Laptop private constructor(private val context: Context) {
         val fd: Int
         // From detachFd on, the pipe belongs to the Rust side. Until then it is closed here.
         val l = pipe.use {
-            if (!onLocalNetwork()) return context.getString(R.string.sound_wifi)
             // Also learns the laptop's address if it changed.
             val hello = direct("", null, true)
             if (hello.getString("state") == "refused") return hello.getString("msg")
-            if (hello.getString("state") != "done") return context.getString(R.string.sound_wifi)
+            if (hello.getString("state") != "done" || roads.via == Via.BLUE) return context.getString(R.string.sound_wifi)
             fd = it.detachFd()
             store.laptop!!
         }
-        val r = Native.ask("stream", "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to l.getJSONArray("addrs"),
-            "port" to l.getInt("port"), "id" to UUID.randomUUID().toString(), "name" to name, "channels" to channels, "fd" to fd)
+        val r = Native.ask("stream", "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), "id" to UUID.randomUUID().toString(), "name" to name, "channels" to channels, "fd" to fd)
         Log.i("LinkAgent", "sound: $r")
         return when (r.getString("state")) {
             "done", "refused" -> r.getString("msg").ifEmpty { null }
@@ -498,8 +484,8 @@ class Laptop private constructor(private val context: Context) {
         }
     }
 
-    /** Whether the laptop answers on this Wi-Fi. */
-    fun near() = (onLocalNetwork() && direct("", null, true).getString("state") == "done").also { if (it) Apps.debug(context) }
+    /** Whether the laptop is near enough for large things: on the same network or the cable. */
+    fun near() = (direct("", null, true).getString("state") == "done" && roads.via != Via.BLUE).also { if (it) Apps.debug(context) }
 
     /** Plays the laptop's sound into [pipe] until either side ends it. Returns what to tell the user, if anything. */
     fun hear(pipe: ParcelFileDescriptor): String? {
@@ -509,8 +495,7 @@ class Laptop private constructor(private val context: Context) {
             fd = it.detachFd()
             store.laptop!!
         }
-        val r = Native.ask("hear", "key" to store.key(), "laptop" to l.getString("laptop"), "addrs" to l.getJSONArray("addrs"),
-            "port" to l.getInt("port"), "id" to UUID.randomUUID().toString(), "fd" to fd)
+        val r = Native.ask("hear", "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), "id" to UUID.randomUUID().toString(), "fd" to fd)
         Log.i("LinkAgent", "hear: $r")
         return when (r.getString("state")) {
             "done", "refused" -> r.getString("msg").ifEmpty { null }
@@ -518,8 +503,14 @@ class Laptop private constructor(private val context: Context) {
         }
     }
 
-    /** Sends [m] if the laptop is on this Wi-Fi, and says whether it arrived. */
-    fun near(m: JSONObject): Boolean = onLocalNetwork() && direct("", null, false, m).let { it.getString("state") == "done" && it.optBoolean("ok", true) }.also { if (it) Apps.debug(context) }
+    /** Sends [m] if the laptop is near, and says whether it arrived. */
+    fun near(m: JSONObject): Boolean = direct("", null, false, m).let { it.getString("state") == "done" && it.optBoolean("ok", true) }.also { if (it) Apps.debug(context) }
+
+    /** The laptop lets itself be found over Bluetooth for a moment. Returns its address there, or false and what is wrong. */
+    fun blue(): Pair<Boolean, String> = direct("", null, true, JSONObject().put("t", "blue").put("id", "b")).let {
+        if (it.getString("state") == "done") it.optBoolean("ok") to it.optString("msg")
+        else false to "The laptop did not answer. For this it has to be near once, on the same Wi-Fi or the cable."
+    }
 
     /** Fetches mail, acts on it, and settles commands that ran out of time. Returns whether the laptop is online. */
     fun collect(wait: Int, settle: Boolean = true, letter: String? = null, ttl: Long = ttl()): Boolean {
@@ -560,39 +551,6 @@ class Laptop private constructor(private val context: Context) {
         // Seen online before the deadline: from then on "it was offline" would be a guess.
         if (mail.online) for (e in store.entries()) if (e.waiting && asked < e.until) e.offline = false
         return mail.online
-    }
-
-    /** Looks for the laptop on the local network (mDNS) when its address changed. */
-    private fun find(id: String): Pair<String, Int>? {
-        val nsd = context.getSystemService(NsdManager::class.java)
-        val done = CountDownLatch(1)
-        var found: Pair<String, Int>? = null
-        val resolver = object : NsdManager.ResolveListener {
-            override fun onResolveFailed(s: NsdServiceInfo, e: Int) = done.countDown()
-            override fun onServiceResolved(s: NsdServiceInfo) {
-                @Suppress("DEPRECATION") // the replacement needs Android 14
-                s.host?.hostAddress?.let { found = it to s.port }
-                done.countDown()
-            }
-        }
-        val listener = object : NsdManager.DiscoveryListener {
-            private var asked = false
-            override fun onServiceFound(s: NsdServiceInfo) {
-                if (asked || s.serviceName != "LinkAgent-$id") return
-                asked = true
-                @Suppress("DEPRECATION")
-                nsd.resolveService(s, resolver)
-            }
-            override fun onStartDiscoveryFailed(t: String, e: Int) = done.countDown()
-            override fun onStopDiscoveryFailed(t: String, e: Int) {}
-            override fun onDiscoveryStarted(t: String) {}
-            override fun onDiscoveryStopped(t: String) {}
-            override fun onServiceLost(s: NsdServiceInfo) {}
-        }
-        nsd.discoverServices("_linkagent._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
-        done.await(4, TimeUnit.SECONDS)
-        runCatching { nsd.stopServiceDiscovery(listener) }
-        return found
     }
 
     companion object {

@@ -199,6 +199,8 @@ object Draw {
     const val TICKS = "M1.500 6.500 5 10l6.500-8M8.500 9.500 9 10l6.500-8"
     const val TICK = "M1.500 6.500 5 10l6.500-8"
     const val LAPTOP = "M4.500 5h13v9.500h-13ZM2.500 17.500h17"
+    const val LINK = "M9.500 12.500a3.500 3.500 0 0 0 5 0l3-3a3.540 3.540 0 0 0-5-5l-1 1M12.500 9.500a3.500 3.500 0 0 0-5 0l-3 3a3.540 3.540 0 0 0 5 5l1-1"
+    const val BLUE = "M6 7l10 8-5 4V3l5 4-10 8"
 }
 
 enum class Kind { STRONG, SOLID, OUTLINE, PLAIN }

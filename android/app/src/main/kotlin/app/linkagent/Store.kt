@@ -52,8 +52,12 @@ class Store private constructor(c: Context) {
         return KeyGenerator.getInstance("AES", "AndroidKeyStore").apply { init(spec) }.generateKey()
     }
 
-    /** This phone's private key, made on first use. */
-    @Synchronized fun key(): String {
+    private var plain: String? = null
+
+    /** This phone's private key, made on first use. Kept while the app runs, because every message needs it. */
+    @Synchronized fun key(): String = plain ?: read().also { plain = it }
+
+    private fun read(): String {
         p.getString("key", null)?.let { saved ->
             val (iv, data) = saved.split(":").map { Base64.decode(it, Base64.NO_WRAP) }
             val c = Cipher.getInstance("AES/GCM/NoPadding")

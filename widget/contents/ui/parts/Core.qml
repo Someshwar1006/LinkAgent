@@ -9,7 +9,9 @@ Item {
     property alias link: wire
     readonly property string summary: wire.running.length ? wire.running[0].name + ", " + (wire.running[0].percent ?? 0) + "%" : wire.up ? "Ready" : "Not running"
     Link { id: wire }
-    Desk { link: wire }
+    // KDE's own downloads and copies. Only one widget looks after them.
+    property bool desk: true
+    Loader { active: core.desk; sourceComponent: Desk { link: wire } }
     P5Support.DataSource {
         id: exec
         engine: "executable"

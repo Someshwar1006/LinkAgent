@@ -14,8 +14,8 @@ Rectangle {
     readonly property bool held: files.visible || input.text !== ""
     signal closed()
     radius: 32
-    color: Style.glass
-    border { width: 1; color: Style.edge }
+    color: popup ? "transparent" : Style.glass
+    border { width: popup ? 0 : 1; color: Style.edge }
     clip: true
 
     readonly property var phone: link.main

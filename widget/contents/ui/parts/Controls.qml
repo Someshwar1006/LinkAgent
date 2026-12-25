@@ -11,7 +11,8 @@ Flickable {
     contentHeight: col.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
-    onVisibleChanged: if (visible && link.up) link.loadApps()
+    onVisibleChanged: if (visible) link.wantsApps = true
+    property bool every: false
     onLChanged: {
         if (!vol.held) vol.value = l.volume ?? 0
         if (!bright.held) bright.value = l.brightness ?? 0
@@ -144,39 +145,24 @@ Flickable {
                 }
             }
         }
-        // The phone's own apps, each in a window of its own.
+        // The phone's own apps, each in a window of its own. First the ones that are used the most.
         Column {
             width: parent.width
-            spacing: 14
+            spacing: 8
             visible: page.link.apps.length > 0
-            Say { text: "Phone apps"; font { pixelSize: 15; weight: Font.DemiBold } }
-            Grid {
-                id: apps
+            Item {
                 width: parent.width
-                columns: Math.max(3, Math.floor(width / 92))
-                rowSpacing: 14
-                Repeater {
-                    model: page.visible ? page.link.apps : []
-                    Item {
-                        id: app
-                        required property var modelData
-                        width: apps.width / apps.columns
-                        height: 78
-                        activeFocusOnTab: true
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.name
-                        Keys.onReturnPressed: page.link.openApp(modelData.package)
-                        Rectangle { anchors { fill: parent; margins: 1 } radius: 16; color: on.hovered ? Style.field : "transparent"; border { width: app.activeFocus ? 2 : 0; color: Style.accent } }
-                        Column {
-                            anchors.centerIn: parent
-                            spacing: 6
-                            Image { anchors.horizontalCenter: parent.horizontalCenter; width: 42; height: 42; sourceSize: Qt.size(84, 84); asynchronous: true; source: app.modelData.icon ? "file://" + app.modelData.icon : "" }
-                            Say { width: app.width - 10; horizontalAlignment: Text.AlignHCenter; text: app.modelData.name; font.pixelSize: 12; color: Style.soft; wrapMode: Text.NoWrap; elide: Text.ElideRight }
-                        }
-                        HoverHandler { id: on; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: page.link.openApp(app.modelData.package) }
-                    }
-                }
+                height: 40
+                Say { anchors.verticalCenter: parent.verticalCenter; text: "Phone apps"; font { pixelSize: 15; weight: Font.DemiBold } wrapMode: Text.NoWrap }
+                Press { anchors { right: parent.right; rightMargin: -12; verticalCenter: parent.verticalCenter } height: 40; plain: true; textSize: 14; label: page.every ? "Fewer" : "All " + page.link.apps.length; onPressed: page.every = !page.every }
+            }
+            AppGrid {
+                width: parent.width
+                columns: Math.max(3, Math.floor(width / 86))
+                high: 86
+                size: 44
+                link: page.link
+                list: !page.visible ? [] : page.every ? page.link.apps.slice().sort((a, b) => a.name.localeCompare(b.name)) : page.link.apps.slice(0, columns * 2)
             }
         }
     }

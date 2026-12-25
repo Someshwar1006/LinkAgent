@@ -6,6 +6,10 @@ import "."
 Item {
     id: face
     property var core
+    // What is small, and what opens: files beside this one.
+    property string little: "Card.qml"
+    property string large: "Chat.qml"
+    readonly property Item card: tile.item
     readonly property var link: core?.link ?? null
     readonly property bool small: width < 340 || height < 420
     property bool open: false
@@ -16,7 +20,7 @@ Item {
     readonly property Item ground: Window.contentItem
     function focusInput() { if (small) grow(); else whole.item?.focusInput() }
     function grow() {
-        if (!ground || !link) return
+        if (!ground || !link || !card) return
         const p = card.mapToItem(ground, 0, 0)
         from = Qt.rect(p.x, p.y, card.width, card.height)
         to = room()
@@ -65,15 +69,20 @@ Item {
         return Qt.rect(Math.max(16, Math.min(from.x, wide - w - 16)), Math.max(top, Math.min(bottom - h, end - h)), w, h)
     }
 
-    Loader { id: whole; anchors.fill: parent; active: !face.small && face.link !== null; sourceComponent: Chat { link: face.link; onStartWanted: face.core.start() } }
-    Card {
-        id: card
-        anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 4; bottomMargin: 4 }
-        visible: face.small && face.link !== null
-        link: face.link
-        // The click that closed it does not open it again.
-        onOpened: if (Date.now() - face.shut > 600) face.grow()
+    // The connection is there before any of them, and stays the same.
+    function fill() {
+        if (!link) return
+        whole.setSource(large, { link: link })
+        tile.setSource(little, { link: link })
+        big.setSource(large, { link: link, popup: true })
     }
+    onLinkChanged: fill()
+    Component.onCompleted: fill()
+    Loader { id: whole; anchors.fill: parent; active: !face.small }
+    Connections { target: whole.item; function onStartWanted() { face.core.start() } }
+    Loader { id: tile; anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 4; bottomMargin: 4 } active: face.small }
+    // The click that closed it does not open it again.
+    Connections { target: tile.item; function onOpened() { if (Date.now() - face.shut > 600) face.grow() } }
 
     // Lies over everything on this desktop, but only while it is open.
     Item {
@@ -104,21 +113,14 @@ Item {
             Loader {
                 id: big
                 // Made when the mouse comes near, so that it opens at once.
-                active: face.small && face.link !== null && (face.open || over.t > 0 || card.near)
+                active: face.small && (face.open || over.t > 0 || (face.card?.near ?? false))
                 anchors { left: parent.left; bottom: parent.bottom }
                 width: face.to.width || 480
                 height: face.to.height || 790
                 opacity: Math.max(0, over.t * 1.5 - 0.5)
-                sourceComponent: Chat {
-                    link: face.link
-                    color: "transparent"
-                    border.width: 0
-                    popup: true
-                    onStartWanted: face.core.start()
-                    onClosed: face.open = false
-                }
                 onLoaded: if (face.open) item.focusInput()
             }
+            Connections { target: big.item; function onStartWanted() { face.core.start() } function onClosed() { face.open = false } }
         }
         // It goes back when something else is used, or when nobody has touched it for a while.
         readonly property bool held: big.item?.held ?? false

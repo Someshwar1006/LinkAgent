@@ -15,6 +15,10 @@ Item {
     // The phone's newest photos, its apps, and whether sound is shared.
     property var photos: []
     property var apps: []
+    // Set by whatever shows them. The number says when there is a new list.
+    property bool wantsApps: false
+    property int appsRev: -1
+    onWantsAppsChanged: if (up && wantsApps) loadApps()
     property var sound: null
     property bool away: false
     property bool busy: false
@@ -42,7 +46,11 @@ Item {
     function run(text, done) { call("Run", "(s)", [text], v => { if (done) done(v[0], v[1]) }) }
     function job(id, what) { call("Job", "(ss)", [id, what]) }
     function loadApps() { call("Apps", "", [], v => { apps = JSON.parse(v) }) }
-    function openApp(name) { call("OpenApp", "(s)", [name]) }
+    // The one that is being opened. Its window takes a moment, longer if the phone has to be unlocked first.
+    property string opening: ""
+    function busyWith(name) { return name !== opening ? "" : main?.locked ? "Unlock phone" : "Opening" }
+    function openApp(name) { opening = name; opens.restart(); call("OpenApp", "(s)", [name]) }
+    Timer { id: opens; interval: link.main?.locked ? 20000 : 5000; onTriggered: link.opening = "" }
     function sendFile(url) { call("SendFile", "(s)", [decodeURIComponent(String(url).replace(/^file:\/\//, ""))]) }
     function told(list) { call("Jobs", "(s)", [JSON.stringify(list)]) }
 
@@ -73,10 +81,11 @@ Item {
         if (JSON.stringify(s.photos ?? []) !== JSON.stringify(photos)) photos = s.photos ?? []
         sound = s.sound ?? null
         away = s.away
+        if ((s.apps ?? 0) !== appsRev) { appsRev = s.apps ?? 0; if (wantsApps) loadApps() }
         rev = n.rev
         if (more || n.lines.length) grown()
     }
-    onUpChanged: if (up) { rev = 0; busy = false; lines.clear(); refresh() } else { jobs = [] }
+    onUpChanged: if (up) { rev = 0; appsRev = -1; busy = false; lines.clear(); refresh() } else { jobs = [] }
     Component.onCompleted: if (up) refresh()
     DBus.DBusServiceWatcher { id: watcher; busType: DBus.BusType.Session; watchedService: link.service }
     DBus.SignalWatcher {

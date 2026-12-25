@@ -52,8 +52,6 @@ class ScreensTest {
 
     private fun view(f: View.() -> Unit = {}) = app.linkagent.View().apply { paired = true; name = "My laptop"; switches = mapOf(More.NOTES to true, More.CALLS to true) }
 
-    private var warm = 0
-
     private fun shoot(name: String, content: @Composable () -> Unit): Bitmap {
         // Frames only as time goes by. Otherwise an endless animation keeps the computer busy forever.
         ShadowChoreographer.setPaused(true)
@@ -63,8 +61,7 @@ class ScreensTest {
         val a = made.get()
         a.setContent(content = content)
         // Pictures are drawn on other threads, so real time has to pass as well.
-        // The first ones take longer, until the computer has warmed up.
-        repeat(if (File("build/screens/$name.png").let { it.delete(); warm++ < 2 }) 120 else 40) { Snapshot.sendApplyNotifications(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(40) }
+        repeat(40) { Snapshot.sendApplyNotifications(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(40) }
         val v = a.window.decorView
         // Closed afterwards: a page that goes on living would change the example of the next one.
         return save(name, v).also { made.pause().stop().destroy() }
@@ -82,10 +79,11 @@ class ScreensTest {
 
     private val none = object : Acts {}
 
-    /** One after the other in one test: Compose keeps its first main thread, and what is drawn later never shows in a second test. */
+    /** One after the other in one test: Compose keeps the main thread of the first test
+     * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
         val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
-            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing)
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "desk" to ::desk)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
     }
@@ -122,7 +120,7 @@ class ScreensTest {
 
     private fun nothing() { val t = talk(Way.OFFLINE); t.pretend(emptyList(), emptyList(), Machine("My laptop"), "", Way.OFFLINE); shoot("nothing") { App(t, view(), none) } }
 
-    @Test @Config(qualifiers = "w844dp-h390dp-land-xhdpi") fun desk() { shoot("desk") { Desk(talk(), { at * 1000 }, "Call home at 9:00", 64 to true, {}, 20.2f) } }
+    private fun desk() { RuntimeEnvironment.setQualifiers("w844dp-h390dp-land-xhdpi"); shoot("desk") { Desk(talk(), { at * 1000 }, "Call home at 9:00", 64 to true, {}, 20.2f) } }
 
     @Test fun home() {
         val f = FrameLayout(c)

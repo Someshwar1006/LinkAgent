@@ -105,6 +105,9 @@ Turn on USB debugging on the phone, connect it, and install:
 tools/adb.sh install -r bin/linkagent.apk
 ```
 
+A phone that is already paired needs no cable: `./linkagent send bin/linkagent.apk`, save it in the app, then tap it in the
+phone's Downloads. It goes over the old app and stays paired.
+
 If the laptop has a firewall, it must let your home network in. For ufw, with your own network's address range:
 
 ```bash

@@ -393,7 +393,7 @@ fn main() -> ExitCode {
         ["pair", "--text"] => go(&|p| pair(p, true)),
         ["devices" | "list-devices"] => go(&|p| command(p, Request::Devices)),
         ["revoke", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Revoke { which: rest.join(" ") })),
-        ["tell", rest @ ..] if !rest.is_empty() => {
+        ["tell" | "ping", rest @ ..] if !rest.is_empty() => {
             let (rest, from, _) = named(rest);
             go(&|p| command(p, Request::Tell { text: rest.join(" "), from: from.clone() }))
         }

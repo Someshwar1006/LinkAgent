@@ -499,6 +499,37 @@ fn people() {
 }
 
 #[test]
+fn pings() {
+    let l = Laptop::start("pings");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let news = |c: &mut Conn, since| match c.ask(&ToLaptop::Chat { id: "s".into(), since, wait: false, hold: 0, calm: false, phone: Default::default() }) {
+        Ok(ToPhone::Chat { news, .. }) => news,
+        o => panic!("{o:?}"),
+    };
+    let rev = news(&mut c, 0).rev;
+    // Written on the laptop: a notification on the phone, and nothing on the laptop.
+    let said = l.cli(&["do", "ping \"Dinner is ready\""]);
+    assert!(said.contains("Sent to Note"), "{said}");
+    let new = news(&mut c, rev);
+    assert!(new.lines.iter().any(|l| l.ping && l.text == "Dinner is ready"), "{:?}", new.lines);
+    assert!(!l.output().contains("notification 1:"), "{}", l.output());
+    // A program that is done says so the same way.
+    assert!(l.cli(&["ping", "--from", "Claude", "The build is done"]).contains("Sent to Note"));
+    assert!(l.cli(&["report", "--from", "Claude", "--task", "app", "--done", "Installed"]).contains("Told your phone"));
+    let new = news(&mut c, new.rev);
+    assert_eq!(new.lines.iter().filter(|l| l.ping).count(), 2, "{:?}", new.lines);
+    // Written on the phone: a notification on the laptop, and none on the phone.
+    let ToPhone::Result { ok, msg, .. } = c.ask(&ToLaptop::Do { id: "p1".into(), text: "ping \"back in 5 minutes\"".into(), at: now(), chat: false }).unwrap() else { panic!() };
+    assert!(ok && msg.contains("shows on the laptop"), "{msg}");
+    until("it shows", || l.output().contains("Ping from Note: back in 5 minutes"));
+    assert!(news(&mut c, new.rev).lines.iter().all(|l| !l.ping));
+    // Or on both.
+    assert!(l.cli(&["do", "ping both devices saying lunch"]).contains("Sent to Note"));
+    until("it shows here too", || l.output().contains("Ping: lunch"));
+}
+
+#[test]
 fn alarms_and_quiet() {
     let l = Laptop::start("alarms");
     let say = |s: &str| l.cli(&["do", s]);

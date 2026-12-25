@@ -1,6 +1,6 @@
 //! What people ask of a laptop and a phone that know each other: alarms, calls, which screen, how hot, how far the build is.
 //! Every sentence has to fit as a whole here, too.
-use crate::intent::{Action, Intent, Knob, Media};
+use crate::intent::{Action, Goal, Intent, Knob, Media};
 use crate::looks::Look;
 use crate::timeparse::{self, When};
 use jiff::Zoned;
@@ -285,24 +285,65 @@ fn call(raw: &[&str], t: &[&str]) -> Option<Action> {
     })
 }
 
-/// "send hi to my phone", "ping my phone", "tell my phone the pizza is here"
+/// "ping "dinner is ready"", "send hi to my phone", "tell my laptop the pizza is here". The words stay as they were written, and
+/// are empty if there are none.
 fn ping(raw: &[&str], t: &[&str]) -> Option<Action> {
-    let words = |from: usize, to: usize| raw.get(from..to).map(|w| w.join(" ").trim_matches(['"', ':', ' ', ',']).to_string()).filter(|w| !w.is_empty());
     let n = t.len();
-    match t {
-        ["ping" | "buzz", "me"] | ["ping" | "buzz", "phone"] | ["ping" | "buzz", "my", "phone"] | ["send", "a", "ping"] | ["send", "a", "ping", "to", "my", "phone"] => Some(Action::Ping("Ping from your laptop".into())),
-        ["ping" | "tell" | "notify" | "message", "my", "phone", "saying" | "that" | "with", _, ..] => words(4, n).map(Action::Ping),
-        ["ping" | "tell" | "notify" | "message", "my", "phone", _, ..] => words(3, n).map(Action::Ping),
-        ["ping", "me", _, ..] => words(2 + usize::from(matches!(t[2], "saying" | "that" | "with")), n).map(Action::Ping),
-        ["send", "a", "message" | "notification", "to", "my", "phone", _, ..] => words(6 + usize::from(matches!(t[6], "saying" | "that") && n > 7), n).map(Action::Ping),
-        ["send" | "say", w @ .., "to", "my", "phone"] | ["send" | "say", w @ .., "to", "phone"] if (1..=6).contains(&w.len()) => {
-            let greeting = matches!(w[0], "hi" | "hello" | "hey" | "test" | "yo" | "hii" | "hiii" | "sup" | "thanks" | "ok" | "okay" | "good" | "love");
-            let quoted = raw[1].starts_with(['"', '\'', '\u{201c}']);
-            (greeting || quoted).then(|| words(1, 1 + w.len())).flatten().map(Action::Ping)
+    let words = |from: usize, to: usize| raw.get(from..to).map(|w| w.join(" ").trim_matches(|c: char| matches!(c, ':' | ',' | '-') || c.is_whitespace() || QUOTES.contains(&c)).to_string()).unwrap_or_default();
+    // Whose screen it is for, and how many words said so.
+    let goal = |w: &[&str]| -> (Goal, usize) {
+        let own = usize::from(matches!(w.first(), Some(&("my" | "the" | "both" | "all"))));
+        match w.get(own) {
+            Some(&("phone" | "mobile" | "cell" | "fone" | "phoen" | "phoine")) => (Goal::Phone, own + 1),
+            Some(&("laptop" | "pc" | "computer" | "lapto" | "laptp" | "desktop")) => (Goal::Laptop, own + 1),
+            Some(&("devices" | "everywhere" | "everything")) => (Goal::Both, own + 1),
+            _ if matches!(w.first(), Some(&("both" | "everywhere"))) => (Goal::Both, 1),
+            _ => (Goal::Other, 0),
         }
-        _ => None,
+    };
+    let verb = match t {
+        ["send", "a" | "me" | "me a", "ping", ..] | ["send", "ping", ..] => t.iter().position(|w| *w == "ping")? + 1,
+        ["send", "a", "message" | "notification", "to", ..] => 4,
+        ["ping" | "buzz" | "notify" | "tell" | "message", ..] => 1,
+        ["send" | "say", w @ .., _] if !w.is_empty() => {
+            // "send hi to my phone" is a message, "send the photo to my phone" is a file.
+            let at = t.iter().rposition(|w| *w == "to").filter(|at| *at > 1)?;
+            let (g, k) = goal(&t[at + 1..]);
+            let greeting = matches!(t[1], "hi" | "hello" | "hey" | "test" | "yo" | "hii" | "hiii" | "sup" | "thanks" | "ok" | "okay" | "good" | "love");
+            let quoted = raw[1].starts_with(QUOTES);
+            return (k > 0 && at + 1 + k == n && (quoted || greeting && at <= 7)).then(|| Action::Ping(words(1, at), g));
+        }
+        _ => return None,
+    };
+    let own = matches!(t[0], "ping" | "buzz") || t[..verb].contains(&"ping");
+    let mut at = verb;
+    if own && at < n && matches!(t[at], "to" | "on" | "me") && !raw[at].starts_with(QUOTES) {
+        at += 1;
     }
+    let (mut g, k) = if raw.get(at).is_some_and(|w| w.starts_with(QUOTES)) { (Goal::Other, 0) } else { goal(&t[at.min(n)..]) };
+    at += k;
+    // "tell mum I'm late" is not for a device.
+    if k == 0 && !own {
+        return None;
+    }
+    if at < n && matches!(t[at], "saying" | "that" | "with" | "say") && at + 1 < n && !raw[at].starts_with(QUOTES) {
+        at += 1;
+    }
+    let mut end = n;
+    // "ping "back soon" on my laptop"
+    if k == 0 {
+        if let Some(to) = t.iter().rposition(|w| matches!(*w, "to" | "on")).filter(|to| *to > at) {
+            let (h, k) = goal(&t[to + 1..]);
+            let closed = raw[at].starts_with(QUOTES) && raw[to - 1].ends_with(QUOTES);
+            if k > 0 && to + 1 + k == n && (closed || t[to + 1] == "my") {
+                (g, end) = (h, to);
+            }
+        }
+    }
+    Some(Action::Ping(words(at, end), g))
 }
+
+const QUOTES: [char; 6] = ['"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}'];
 
 /// "what files do i have in my downloads", "show files in documents"
 fn folder(t: &[&str]) -> Option<String> {
@@ -352,11 +393,18 @@ fn liked(raw: &[&str], t: &[&str]) -> Option<Action> {
 
 /// It holds words of the user's own, which must stay as they were typed.
 pub(crate) fn wordy(a: &Action) -> bool {
-    matches!(a, Action::Text(..) | Action::Sms(..) | Action::Ping(_) | Action::Dial(_) | Action::Call(..) | Action::Play(_)) || matches!(a, Action::Alarm { text, .. } if text.contains(':'))
+    matches!(a, Action::Text(..) | Action::Sms(..) | Action::Ping(..) | Action::Dial(_) | Action::Call(..) | Action::Play(_)) || matches!(a, Action::Alarm { text, .. } if text.contains(':'))
 }
 
 /// Sentences that belong to the everyday use of both devices.
 pub(crate) fn read(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Intent> {
+    // A message may be long.
+    if matches!(t, ["ping", "me", "when" | "once" | "after" | "if", ..] | ["ping", "when" | "once", ..]) && !raw[1].starts_with(QUOTES) {
+        return None;
+    }
+    if let ["ping", ..] | ["send", "a", "ping", ..] = t {
+        return ping(raw, t).map(Intent::Do);
+    }
     if t.is_empty() || t.len() > 16 {
         return None;
     }
@@ -439,7 +487,11 @@ mod tests {
             ("Mail", r#"Look(App("mail"))"#), ("Gmail notifications", r#"Look(App("mail"))"#), ("show my whatsapp messages", r#"Look(App("whatsapp"))"#),
             ("what is claudes status", r#"Work("claude")"#), ("whats the status of the build", r#"Work("build")"#), ("is the build done", r#"Work("build")"#), ("what mmodel are u in", "Who"),
             ("what files do i havve in my downloads", r#"Folder("downloads")"#), ("cancel sleep", "After(None)"), ("Close", "CloseLast"),
-            ("sned hi to my phone", r#"Ping("hi")"#), ("ping my phone", r#"Ping("Ping from your laptop")"#), ("tell my phone the pizza is here", r#"Ping("the pizza is here")"#),
+            ("sned hi to my phone", r#"Ping("hi", Phone)"#), ("ping my phone", r#"Ping("", Phone)"#), ("tell my phone the pizza is here", r#"Ping("the pizza is here", Phone)"#),
+            (r#"ping "Dinner is ready""#, r#"Ping("Dinner is ready", Other)"#), ("ping im on my way home, open the door", r#"Ping("im on my way home, open the door", Other)"#),
+            (r#"pign "msg""#, r#"Ping("msg", Other)"#), (r#"ping my laptop "back in 5""#, r#"Ping("back in 5", Laptop)"#), (r#"ping "back in 5" on my laptop"#, r#"Ping("back in 5", Laptop)"#),
+            ("ping both devices saying lunch", r#"Ping("lunch", Both)"#), ("send a ping to my laptop", r#"Ping("", Laptop)"#), ("ping me", r#"Ping("", Other)"#), ("ping me when ffmpeg is done", r#"Watch("ffmpeg")"#), ("ping me the render is done", r#"Ping("the render is done", Other)"#),
+            ("send \"look at this\" to my laptop", r#"Ping("look at this", Laptop)"#), ("tell my laptop the kettle is on", r#"Ping("the kettle is on", Laptop)"#),
             ("text aakash hi", r#"Text("aakash", "hi")"#), ("sned hi to somesh", r#"Text("somesh", "hi")"#), ("send a whatsapp to ravi saying im on my way", r#"Text("ravi", "im on my way")"#), ("text aakash hi on whatsapp", r#"Text("aakash", "hi")"#),
             ("call mom", r#"Dial("mom")"#), ("call aakash from the laptop", r#"Call("aakash", true)"#), ("call mom on my phone", r#"Call("mom", false)"#), ("ring mom", r#"Dial("mom")"#),
             ("wake me up at 10 50 pm", "Alarm 26 22:50 Wake up"), ("set an alarm for 1 min", "Alarm 26 00:41 Alarm"), ("set an alarm for 6 30 tomorrow", "Alarm 27 06:30 Alarm"), ("timer 5 min", "Alarm 26 00:45 Timer"), ("pasta timer 10 min", "Alarm 26 00:50 Timer: pasta"),

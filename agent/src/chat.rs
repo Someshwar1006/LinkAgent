@@ -130,6 +130,7 @@ mod tests {
             picked: None,
             card: None,
             buttons: Vec::new(),
+            ping: false,
         };
         let mut c = Chat::load(p.clone()).unwrap();
         c.put(line("a", "one", State::Working));

@@ -20,7 +20,7 @@ use crate::transfer::Transfers;
 use futures_util::StreamExt;
 use jiff::Zoned;
 use linkagent_core::chat::{Button, Card, Job as Task, JobAct, Laptop, Line, News, Order, Phase, Phone, State};
-use linkagent_core::intent::{self, Action, Intent, Look, Media, Power};
+use linkagent_core::intent::{self, Action, Goal, Intent, Look, Media, Power};
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
 use linkagent_core::{unhex, Ask, Kind, PhoneAct, ToLaptop, ToPhone};
@@ -803,7 +803,7 @@ impl Phones {
         self.reports_rev = self.chat.touch();
         if over {
             self.agent.log("cli", "report", true, &from);
-            self.announce(&said.replacen(", just now", "", 1), state, None, Vec::new());
+            self.alert(&said.replacen(", just now", "", 1), state, Vec::new());
         }
         Reply { ask: None, ok: true, msg: if over { "Told your phone and the widget.".into() } else { "Shown on your phone and in the widget.".into() } }
     }
@@ -1660,6 +1660,7 @@ impl Phones {
             picked: None,
             card: None,
             buttons: Vec::new(),
+            ping: false,
         };
         match &req {
             Request::Do { text } => self.chat.put(Line { text: text.clone(), ..blank.clone() }),
@@ -1683,6 +1684,15 @@ impl Phones {
 
     /// Says something in the conversation that nobody asked for just now.
     fn announce(&mut self, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>) {
+        self.put(text, state, card, buttons, false);
+    }
+
+    /// Like `announce`, and a notification on the phone even while the app is open there: somebody waits for this.
+    fn alert(&mut self, text: &str, state: State, buttons: Vec<Button>) {
+        self.put(text, state, None, buttons, true);
+    }
+
+    fn put(&mut self, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>, ping: bool) {
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(16);
         self.chat.put(Line {
@@ -1697,6 +1707,7 @@ impl Phones {
             picked: None,
             card,
             buttons,
+            ping,
         });
         (self.urgent, self.wake) = (true, true);
     }
@@ -1730,10 +1741,7 @@ impl Phones {
                 }
                 set(&mut a, r);
             }
-            Next::Ping(text) => {
-                let text = if text.is_empty() { "Ping! Your laptop says hello." } else { &text };
-                a.reply = self.tell(text, "");
-            }
+            Next::Ping(text, to) => a.reply = self.ping(&text, to, w.device.as_ref()).await,
             Next::Link(anew) => {
                 if anew {
                     self.relink();
@@ -2167,7 +2175,7 @@ impl Phones {
             if !ok && j.by == "LinkAgent" {
                 buttons.push(button("Try again", &format!("resume the download {}", j.name)));
             }
-            self.announce(&text, state, None, buttons);
+            self.alert(&text, state, buttons);
             if j.by == "LinkAgent" || j.by == "Program" {
                 // KDE tells about its own.
                 if let Err(e) = self.agent.exec.notify(&text, &j.note, &[], false).await {
@@ -2932,6 +2940,25 @@ impl Phones {
         self.handle(&d, letter.msg, Err((letter.at, letter.ttl)), |id| Back::Mail(to, id)).await;
     }
 
+    /// Shows [text] as a notification on the device it is for. `from` is the phone it was written on.
+    async fn ping(&mut self, text: &str, to: Goal, from: Option<&Device>) -> Reply {
+        let here = matches!(to, Goal::Laptop | Goal::Both) || to == Goal::Other && from.is_some();
+        let there = matches!(to, Goal::Phone | Goal::Both) || to == Goal::Other && from.is_none();
+        let whose = from.map_or("your laptop", |d| &d.name);
+        let text = if text.is_empty() { format!("Ping from {whose}.") } else { text.to_string() };
+        let mut l = Vec::new();
+        if here {
+            // Stays until it is closed: whoever wrote it wants it to be seen.
+            let r = self.agent.exec.notify(&from.map_or("Ping".to_string(), |d| format!("Ping from {}", d.name)), &text, &[], true).await;
+            l.push(r.map_or_else(|e| Reply { ask: None, ok: false, msg: e }, |_| Reply { ask: None, ok: true, msg: "It shows on the laptop now.".into() }));
+        }
+        if there {
+            l.push(self.tell(&text, ""));
+        }
+        let msg: Vec<_> = l.iter().map(|r| r.msg.trim_end_matches('.')).collect();
+        Reply { ask: None, ok: l.iter().all(|r| r.ok), msg: format!("{}.", msg.join(". ")) }
+    }
+
     fn tell(&mut self, text: &str, from: &str) -> Reply {
         let text = &said(from, text);
         let list = self.agent.devices.borrow().list.clone();
@@ -2941,7 +2968,7 @@ impl Phones {
         let (near, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|d| self.hears(&d.id));
         let mut near: Vec<_> = near.into_iter().map(|d| d.name).collect();
         if !near.is_empty() {
-            self.announce(text, State::Done, None, Vec::new());
+            self.alert(text, State::Done, Vec::new());
             if list.is_empty() || self.relay.is_none() {
                 let msg = format!("Sent to {}", near.join(", "));
                 self.agent.log("cli", "tell", true, &msg);
@@ -2950,7 +2977,7 @@ impl Phones {
         }
         if self.relay.is_none() {
             // It is in the conversation, which the phone asks for as soon as it is back.
-            self.announce(text, State::Done, None, Vec::new());
+            self.alert(text, State::Done, Vec::new());
             let msg = "Your phone is not connected right now. It shows there as soon as it is back.";
             self.agent.log("cli", "tell", true, msg);
             return Reply { ask: None, ok: true, msg: msg.into() };

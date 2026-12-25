@@ -10,6 +10,16 @@ use crate::timeparse::{self, When};
 use crate::PhoneAct;
 use jiff::Zoned;
 
+/// Which device a message is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Goal {
+    /// Not the one it was written on.
+    Other,
+    Phone,
+    Laptop,
+    Both,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Remind {
@@ -110,7 +120,8 @@ pub enum Action {
     /// Sent as an SMS, because that was asked for.
     Sms(String, String),
     /// A notification on the phone with these words.
-    Ping(String),
+    /// Shown as a notification on the other device, or on the one that was named.
+    Ping(String, Goal),
     /// Closes the windows that show the phone and its apps.
     PhoneWindows,
     /// Closes what was opened last.
@@ -253,7 +264,8 @@ impl Action {
             Link(_) => "Checking the connection",
             Glow(..) => "Setting the brightness",
             Call(..) => "Calling",
-            Ping(_) | Sms(..) => "Sending it to your phone",
+            Ping(..) => "Sending it",
+            Sms(..) => "Sending it to your phone",
             ListReminders => "Looking at your reminders",
             Open(_) => "Opening it",
             VolumeGet | VolumeSet(_) | VolumeStep(_) | Mute(_) => "Setting the volume",
@@ -360,7 +372,7 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
         low.pop();
     }
     if let Some(first) = low.first_mut() {
-        for want in ["remind", "reminders", "open", "launch", "volume", "cancel", "unmute", "lock", "send", "text", "whatsapp", "message", "call", "find", "search", "close", "play"] {
+        for want in ["remind", "reminders", "ping", "open", "launch", "volume", "cancel", "unmute", "lock", "send", "text", "whatsapp", "message", "call", "find", "search", "close", "play"] {
             let near = command_word(first, want) || want.len() >= 4 && crate::messy::slip(first, want) <= 0.7;
             if near && !matches!(first.as_str(), "reminder" | "rewind") && (first == want || !crate::messy::plain(first)) {
                 *first = want.into();
@@ -373,6 +385,8 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
         [] => Intent::Unknown,
         t if crate::looks::handoff(t) => Intent::Do(Action::Handoff),
         ["remind", "me", ..] => remind(&raw[2..], &t[2..], now),
+        // "ping me at 6 to call mum": a time is what makes it a reminder.
+        ["ping", "me", "in" | "at" | "tomorrow" | "tonight" | "every" | "on", ..] if !raw[2].starts_with('"') && timeparse::parse(&t[2..], now, true).is_some_and(|r| r.is_ok()) => remind(&raw[2..], &t[2..], now),
         ["remind", ..] => remind(&raw[1..], &t[1..], now),
         ["set" | "add" | "create" | "make", "a" | "an", "reminder", ..] => remind(&raw[3..], &t[3..], now),
         ["set" | "add" | "create" | "make", "reminder", ..] => remind(&raw[2..], &t[2..], now),
@@ -523,7 +537,7 @@ fn jobs(t: &[&str]) -> Option<Action> {
                 _ => {}
             }
         }
-        if let ["tell" | "notify", "me"] | ["let", "me", "know"] = &t[..i] {
+        if let ["tell" | "notify" | "ping", "me"] | ["ping"] | ["let", "me", "know"] = &t[..i] {
             let name: Vec<&str> = tail.iter().copied().filter(|w| !ends(w) && !filler(w)).collect();
             if name.len() == 1 && !job(name[0]) && tail.len() > 1 {
                 return Some(Action::Watch(name[0].into()));

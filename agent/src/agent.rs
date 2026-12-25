@@ -149,7 +149,7 @@ pub enum Next {
     /// Whatever rings goes quiet.
     Hush,
     /// A notification on the phone.
-    Ping(String),
+    Ping(String, linkagent_core::intent::Goal),
     /// How the phone is connected. True connects it anew.
     Link(bool),
     /// A request with several steps, from where it is.
@@ -655,7 +655,7 @@ impl Agent {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
                     Ok(Outcome::Show(m, _) | Outcome::Offer(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::Tune(_) | Next::Hush | Next::Ping(_) | Next::Link(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_) | Next::Launch(..) | Next::Handoff | Next::Ring | Next::Auto(_)), _)) => {
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::Tune(_) | Next::Hush | Next::Ping(..) | Next::Link(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_) | Next::Launch(..) | Next::Handoff | Next::Ring | Next::Auto(_)), _)) => {
                         later.push(n);
                         continue;
                     }
@@ -932,7 +932,7 @@ impl Agent {
             Action::Dial(who) => return self.whom(&who).map(|l| self.dial(l)),
             Action::Call(who, here) => Next::Call(who, here),
             Action::Hush => Next::Hush,
-            Action::Ping(text) => Next::Ping(text),
+            Action::Ping(text, to) => Next::Ping(text, to),
             Action::Link(on) => Next::Link(on),
             Action::Plan(steps) => Next::Plan(Box::new(Run::new(steps, None))),
             Action::PhoneBattery => Next::PhoneBattery,
@@ -1215,7 +1215,7 @@ impl Agent {
             | Action::Dial(_)
             | Action::Call(..)
             | Action::Hush
-            | Action::Ping(_)
+            | Action::Ping(..)
             | Action::Link(_)
             | Action::Plan(_)
             | Action::Folder(_)

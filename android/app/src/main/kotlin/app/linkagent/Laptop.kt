@@ -499,7 +499,7 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** Whether the laptop answers on this Wi-Fi. */
-    fun near() = onLocalNetwork() && direct("", null, true).getString("state") == "done"
+    fun near() = (onLocalNetwork() && direct("", null, true).getString("state") == "done").also { if (it) Apps.debug(context) }
 
     /** Plays the laptop's sound into [pipe] until either side ends it. Returns what to tell the user, if anything. */
     fun hear(pipe: ParcelFileDescriptor): String? {
@@ -519,7 +519,7 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** Sends [m] if the laptop is on this Wi-Fi, and says whether it arrived. */
-    fun near(m: JSONObject): Boolean = onLocalNetwork() && direct("", null, false, m).let { it.getString("state") == "done" && it.optBoolean("ok", true) }
+    fun near(m: JSONObject): Boolean = onLocalNetwork() && direct("", null, false, m).let { it.getString("state") == "done" && it.optBoolean("ok", true) }.also { if (it) Apps.debug(context) }
 
     /** Fetches mail, acts on it, and settles commands that ran out of time. Returns whether the laptop is online. */
     fun collect(wait: Int, settle: Boolean = true, letter: String? = null, ttl: Long = ttl()): Boolean {

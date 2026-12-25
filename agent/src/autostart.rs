@@ -22,7 +22,7 @@ fn entry(root: &Path) -> Result<String, String> {
     ))
 }
 
-fn yes(question: &str) -> io::Result<bool> {
+pub fn yes(question: &str) -> io::Result<bool> {
     print!("{question} [y/N] ");
     io::stdout().flush()?;
     let mut line = String::new();

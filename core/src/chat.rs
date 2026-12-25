@@ -119,6 +119,8 @@ pub struct Laptop {
     pub playing: bool,
     /// What the headphones are called, if sound goes to some.
     pub headphones: String,
+    /// Names of the user's routines.
+    pub routines: Vec<String>,
 }
 
 /// The phone at a glance, as it last said.

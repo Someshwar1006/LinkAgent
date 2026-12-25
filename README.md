@@ -1,15 +1,20 @@
 # LinkAgent
 
-A small laptop agent that obeys plain commands, and an Android app that sends them. Everything lives in this folder.
+Your laptop and your phone in one conversation. Write what you want done, on the phone or in a widget on the KDE desktop,
+typos and all. LinkAgent shows at once that it has your message, does it, and answers. Everything lives in this folder.
 
-The app pairs with the laptop and works on the same Wi-Fi, or from anywhere through a small relay that you host for free.
-Reminders ring on both. The laptop opens apps and installed games, and can ask an AI about sentences it does not know. It can
-stop the phone's alarms, ring the phone to find it, answer its calls, and play its sound.
+- **From the phone:** see how downloads are going, pause them, turn the laptop off when they are done, see its screen,
+  control music, volume and brightness, open apps and games, send files.
+- **On the laptop:** read and answer the phone's notifications, copy one-time codes, open phone apps in windows of their
+  own, use the phone as a webcam, take calls and stop alarms.
+- **Together:** reminders ring on both, and headphones on either one can play the sound of both.
+
+It works on the same Wi-Fi, or from anywhere through a small relay that you host for free.
 
 ## Status
 
-All nine milestones are built and tested with a simulated phone. The app has not run on a real phone yet:
-`docs/phone-checks.md` lists what to try, and `docs/scenarios.md` what is tested how.
+Pairing, volume and brightness have worked on the real phone (Galaxy Note10). Everything newer than that is only tested with
+a simulated phone: `docs/phone-checks.md` lists what to try, and `docs/scenarios.md` what is tested how.
 
 **The short version:** build the agent and start it (next section), build and install the app, allow the port in the firewall,
 and scan the code of `./linkagent pair`. The relay, the AI and starting at login are optional and can come later.
@@ -43,13 +48,44 @@ The first build downloads Rust (about 0.9 GB) into `.toolchain/`. Then:
 | `"take a screenshot"` | saves it in `data/screenshots/` |
 | `"send my clipboard to my phone"` | copies the laptop's clipboard to the phone |
 | `"send trip plan to my phone"` | finds the file in your folders and asks before sending |
+| `"how's my download"`, `"pause the download"` | shows and controls downloads and file copies |
+| `"shut down when the download is done"`, `"keep it on"` | plans it, or forgets it |
+| `"download https://..."`, `"tell me when ffmpeg is done"` | downloads a file, or waits for a program |
+| `"show my screen"` | a picture of the screen in the conversation |
+| `"movie mode"`, `"my routines"` | several things at once, see "Routines" |
+| `"volume 40 and pause the music"` | several commands in one message |
 | `"lock"` | locks the screen |
 | `"sleep"`, `"shut down"`, `"restart"` | asks first |
+
+**Typos are fine.** "plss tunr teh volme up", "hows my dowmalods" and "spotfy opn" all work, without any AI. If the guess
+could cost you something, such as cancelling a download, it asks "Did you mean ...?" first.
 
 If two apps match, it asks which one and remembers the answer. `"forget chrome"` makes it ask again.
 
 Also: `./linkagent remind "in 1h" "text"`, `status`, `logs`, `stop`, `help`.
 `LINKAGENT_DRY_RUN=1 ./linkagent do "lock"` shows what would happen without doing it.
+
+## The widget on the desktop
+
+```bash
+tools/widget.sh
+```
+
+Then right-click the desktop, choose "Add or Manage Widgets", and add "LinkAgent chat". It shows the conversation, running
+downloads, and a page of controls with your routines, newest phone photos and phone apps. It also tells the agent about
+downloads and copies, so **without the widget the agent only sees downloads that it started itself**. Chrome, Chromium and
+Firefox report theirs once their "Plasma Integration" add-on is installed. `tools/widget.sh remove` takes it away again.
+
+## Routines
+
+A routine is several commands under one name. Three are there to begin with: "movie mode", "focus mode" and "good night".
+Make your own by saying it: `when I say gym time, volume 80 and open spotify`. "my routines" lists them and "forget
+routine gym time" deletes one. They are buttons in the app and in the widget.
+
+## Alerts
+
+The conversation tells you when the laptop's battery is low, its disk is almost full, or it has been very hot for some
+minutes. To turn that off, put `{"alerts": false}` into `data/config.json` and restart the agent.
 
 ## The phone app
 
@@ -148,7 +184,8 @@ chmod 600 .env.local
 ```
 
 - The AI can only suggest steps the agent already knows, plus sorting the loose files of Downloads, Desktop, Documents,
-  Pictures, Music or Videos into subfolders. You see the list, and nothing happens until you say yes.
+  Pictures, Music or Videos into subfolders. Volume, music, opening an app and reminders happen at once. For anything else you
+  see the list first, and nothing happens until you say yes.
 - `./linkagent undo` puts sorted files back. Files are only moved, never deleted or overwritten.
 - Only your sentence is sent, no file names or contents. On the free tier Google may use it to improve its products, so
   do not put secrets in it.
@@ -159,7 +196,7 @@ chmod 600 .env.local
 ## The phone's alarms, and finding the phone
 
 - **An alarm rings on the phone:** the laptop shows it with "Stop" and "Snooze". `./linkagent do "stop alarm"` and
-  `"snooze"` work too. Turn this on once in the app's menu, "Control alarms from the laptop": it needs Android's
+  `"snooze"` work too. Turn this on once in the app's menu, "Alarms on the laptop": it needs Android's
   notification access, which covers all notifications. The app only looks at alarms.
 - **"find my phone"** rings at full alarm volume for up to three minutes, also on silent. Stop it on either device. Only
   Do Not Disturb with alarms switched off, or turning off LinkAgent's notifications, keeps it quiet.
@@ -177,9 +214,32 @@ the same Wi-Fi without it.
 If a clock app offers no such button, Android lets nobody else stop its alarm. The app then turns the alarm volume down
 as far as Android allows and tells you that you still have to stop it on the phone.
 
+## The phone's notifications on the laptop
+
+Turn on "Notifications on the laptop" in the app's settings. They show on the desktop, where you can answer messages; closing
+one there closes it on the phone. One-time codes get a "Copy" button. Neither the text nor the code is written to a log.
+
+## Phone apps in windows on the laptop
+
+They stand in the menu under "Phone", in the widget, and open with `open whatsapp`. Each gets its own window, while the
+phone's own screen stays as it is. This uses scrcpy and Android's USB debugging:
+
+1. On the phone, switch on "USB debugging" in the developer options, connect the cable, and allow this laptop.
+2. To use it without the cable, run `./linkagent phone-apps wifi` once while it is connected, and then switch on "Phone apps
+   without the cable" in the app's settings. Both must be on the same Wi-Fi, and Android asks once for each new network.
+
+Banking apps and paid video show a black window; that is their choice. `./linkagent phone-apps remove` clears the menu.
+
+**As a webcam:** `./linkagent webcam`, or "Phone camera" in the menu, shows the phone's camera in a window. For video calls it
+needs a virtual camera, which only an administrator can add, once after each start of the laptop:
+
+```bash
+sudo modprobe v4l2loopback card_label="Phone camera" exclusive_caps=1
+```
+
 ## Phone calls
 
-Turn on "Show calls on the laptop" in the app's menu once. The laptop then shows who is calling, with "Answer",
+Turn on "Calls on the laptop" in the app's settings once. The laptop then shows who is calling, with "Answer",
 "Reject" and "Mute" (this call only), and "Hang up" while you talk. `./linkagent do "answer"` and `"hang up"` work too.
 
 **The sound** cannot go through the app: Android gives the sound of a call to no ordinary app. There are two ways:
@@ -190,8 +250,14 @@ Turn on "Show calls on the laptop" in the app's menu once. The laptop then shows
    allow that, and it then says so.
 
 Neither has been tried with a real phone yet. Details are in `docs/calls.md`. Calls you make on the phone do not show.
-On the same Wi-Fi without the relay, also turn on "Control alarms from the laptop": otherwise Android may freeze the app
+On the same Wi-Fi without the relay, also turn on "Alarms on the laptop": otherwise Android may freeze the app
 during a long call and "Hang up" arrives late.
+
+## One pair of headphones for both
+
+"Headphones and sound" in the app shows where your headphones are and lets you hear both devices in them, with a volume
+for each. If they are on the phone, the laptop's sound comes to the phone; if they are on the laptop, the phone's sound goes there. Music
+on the laptop pauses during a call and carries on afterwards.
 
 ## The phone's sound on the laptop
 
@@ -213,8 +279,7 @@ Not tried with a real phone yet.
 ./linkagent install-autostart
 ```
 
-This is the only command that writes outside the folder. It shows the one file, asks first, and
-`./linkagent remove-autostart` deletes it.
+It shows the one file it writes outside the folder, asks first, and `./linkagent remove-autostart` deletes it.
 
 ## Is it safe?
 
@@ -226,7 +291,7 @@ This is the only command that writes outside the folder. It shows the one file, 
 - The relay sees which devices talk, when, and how much. It cannot read, change or invent a message, and a message it
   sends twice runs once.
 - There is no way to run shell commands, and no setting that adds one. Shutting down, restarting, sleeping, sending files
-  and everything the AI suggests need a yes first.
+  and whatever else cannot easily be put right again need a yes first, also when the AI suggests them.
 - **Lost phone:** run `./linkagent revoke` on the laptop, or use "Remove a lost phone" in the app on another paired phone.
   The lost phone could do the same to your other phones, so be quick. Until then, whoever can unlock the phone can use the app.
 - **A copy of this folder is like a password.** It holds the laptop's keys, and whoever has them can send your laptop
@@ -252,11 +317,20 @@ autostart, run `./linkagent remove-autostart` before and `./linkagent install-au
 ## Remove everything
 
 ```bash
+./linkagent phone-apps remove
+```
+
+```bash
+tools/widget.sh remove
+```
+
+```bash
 ./linkagent stop
 ```
 
 If you used autostart, run `./linkagent remove-autostart`. If you use the relay, remove it from Cloudflare as described
-under "Away from home". Then delete this folder. Nothing else was written on the laptop.
+under "Away from home". Then delete this folder. Outside it there were only
+the widget, the menu entries of the phone apps, and the autostart file.
 
 What you added yourself also goes by hand: the firewall rule (see "The phone app"), the app on the phone, the Bluetooth
 pairing, and the Gemini key at https://aistudio.google.com/api-keys.
@@ -285,8 +359,8 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 
 ## Ideas for later
 
-- **Seeing and controlling the laptop's screen from the phone.** Left out on purpose. On Wayland no program can do this by
+- **Controlling the laptop's screen from the phone.** Pictures of it work; live control was left out on purpose. On Wayland no program can do this by
   itself: the desktop asks for permission at the laptop first. KDE can remember the answer, but has often lost it after a
   restart ([bug 480235](https://bugs.kde.org/show_bug.cgi?id=480235), [bug 512182](https://bugs.kde.org/show_bug.cgi?id=512182)),
   which is no good when nobody is there. It would also need far more data than the free relay is made for.
-- Dialling from the laptop, and answering messages.
+- Dialling from the laptop.

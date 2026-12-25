@@ -72,7 +72,7 @@ data class Job(
 
 data class Machine(
     val name: String = "", val battery: Int? = null, val charging: Boolean = false, val volume: Int? = null, val muted: Boolean = false,
-    val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "",
+    val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "", val routines: List<String> = emptyList(),
 )
 
 private fun JSONArray?.all(): List<JSONObject> = this?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()
@@ -107,7 +107,8 @@ class Talk private constructor(private val context: Context) {
     }
 
     private fun machine(o: JSONObject) = Machine(o.optString("name"), o.int("battery"), o.optBoolean("charging"), o.int("volume"),
-        o.optBoolean("muted"), o.int("brightness"), o.optString("song"), o.optBoolean("playing"), o.optString("headphones"))
+        o.optBoolean("muted"), o.int("brightness"), o.optString("song"), o.optBoolean("playing"), o.optString("headphones"),
+        o.optJSONArray("routines")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList())
 
     private fun line(o: JSONObject): Line {
         val card = o.optJSONObject("card")
@@ -264,7 +265,7 @@ object Progress {
         val g = Canvas(b)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         for (x in 0 until 50) for (y in 0 until 2) {
-            p.color = if (x * 2 + y < value) Ink.shade(x / 49f).toArgb() else Ink.line.toArgb()
+            p.color = if (x * 2 + y < value) Ink.shade(x / 49f).toArgb() else 0x4D8088A8 // Fits a light and a dark shade.
             g.drawCircle((x + 0.5f) * cell, (y + 0.5f) * cell, cell * 0.36f, p)
         }
         return b

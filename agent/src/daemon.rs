@@ -1,5 +1,6 @@
 //! The background process. It sleeps until the socket, the reminder timer or D-Bus wakes it.
 use crate::agent::{Agent, Answer, Next, Reply, Request, CHAT};
+use crate::alerts::Alerts;
 use crate::apps::App;
 use crate::bus::{self, Wish};
 use crate::chat::{button, Chat};
@@ -271,6 +272,8 @@ fn pressed(button: &str) -> PhoneAct {
     }
 }
 
+/// How often battery, disk and heat are looked at.
+const ALERTS: Duration = Duration::from_secs(120);
 /// How many of the phone's pictures the widget shows.
 const PHOTOS: usize = 8;
 /// The music goes on this long after a call.
@@ -363,6 +366,7 @@ struct Phones {
     apps: PhoneApps,
     /// The newest pictures from the phone.
     photos: Vec<std::path::PathBuf>,
+    alerts: Option<Alerts>,
     /// The music was paused for a call. It goes on at this time, once that is known.
     paused: Option<Option<tokio::time::Instant>>,
 }
@@ -882,6 +886,21 @@ impl Phones {
                 None => a.reply = self.offer(&p, None),
             },
             Next::Phones(act) => a.reply = self.tell_to(act),
+            Next::Many(l) => {
+                let mut said: Vec<String> = Some(std::mem::take(&mut a.reply.msg)).filter(|m| !m.is_empty()).into_iter().collect();
+                let (mut w, mut good) = (w, !said.is_empty());
+                for n in l {
+                    let mut one = Answer::new(true, "", "");
+                    one.next = Some(n);
+                    // None only comes of downloads, which are never part of a list.
+                    let (back, one) = Box::pin(self.go_on(w, one)).await?;
+                    w = back;
+                    good |= one.reply.ok;
+                    said.push(one.reply.msg);
+                }
+                (a.reply.ok, a.reply.msg) = (good, said.join("\n"));
+                return Some((w, a));
+            }
             Next::Jobs => {
                 let l = self.jobs.list();
                 let some: Vec<&Task> = l.iter().filter(|j| j.active()).collect();
@@ -1672,6 +1691,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         apps,
         notes: Vec::new(),
         paused: None,
+        alerts: (config.alerts && !agent.exec.dry).then(|| Alerts::new(std::path::Path::new("/sys"))),
         agent,
         jobs: Jobs::default(),
         desk: String::new(),
@@ -1705,6 +1725,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let mut presses: Option<MessageStream> = None;
     let mut retry_at: Option<i64> = None;
+    let mut watch = tokio::time::Instant::now() + Duration::from_secs(20);
     ready();
 
     loop {
@@ -1719,7 +1740,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 presses = signals(&b).await.ok();
             }
         }
-        let (look, going, music) = (p.look, p.going, p.paused.flatten());
+        let (look, going, music, alerts) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some());
         let Phones { agent, lan, shown, rung, .. } = &mut p;
         let now = Zoned::now();
         let secs = now.timestamp().as_second();
@@ -1783,6 +1804,15 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     p.announce(&e, State::Failed, None, Vec::new());
                 }
             }
+            _ = tokio::time::sleep_until(watch), if alerts => {
+                watch = tokio::time::Instant::now() + ALERTS;
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or("/".into());
+                let l = p.alerts.as_mut().map(|a| a.look(&home)).unwrap_or_default();
+                for a in l {
+                    p.agent.log("alert", "", true, &a.text);
+                    p.announce(&a.text, State::Done, None, a.buttons);
+                }
+            }
             _ = tokio::time::sleep_until(music.unwrap_or_else(tokio::time::Instant::now)), if music.is_some() => {
                 p.paused = None;
                 let _ = tokio::time::timeout(Duration::from_millis(1500), p.agent.exec.media(Media::Play)).await;
@@ -1790,6 +1820,13 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             }
             Some(w) = wishes.recv() => p.wish(w).await,
             Some(msg) = rx.recv() => {
+                // Listens before it shows something with buttons, or a quick answer to it would get lost.
+                let shows = matches!(msg, Msg::Remote(_, ToLaptop::Note { .. } | ToLaptop::Ringing { .. }, _) | Msg::Mail(..) | Msg::Sound(..));
+                if shows && presses.is_none() {
+                    if let Ok(b) = agent.exec.bus().await {
+                        presses = signals(&b).await.ok();
+                    }
+                }
                 let (req, source, back) = match msg {
                     Msg::RelayEmpty => {
                         if agent.devices.borrow().list.is_empty() {
@@ -1835,7 +1872,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         p.reply(b, m);
                         continue;
                     }
-                    Msg::Glance(l) => {
+                    Msg::Glance(mut l) => {
+                        l.routines = p.agent.routines.names();
                         if l != p.laptop {
                             p.laptop = l;
                             p.laptop_rev = p.chat.touch();

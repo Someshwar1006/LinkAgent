@@ -60,7 +60,7 @@ fn apps_in_the_menu() {
     assert!(result(c.ask(&part(true, true, vec![app("com.whatsapp", "WhatsApp")]))).0);
     let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
     left.sort();
-    assert_eq!(left, ["linkagent-com.whatsapp.desktop", "linkagent-mine.desktop"]);
+    assert_eq!(left, ["linkagent-camera.desktop", "linkagent-com.whatsapp.desktop", "linkagent-mine.desktop"]);
     let out = l.cli(&["app", "com.whatsapp"]);
     assert!(out.contains("--start-app=com.whatsapp --window-title=WhatsApp"), "{out}");
     assert!(l.cli(&["app", "--help me.x"]).contains("not the name of an app"));
@@ -267,4 +267,38 @@ fn buttons_on_a_real_bus() {
     drop(l);
     let _ = d.kill();
     let _ = d.wait();
+}
+
+#[test]
+fn routines() {
+    let l = Laptop::start("routines");
+    assert!(l.cli(&["do", "my routines"]).contains("Movie mode: brightness 35, volume 60, mute my phone"));
+    // What works is done, although no phone is there to be muted.
+    let out = l.cli(&["do", "movie mode"]);
+    assert!(out.contains("No phone is paired") && out.lines().count() == 3, "{out}");
+    let out = l.cli(&["do", "When I say wind down, volume 10, brightness 20 and pause the music"]);
+    assert!(out.contains("Okay. When you say \"wind down\": volume 10, brightness 20, pause the music."), "{out}");
+    let out = l.cli(&["do", "wind down"]);
+    assert_eq!(out.lines().count(), 3, "{out}");
+    // Turning the laptop off is asked about, as always.
+    l.cli(&["do", "when i say end of day, volume 10 and shut down"]);
+    let out = l.cli(&["do", "end of day"]);
+    assert!(out.contains("End of day? It does this:\n1. volume 10\n2. shut down") && out.contains("Nothing was done"), "{out}");
+    assert!(l.cli(&["do", "forget routine wind down"]).contains("Wind down is gone."));
+    assert!(l.cli(&["webcam"]).contains("modprobe") || l.cli(&["webcam"]).contains("--v4l2-sink"));
+}
+
+#[test]
+fn messy_typing() {
+    let l = Laptop::start("messy");
+    let tell = |s: &str| l.cli(&["do", s]);
+    assert!(tell("plss tunr teh volme to 40 lol").contains("40"));
+    let out = tell("vol 30 n brigtness 20");
+    assert!(out.contains("30") && out.contains("20") && out.lines().count() == 2, "{out}");
+    // Whatever cannot be taken back is asked about, never guessed.
+    let out = tell("shtu down wen downlod is doen");
+    assert!(out.contains("Did you mean \"shut down when the download is done\"?") && out.contains("Nothing was done"), "{out}");
+    let out = tell("lcok n shutdwon");
+    assert!(out.contains("Do all of this?\n1. lcok\n2. shutdwon") && out.contains("Nothing was done"), "{out}");
+    assert!(tell("the weather is nice").contains("I don't know how to do that"));
 }

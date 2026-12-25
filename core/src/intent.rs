@@ -106,6 +106,15 @@ impl Action {
         )
     }
 
+    /// Whether it may be done although the sentence had to be guessed. What asks by itself is fine too.
+    fn fine_as_a_guess(&self) -> bool {
+        use Action::*;
+        self.harmless()
+            || self.confirm().is_some()
+            || matches!(self, Phone(_) | Lock | Screenshot | SendFile(_) | ClipboardGet | After(None))
+            || matches!(self, Job(JobAct::Pause | JobAct::Resume, _))
+    }
+
     /// What to say while it is being done.
     pub fn doing(&self) -> &'static str {
         use Action::*;
@@ -131,6 +140,8 @@ impl Action {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     Do(Action),
+    /// Probably this, but typed so badly that it is better to ask. First how it is written properly.
+    Maybe(String, Action),
     /// Understood, but something is missing or wrong.
     Ask(String),
     Unknown,
@@ -140,18 +151,32 @@ fn ask(s: &str) -> Intent {
     Intent::Ask(s.into())
 }
 
-fn clean(word: &str) -> String {
+pub(crate) fn clean(word: &str) -> String {
     let w = word.to_lowercase();
     let w = w.trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ';' | '"'));
     match w {
         "a.m" => "am".into(),
         "p.m" => "pm".into(),
+        "teh" | "hte" => "the".into(),
         _ => w.trim_end_matches('%').to_string(),
     }
 }
 
 /// Longer than any sensible sentence, and short enough that comparing it with every app's name takes no time.
 const MAX: usize = 2000;
+
+/// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
+pub fn understand(input: &str, now: &Zoned) -> Intent {
+    let strict = parse(input, now);
+    if !matches!(strict, Intent::Unknown | Intent::Ask(_)) {
+        return strict;
+    }
+    match crate::messy::guess(input, now) {
+        Some((_, a, off)) if a.fine_as_a_guess() && off <= 5.0 => Intent::Do(a),
+        Some((say, a, _)) => Intent::Maybe(say, a),
+        None => strict,
+    }
+}
 
 pub fn parse(input: &str, now: &Zoned) -> Intent {
     if input.len() > MAX {
@@ -200,7 +225,9 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
         ["open" | "launch" | "start" | "run", rest @ ..] => {
             let skip = usize::from(matches!(rest.first(), Some(&"the" | &"my" | &"up")));
             let end = if rest.len() > skip + 1 && matches!(rest.last(), Some(&"app" | &"application" | &"game")) { 1 } else { 0 };
-            let name = rest[skip.min(rest.len())..rest.len() - end].join(" ");
+            // "for me", "lol"
+            let chat = rest.iter().skip(skip + 1).rev().skip(end).take_while(|w| crate::messy::filler(w)).count();
+            let name = rest[skip.min(rest.len())..rest.len() - end - chat].join(" ");
             if name.is_empty() {
                 ask("Open what?")
             } else {
@@ -347,7 +374,7 @@ fn jobs(t: &[&str]) -> Option<Action> {
 }
 
 /// Phrases that must match as a whole, so extra words never trigger an action by accident.
-fn simple(t: &[&str]) -> Intent {
+pub(crate) fn simple(t: &[&str]) -> Intent {
     let core: Vec<&str> =
         t.iter().copied().filter(|w| !matches!(*w, "the" | "my" | "a" | "to" | "it" | "by" | "percent")).collect();
     let device = |w: &str| matches!(w, "screen" | "laptop" | "computer" | "pc" | "desktop");
@@ -440,6 +467,9 @@ fn whole(t: &[&str]) -> Option<Action> {
         ["screenshot"] | ["take", "screenshot"] => Action::Screenshot,
         ["show", "screen"] | ["show", "me", "screen"] | ["what's" | "whats", "on", "screen"] | ["screen"] => Action::Screen,
         ["help"] | ["what", "can", "you", "do"] => Action::Help,
+        ["webcam"] | ["phone", "camera" | "webcam"] | ["use", "phone", "as", "webcam" | "camera"] => {
+            Action::Open("phone camera".into())
+        }
         ["what's" | "whats" | "what", "using", "memory" | "ram"] | ["what", "is", "using", "memory" | "ram"] => Action::Running,
         ["what's" | "whats", "running"] | ["what", "is", "running"] => Action::Running,
         ["clipboard"] | ["send" | "show" | "get" | "copy", "clipboard"] => Action::ClipboardGet,
@@ -501,7 +531,7 @@ fn volume(t: &[&str]) -> Intent {
     }
 }
 
-fn remind(raw: &[&str], t: &[&str], now: &Zoned) -> Intent {
+pub(crate) fn remind(raw: &[&str], t: &[&str], now: &Zoned) -> Intent {
     let skip = usize::from(matches!(t.first(), Some(&"for")));
     let (raw, t) = (&raw[skip..], &t[skip..]);
     let mut problem = None;
@@ -552,6 +582,7 @@ mod tests {
             Intent::Do(Action::Remind { when: When::Every(r), text }) => format!("{} | {text}", r.describe()),
             Intent::Do(a) => format!("{a:?}"),
             Intent::Ask(q) => format!("ask: {q}"),
+            Intent::Maybe(say, _) => format!("maybe {say}"),
             Intent::Unknown => "unknown".into(),
         }
     }

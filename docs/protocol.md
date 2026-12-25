@@ -79,6 +79,21 @@ The phone's private key is encrypted with a key held in Android's keystore and i
 - A `ringing` has a kind: `alarm`, `call` for an incoming call, or `talking` once it was answered. For calls, `act` can
   also say answer, reject (or hang up) and hush. The laptop only sends these for a call that the phone has reported.
 
+## The conversation
+
+- `do` with `chat` puts the sentence into the conversation, and everything about it shows on every device. `chat` asks for what is new
+  since a number that only grows, and can wait for it, so the laptop never has to call the phone. The answer also holds the running
+  jobs and the laptop's volume, brightness, battery and routines.
+- `job` pauses, resumes or cancels one. `picture` fetches a part of a screen picture that is in the conversation.
+
+## The phone on the laptop
+
+- `note` is a notification of the phone, `gone` says that it left. The answers `reply` and `dismiss` come with the next
+  `chat`. The laptop keeps notifications in memory only.
+- `apps` is the list of the phone's apps with their icons, in parts. Nothing changes until the last part is there.
+- `put` with the kind "photo" is a new picture, which lands in `data/received/photos` without a question.
+- `hear` is live sound in the other direction: after "ok" the laptop sends its sound as plain samples, on the local network only.
+
 ## Live sound
 
 - `sound` starts it on a direct connection, and is refused through the relay. After "ok" the phone only sends sound: each

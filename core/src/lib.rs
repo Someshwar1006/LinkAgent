@@ -9,6 +9,7 @@ mod code;
 pub mod fuzzy;
 pub mod intent;
 pub mod mail;
+pub mod messy;
 pub mod remind;
 pub mod timeparse;
 

@@ -8,7 +8,8 @@ Everything here still has to be seen on the Note10. The tags m2 to m9 wait for i
 3. The Samsung battery settings from README.md.
 
 ## M2, same Wi-Fi
-- [ ] Pairing with the camera; volume, lock and open an app from the phone.
+- [x] Pairing with the camera and volume (25 December 2026, with the old app).
+- [ ] Lock and open an app from the phone.
 
 ## M3, needs the deployed relay
 - [ ] Wi-Fi off on the phone: a command works and its answer comes back.
@@ -68,3 +69,19 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
      Settings, Battery. Write both into `measurements.md`.
 - [ ] With the deployed relay: `tools/measure.sh` still uses a relay on the laptop, so also note `./linkagent status` after
   a day of normal use, which shows the agent's memory.
+
+## The new app, the widget and the two devices together
+- [ ] The new app installs over the old one and is still paired.
+- [ ] A message shows "Seen" at once, then the answer, on the phone and in the widget.
+- [ ] A real Chrome download: progress in the widget and on the phone's lock screen, pause, go on, cancel.
+- [ ] "shut down when the download is done", then "keep it on".
+- [ ] Brightness no longer freezes the agent (it did for 20 seconds on 25 December 2026).
+- [ ] Notifications: one from a chat app is answered on the laptop, a one-time code is copied, closing works both ways.
+- [ ] A phone app in a window over the cable. Its size can be changed, and the phone's own screen stays free.
+- [ ] `./linkagent phone-apps wifi`, the switch in the app, cable out: the same over the Wi-Fi, also after leaving and coming back.
+- [ ] Headphones on the phone: the laptop's sound arrives. Note the delay. Headphones on the laptop: the phone's sound arrives
+  while the phone itself is silent.
+- [ ] Music on the laptop pauses for a call and goes on afterwards.
+- [ ] `./linkagent webcam` in a video call, after the `modprobe` line in README.md.
+- [ ] New photos in the widget, the charger display, the living wallpaper, the home screen widget, the fingerprint lock.
+- [ ] A routine from the app and from the widget.

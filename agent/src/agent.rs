@@ -7,9 +7,12 @@ use crate::devices::Devices;
 use crate::exec::Exec;
 use crate::files::{self, Tidy};
 use crate::intent::{self, Action, Intent};
+use linkagent_core::fuzzy::name_score;
+use linkagent_core::messy;
 use crate::lan::Config;
 use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
+use crate::routines::{Routines, Said};
 use crate::transfer;
 use jiff::Zoned;
 use linkagent_core::chat::{Button, Card, JobAct};
@@ -78,6 +81,7 @@ pub struct Agent {
     pub devices: Rc<RefCell<Devices>>,
     waiting: RefCell<Vec<Waiting>>,
     ai: Ai,
+    pub routines: Routines,
 }
 
 /// What only the daemon can finish.
@@ -92,6 +96,8 @@ pub enum Next {
     After(Option<Power>),
     Fetch(String),
     Watch(String),
+    /// One after the other.
+    Many(Vec<Next>),
 }
 
 /// What came of a command.
@@ -154,6 +160,8 @@ open Firefox
 volume 40
 send the trip plan to my phone
 find my phone
+movie mode
+volume 40 and pause the music
 what is using memory";
 
 /// How the source of a command from the conversation begins.
@@ -188,7 +196,8 @@ impl Agent {
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
         let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
         let store = RefCell::new(store);
-        Ok(Agent { ai, paths, store, exec: Exec::new(dry), devices, waiting: RefCell::new(Vec::new()) })
+        let routines = Routines::new(paths.root.join("data/routines.json"));
+        Ok(Agent { ai, routines, paths, store, exec: Exec::new(dry), devices, waiting: RefCell::new(Vec::new()) })
     }
 
     fn device_list(&self) -> String {
@@ -212,7 +221,8 @@ impl Agent {
     /// What to say at once, while the command runs.
     pub fn doing(&self, req: &Request) -> &'static str {
         match req {
-            Request::Do { text } => match intent::parse(text, &Zoned::now()) {
+            Request::Do { text } if self.routines.understand_only(text) => "On it",
+            Request::Do { text } => match intent::understand(text, &Zoned::now()) {
                 Intent::Do(a) => a.doing(),
                 Intent::Unknown if !text.trim().is_empty() => "Thinking about it",
                 _ => "Reading your message",
@@ -236,7 +246,19 @@ impl Agent {
         };
         let (input, intent) = match req {
             Request::Do { text } => {
-                let i = intent::parse(&text, &now);
+                if let Some(said) = self.routines.understand(&text, &now) {
+                    let res = self.routine(said, source, &now).await;
+                    return self.answer(res, text, source, &now);
+                }
+                // A whole reminder may contain an "and"; the name of an app or a file is cut if both sides are commands.
+                let whole = intent::parse(&text, &now);
+                if !matches!(whole, Intent::Do(ref a) if !matches!(a, Action::Open(_) | Action::SendFile(_))) {
+                    if let Some(steps) = crate::routines::several(&text, &now) {
+                        let res = self.routine(Said::Run(String::new(), steps), source, &now).await;
+                        return self.answer(res, text, source, &now);
+                    }
+                }
+                let i = intent::understand(&text, &now);
                 (text, i)
             }
             Request::Remind { when, text } => {
@@ -282,14 +304,37 @@ impl Agent {
         let res = match intent {
             Intent::Do(a) => match a.confirm() {
                 Some(q) => Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a))),
-                None => self.run(a, source, &now).await,
+                None => match self.run(a.clone(), source, &now).await {
+                    // "start the musci" is no app.
+                    Err(e) if matches!(a, Action::Open(_)) => match messy::guess(&input, &now) {
+                        Some((_, b, _)) if b.harmless() && !matches!(b, Action::Open(_)) => self.run(b, source, &now).await,
+                        _ => Err(e),
+                    },
+                    r => r,
+                },
             },
+            Intent::Maybe(say, a) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
             Intent::Ask(q) => Err(q),
-            Intent::Unknown => self.ask_ai(&input, source, &now).await,
+            Intent::Unknown => match self.app_called(&input).await {
+                Some(app) => self.exec.open(&app).map(Outcome::Done),
+                None => self.ask_ai(&input, source, &now).await,
+            },
         };
         let mut a = self.answer(res, input, source, &now);
         a.instead = private.then_some("clipboard sent");
         a
+    }
+
+    /// Only its name was written, such as "spotify".
+    async fn app_called(&self, text: &str) -> Option<apps::App> {
+        let name = text.trim();
+        if name.len() < 3 || name.len() > 40 || name.split_whitespace().count() > 4 {
+            return None;
+        }
+        match apps::look_up(name).await {
+            Found::One(app) if name_score(name, &app.name) >= 98.0 => Some(app),
+            _ => None,
+        }
     }
 
     /// Nothing the local parser knows. The AI may suggest steps. Harmless ones run at once, the rest after a yes.
@@ -324,15 +369,31 @@ impl Agent {
             return self.run(a, source, now).await;
         }
         if harmless {
-            return self.run_plan(jobs, source, now).await;
+            return self.run_plan(jobs, source, now, false).await;
         }
         let list: Vec<_> = lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect();
         let msg = format!("The AI suggests this. Do it?\n{}", list.join("\n"));
         Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)))
     }
 
-    async fn run_plan(&self, jobs: Vec<Job>, source: &str, now: &Zoned) -> Result<Outcome, String> {
-        let (total, mut done) = (jobs.len(), Vec::new());
+    async fn routine(&self, said: Said, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        let (name, steps) = match said {
+            Said::Say(r) => return r.map(Outcome::Done),
+            Said::Run(name, steps) => (name, steps),
+        };
+        let risky = steps.iter().any(|s| s.1.confirm().is_some());
+        let list: Vec<_> = steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.0)).collect();
+        let jobs = steps.into_iter().map(|s| Job::Do(s.1)).collect();
+        if risky {
+            let title = if name.is_empty() { "Do all of this?".into() } else { format!("{name}? It does this:") };
+            return Ok(Outcome::Ask(format!("{title}\n{}", list.join("\n")), vec!["Yes".into()], Then::Plan(jobs)));
+        }
+        self.run_plan(jobs, source, now, true).await
+    }
+
+    /// With `all`, a step that fails does not keep the others from running.
+    async fn run_plan(&self, jobs: Vec<Job>, source: &str, now: &Zoned, all: bool) -> Result<Outcome, String> {
+        let (total, mut done, mut later, mut failed) = (jobs.len(), Vec::new(), Vec::new(), 0);
         for j in jobs {
             let r = match j {
                 Job::Tidy(_) if self.exec.dry => Ok("[dry run] sort files".into()),
@@ -342,19 +403,32 @@ impl Agent {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
                     Ok(Outcome::Show(m, _)) => Ok(m),
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
+                        later.push(n);
+                        continue;
+                    }
                     Ok(Outcome::Next(..)) => Err("Ask for that one by itself.".into()),
                     Err(e) => Err(e),
                 },
             };
             match r {
                 Ok(m) => done.push(m),
+                Err(e) if all => {
+                    failed += 1;
+                    done.push(e);
+                }
                 Err(e) => {
                     done.push(format!("Stopped at step {} of {total}: {e}", done.len() + 1));
                     return Err(done.join("\n"));
                 }
             }
         }
-        Ok(Outcome::Done(done.join("\n")))
+        let said = done.join("\n");
+        match later.is_empty() {
+            false => Ok(Outcome::Next(Next::Many(later), said)),
+            true if failed == total => Err(said),
+            true => Ok(Outcome::Done(said)),
+        }
     }
 
     fn answer(&self, res: Result<Outcome, String>, input: String, source: &str, now: &Zoned) -> Answer {
@@ -399,7 +473,7 @@ impl Agent {
             (Some(w), Some(n)) => match (w.ask.options.get(n), w.then) {
                 (None, _) => Err("That was not one of the options. Nothing was done.".into()),
                 (Some(_), Then::Do(a)) => self.run(a, source, now).await,
-                (Some(_), Then::Plan(jobs)) => self.run_plan(jobs, source, now).await,
+                (Some(_), Then::Plan(jobs)) => self.run_plan(jobs, source, now, false).await,
                 (Some(_), Then::Send(mut l)) => {
                     let p = l.swap_remove(n);
                     let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());

@@ -1,7 +1,7 @@
 # The scenarios from the brief
 
 "Simulated phone" means the tests in `agent/tests/`: a real agent in pretend mode, and the same network and encryption code
-the app uses. The app itself has not run on the Note10 yet, so the last column says what is still open there. The steps
+the app uses. Only pairing, volume and brightness have run on the Note10 yet, so the last column says what is still open there. The steps
 are in `phone-checks.md`. Tests are run with `tools/build.sh test`, and those marked (relay) with `tools/test-relay.sh`,
 against a relay on this machine.
 
@@ -26,3 +26,15 @@ against a relay on this machine.
 | 17 | Phone in battery saver: rings on time | not checked. The app uses the kind of alarm that Android promises to ring on time | all of it |
 | 18 | The folder copied elsewhere works, and deleting it leaves nothing | `copied_folder`, `tools/verify-portable.sh` | |
 | 19 | One hour idle, and 24 hours on the phone | see `measurements.md` | battery use over 24 hours |
+
+## Added later
+
+| Scenario | What was checked | Still open |
+|---|---|---|
+| Messages typed in a hurry | about 50 sentences in `messy.rs`, 35 others that must stay not understood, random letters, `messy_typing` | your own way of typing |
+| Conversation, downloads, plans for after them | `agent/tests/chat.rs` | a real browser download |
+| Notifications, answers and codes | `notifications`, `buttons_on_a_real_bus` | real apps |
+| Phone apps in the menu | `apps_in_the_menu` | scrcpy with the Note10 |
+| Phone apps over the Wi-Fi | only that the phone is found among others | all of it |
+| Shared headphones, music and calls | `hears_the_laptop`, `music_waits_for_calls` | real sound |
+| Routines and alerts | `routines`, `each_trouble_is_told_once` | |

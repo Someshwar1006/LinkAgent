@@ -12,6 +12,9 @@ Item {
     property color fill: "transparent"
     implicitWidth: box
     implicitHeight: box
+    // Drawn into a picture first, because the drawing itself ignores the edges of a list that scrolls.
+    layer.enabled: true
+    layer.smooth: true
     Shape {
         width: icon.box
         height: icon.box

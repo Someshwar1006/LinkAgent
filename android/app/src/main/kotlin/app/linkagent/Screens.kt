@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -113,7 +114,7 @@ interface Acts {
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Controls", Draw.SLIDERS), DOWNLOADS("Downloads", Draw.DOWN) }
 enum class Page { MAIN, SETTINGS, SOUND, PAIR }
-enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS }
+enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES }
 
 /** A question in this app's own look. */
 class Ask(val title: String, val text: String = "", val options: List<Pair<String, () -> Unit>>, val strong: Boolean = true, val no: String? = "Cancel", val field: String? = null, val typed: (String) -> Unit = {}, val gone: () -> Unit = {})
@@ -222,6 +223,8 @@ private fun ChatPage(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize()) {
     Box(Modifier.fillMaxWidth().height(216.dp).background(Brush.verticalGradient(0f to Ink.back, 0.72f to Ink.back, 1f to Ink.back.copy(alpha = 0f)))) {
         Landscape(R.drawable.scene_head, Modifier.fillMaxSize(), clear = true)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Ink.back.copy(alpha = 0.75f), 0.3f to Ink.back.copy(alpha = 0.35f), 0.62f to Color.Transparent, 1f to Ink.back)))
+        // The names stay readable whatever the sky does behind them.
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Ink.back.copy(alpha = 0.72f), 0.42f to Ink.back.copy(alpha = 0.45f), 0.7f to Color.Transparent)))
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(20.dp, 10.dp, 10.dp, 0.dp)) {
             Column(Modifier.weight(1f)) {
                 T(t.laptop.name.ifEmpty { v.name.ifEmpty { "My laptop" } }, Modifier.semantics { heading() }, size = 22f, weight = 650, lines = 1)
@@ -372,6 +375,15 @@ private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
     }
     DotSlider("Volume", Draw.VOLUME, m.volume, if (m.muted) "muted" else "", off = m.muted) { n, _ -> a.quietly("volume $n") }
     DotSlider("Brightness", Draw.SUN, m.brightness) { n, last -> if (last) a.quietly("brightness ${n.coerceAtLeast(5)}") }
+    if (m.routines.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            T("Routines", Modifier.weight(1f).semantics { heading() }, size = 15f, weight = 600)
+            Btn("New", kind = Kind.OUTLINE, height = 40.dp) { a.more(More.ROUTINES) }
+        }
+        LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(m.routines) { r -> Btn(r, height = 48.dp) { a.say(r); v.tab = Tab.CHAT } }
+        }
+    }
     val tiles = listOf(
         Triple("See screen", Draw.SCREEN) { a.say("show my screen"); v.tab = Tab.CHAT },
         Triple("Find a file", Draw.FIND) { a.more(More.FIND_FILE) },
@@ -491,6 +503,7 @@ private fun SettingsPage(v: View, a: Acts) = Column(Modifier.fillMaxSize().verti
     Item(Draw.CALL, "Calls on the laptop", "See who calls, answer or reject. Music pauses", on[More.CALLS] == true) { a.more(More.CALLS) }
     Item(Draw.CLOCK, "Alarms on the laptop", "Stop or snooze them there", on[More.ALARMS] == true) { a.more(More.ALARMS) }
     Item(Draw.IMAGE, "New photos on the laptop", "Every new picture shows up in the widget there", on[More.PHOTOS] == true) { a.more(More.PHOTOS) }
+    Item(Draw.SCREEN, "Phone apps without the cable", "They open on the laptop over this Wi-Fi too", on[More.WINDOWS] == true) { a.more(More.WINDOWS) }
     Item(Draw.FILE, "Save files without asking", "What the laptop sends goes straight to Download", on[More.FILE] == true) { a.more(More.FILE) }
     Group("On this phone")
     Item(Draw.CLOCK, "Reminders") { a.more(More.REMINDERS) }

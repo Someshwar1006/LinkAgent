@@ -51,6 +51,7 @@ their buttons. Commands need the unlocked phone.
 - read the laptop's clipboard and, on the same network, fetch files of up to 25 MB from Downloads, Desktop, Documents,
   Pictures, Music and Videos if they guess a word in the name. Hidden files and other folders are out of reach
 - remove your other phones
+- see pictures of the laptop's screen, unless "Lock with fingerprint" is on in the app
 
 They cannot run a shell or any other program that is not an installed app: that does not exist in LinkAgent, and there is
 no setting that turns it on.
@@ -108,12 +109,18 @@ accounts on the laptop cannot open the agent's files or its local socket.
 
 On the phone such an attacker can do what the laptop can: ring it, set it to vibrate, stop alarms, answer or end a call
 that rings, show text, and offer files. The phone asks before it takes a file or sends any sound. The laptop has no command
-for reading the phone's messages, photos or location, or for dialling.
+for reading the phone's location or for dialling. It does get what you switch on in the app: notifications with their text, and new
+photos. With USB debugging allowed for this laptop, which phone apps in windows need, such an attacker can do anything on the phone.
+Switch it off in Android's developer options if you do not use it.
+
+"Phone apps without the cable" also keeps Android's wireless debugging on while the phone is on the laptop's Wi-Fi. Android
+then accepts only computers whose key was allowed on the phone before.
 
 ## The AI
 
 Its answer is treated like text from a stranger. It can only pick from what the agent can already do, plus sorting loose files into
-subfolders. You see the list first and nothing happens before you say yes. If one step is not allowed, the whole answer is
+subfolders. What is easy to put right again, such as the volume, happens at once. For the rest you see the list first and
+nothing happens before you say yes. If one step is not allowed, the whole answer is
 thrown away.
 
 ## What was checked

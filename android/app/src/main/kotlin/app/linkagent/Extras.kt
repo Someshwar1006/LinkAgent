@@ -101,6 +101,22 @@ object Apps {
         store["apps_told"] = print
     }
 
+    /** The user gave this once over the cable, with "linkagent phone-apps wifi". */
+    fun mayDebug(c: Context) = c.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Keeps Android's wireless debugging on while the laptop is on the same Wi-Fi, so that apps open there without the
+     * cable. Android switches it off by itself on other networks. [changed] when the user just flipped the switch.
+     */
+    fun debug(c: Context, changed: Boolean = false) = runCatching {
+        val on = Store.get(c)["windows"] == "1"
+        if (Build.VERSION.SDK_INT < 30 || !mayDebug(c) || !on && !changed) return@runCatching
+        val name = "adb_wifi_enabled"
+        val want = if (on) 1 else 0
+        val r = c.contentResolver
+        if (android.provider.Settings.Global.getInt(r, name, 0) != want) android.provider.Settings.Global.putInt(r, name, want)
+    }.onFailure { Log.w("LinkAgent", "wireless debugging: $it") }
+
     private fun icon(d: android.graphics.drawable.Drawable): String {
         val b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         d.setBounds(0, 0, 96, 96)

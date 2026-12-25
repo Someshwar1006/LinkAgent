@@ -89,6 +89,20 @@ Flickable {
             icon: "M11 7.500a3.500 3.500 0 1 0 .01 0M11 2v2M11 18v2M2 11h2M18 11h2M4.600 4.600 6 6M16 16l1.400 1.400M4.600 17.400 6 16M16 6l1.400-1.400"
             onWanted: (v, last) => { if (last) page.link.run("brightness " + Math.max(5, v)) }
         }
+        Column {
+            width: parent.width
+            spacing: 12
+            visible: (page.l.routines ?? []).length > 0
+            Say { text: "Routines"; font { pixelSize: 15; weight: Font.DemiBold } }
+            Flow {
+                width: parent.width
+                spacing: 8
+                Repeater {
+                    model: page.l.routines ?? []
+                    Press { required property string modelData; radius: 22; textSize: 14; label: modelData; onPressed: { page.link.say(modelData); page.asked() } }
+                }
+            }
+        }
         Grid {
             id: tiles
             width: parent.width

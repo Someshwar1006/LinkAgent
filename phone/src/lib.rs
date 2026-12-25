@@ -248,7 +248,7 @@ fn run(op: Op) -> Result<Value, Error> {
         }
         Op::Parse { text } => {
             let now = Zoned::now();
-            match intent::parse(&text, &now) {
+            match intent::understand(&text, &now) {
                 Intent::Do(Action::Remind { when, text }) => {
                     let mut id = hex(&linkagent_core::random());
                     id.truncate(32);

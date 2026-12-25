@@ -266,6 +266,11 @@ class MainActivity : ComponentActivity(), Acts {
             More.DESK -> ask(Ask("Charger display", "Android shows it by itself while the phone charges, if LinkAgent is chosen as the screen saver.", listOf(
                 "Choose it as screen saver" to { open(Intent(Settings.ACTION_DREAM_SETTINGS)) },
                 "Show it now" to { startActivity(Intent(this, DeskActivity::class.java)) })))
+            More.WINDOWS -> when {
+                !Apps.mayDebug(this) -> ask(Ask("Phone apps without the cable", "This needs the cable once. Connect the phone to the laptop, switch on USB debugging in Android's developer options, and run this on the laptop:\n\n./linkagent phone-apps wifi", listOf("Okay" to {})))
+                else -> { flip("windows", view.switches[what] != true); Laptop.pool.execute { Apps.debug(this, true) } }
+            }
+            More.ROUTINES -> ask(Ask("New routine", "Say its name, then what it does. For example:\nwhen I say movie mode, brightness 30 and volume 60", listOf("Save" to {}), field = "When I say", typed = { say(if (it.startsWith("when", true)) it else "when I say $it"); view.tab = Tab.CHAT }))
             More.WALLPAPER -> open(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
                 .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, ScenePaper::class.java)))
         }
@@ -288,6 +293,7 @@ class MainActivity : ComponentActivity(), Acts {
         view.switches = mapOf(
             More.CALLS to (store["calls"] != "0" && CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }),
             More.ALARMS to (listening() && store["alarms"] != "0"), More.NOTES to (listening() && store["notes"] == "1"),
+            More.WINDOWS to (Apps.mayDebug(this) && store["windows"] == "1"),
             More.FILE to (store["auto_files"] == "1"), More.LOCK to (store["lock"] == "1"),
             More.PHOTOS to (store["photos"] == "1" && CallReceiver.allowed(this, PhotoJob.NEEDED)),
         )

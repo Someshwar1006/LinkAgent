@@ -1,5 +1,6 @@
 mod agent;
 mod ai;
+mod alerts;
 mod apps;
 mod autostart;
 mod bus;
@@ -16,6 +17,7 @@ mod mirror;
 mod paths;
 mod relay;
 mod reminders;
+mod routines;
 mod seen;
 mod sound;
 mod transfer;
@@ -49,6 +51,8 @@ const HELP: &str = "LinkAgent
   linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
   linkagent do \"find my phone\"        ring it at full volume. Also \"stop alarm\", \"snooze\", \"mute my phone\"
   linkagent app <package>             show an app of the phone in a window, such as: app com.whatsapp
+  linkagent phone-apps wifi           once, with the cable: phone apps also open over the Wi-Fi
+  linkagent webcam [back]             use the phone's camera as this laptop's webcam
   linkagent phone-apps remove         take the phone's apps out of the menu again
   linkagent undo                      put back the files that were sorted last
   linkagent ai-usage                  how often the AI was asked
@@ -237,6 +241,14 @@ fn logs(paths: &Paths, count: usize) -> io::Result<Reply> {
     Ok(Reply { ask: None, ok: true, msg: lines[lines.len().saturating_sub(count)..].join("\n") })
 }
 
+/// How it went, also as a notification: started from the menu there is no terminal to read it in.
+fn shown(r: Result<(), String>) -> Reply {
+    let Err(e) = r else { return Reply { ask: None, ok: true, msg: String::new() } };
+    let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
+    let _ = block_on(async { exec::Exec::new(dry).notify("Phone on the laptop", &e, &[], false).await });
+    Reply { ask: None, ok: false, msg: e }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -280,13 +292,18 @@ fn main() -> ExitCode {
             let to = (!to.is_empty()).then(|| to.join(" "));
             command(p, Request::SendFile { path: std::fs::canonicalize(file)?, to })
         }),
-        ["app", package] => go(&|p| {
-            mirror::open_app(&p.root, package).map(|()| Reply { ask: None, ok: true, msg: String::new() }).or_else(|e| {
-                // Started from the menu there is no terminal to read this in.
-                let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
-                let _ = block_on(async { exec::Exec::new(dry).notify("Phone app", &e, &[], false).await });
-                Ok(Reply { ask: None, ok: false, msg: e })
-            })
+        ["app", package] => go(&|p| Ok(shown(mirror::open_app(&p.root, package)))),
+        ["webcam"] => Ok(shown(mirror::webcam(true))),
+        ["webcam", "back"] => Ok(shown(mirror::webcam(false))),
+        ["phone-apps", "wifi"] => go(&|p| {
+            println!("This allows the LinkAgent app on the connected phone to switch on Android's wireless debugging,");
+            println!("so that phone apps open on this laptop without the cable. Only this laptop's key gets in.");
+            println!("Undo it with: adb shell pm revoke app.linkagent android.permission.WRITE_SECURE_SETTINGS\n");
+            if !autostart::yes("Allow it?")? {
+                return Ok(Reply { ask: None, ok: false, msg: "Nothing was changed.".into() });
+            }
+            let (ok, msg) = mirror::without_cable(&p.root).map_or_else(|e| (false, e), |m| (true, m));
+            Ok(Reply { ask: None, ok, msg })
         }),
         ["phone-apps", "remove"] => go(&|_| {
             let n = mirror::remove_menu()?;

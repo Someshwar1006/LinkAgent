@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -43,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -400,5 +402,7 @@ fun Landscape(which: Int, m: Modifier = Modifier, hour: Float? = null, clear: Bo
             delay(10 * 60_000)
         }
     }
-    pic?.let { Image(it.asImageBitmap(), null, Modifier.size(maxWidth, maxHeight), contentScale = ContentScale.Crop) }
+    // It takes a moment to draw, so it dawns instead of jumping in.
+    val light by animateFloatAsState(if (pic == null) 0f else 1f, tween(600), label = "dawn")
+    pic?.let { Image(it.asImageBitmap(), null, Modifier.size(maxWidth, maxHeight).graphicsLayer { alpha = light }, contentScale = ContentScale.Crop) }
 }

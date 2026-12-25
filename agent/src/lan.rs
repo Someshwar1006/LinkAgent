@@ -44,11 +44,13 @@ pub struct Config {
     /// Seconds a command may wait in the relay for the laptop before it is void.
     pub command_ttl: i64,
     pub ai: crate::ai::Settings,
+    /// Whether to tell about a low battery, a full disk and heat.
+    pub alerts: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { lan_port: linkagent_core::DEFAULT_PORT, command_ttl: 600, ai: Default::default() }
+        Config { lan_port: linkagent_core::DEFAULT_PORT, command_ttl: 600, ai: Default::default(), alerts: true }
     }
 }
 

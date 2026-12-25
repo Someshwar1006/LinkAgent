@@ -1,9 +1,17 @@
 # Design notes
 
 ## Agent
-One thread sleeps until the local socket, the reminder timer or D-Bus wakes it. Nothing polls.
+One thread sleeps until the local socket, a timer or D-Bus wakes it. Only the look at battery, disk and heat repeats.
 
 - `intent.rs`, `timeparse.rs`: text to action. Phrases such as "lock" must match as a whole, so extra words never trigger an action by accident.
+- `messy.rs`: only for sentences that `intent.rs` does not know. Each word is put right towards the words that commands are made
+  of; a swapped letter or a slip to the next key counts less than a wrong letter. About 700 ordinary words are never changed,
+  so "clock" does not become "lock". The result must again be a whole command. If it cannot be put right again, the agent asks.
+- `routines.rs`: several commands under a name, and several commands in one message.
+- `alerts.rs`: looks at battery, disk and heat every two minutes, and says each trouble once.
+- `chat.rs`: the conversation in `data/chat.jsonl`. `bus.rs` is the widget's way to it, on the user's own session bus.
+- `jobs.rs`: downloads and copies. KDE's list of them comes from the widget; own downloads are run by curl.
+- `mirror.rs`: the phone's notifications, its apps in the menu, and scrcpy windows.
 - `exec.rs`: the only code that acts on the laptop. No shell.
 - `reminders.rs`: an append-only event log in `data/`, replayed at start. A reminder stays stored until its notification was accepted by the desktop.
 - `desktop.rs`: brightness, media, battery, clipboard, screenshots and power, through the desktop's D-Bus services.
@@ -41,9 +49,11 @@ The socket is readable by the owner only. Apps are started with the user's own e
 | zxing core (app) | reads the pairing QR code. One library without dependencies. Google's ready-made scanner was tried first and dropped: it brings a usage-reporting component into the app |
 
 ## The app
-Kotlin with the platform's own widgets. All network and crypto code is the Rust library in `phone/`, reached through one
+Kotlin with Jetpack Compose. `Look.kt` has the colours, the dots and the landscape, `Screens.kt` the pages. `ScreensTest.kt` draws
+every page on the computer, into `android/app/build/screens`. All network and crypto code is the Rust library in `phone/`, reached through one
 JSON-in, JSON-out function, so the simulated-phone tests in `agent/tests/` exercise what the app really runs.
-It opens one short connection per command and keeps nothing running in the background.
+While it is open it keeps one connection for news. In the background it only runs while something is going on, such as a
+download you watch or shared sound.
 
 ## Portability check
 Comparing `$HOME` before and after cannot say who changed a file while a browser is open. `verify-portable.sh`

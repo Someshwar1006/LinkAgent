@@ -193,10 +193,15 @@ impl PhoneApps {
         for f in std::fs::read_dir(&dir)?.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             let Some(p) = name.strip_prefix(MARK).and_then(|n| n.strip_suffix(".desktop")) else { continue };
-            if !list.iter().any(|a| a.package == p) && std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\nX-LinkAgent=1\n")) {
+            if p != "camera" && !list.iter().any(|a| a.package == p) && std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\nX-LinkAgent=1\n")) {
                 std::fs::remove_file(f.path())?;
             }
         }
+        let camera = format!(
+            "[Desktop Entry]\nType=Application\nName=Phone camera\nComment=Use the phone as a webcam\nExec={} webcam\nIcon=camera-web\nCategories=X-LinkAgentPhone;\nStartupWMClass={MARK}camera\nX-LinkAgent=1\n",
+            quote(&bin)
+        );
+        write(&dir.join(format!("{MARK}camera.desktop")), &camera)?;
         write(&data.join("desktop-directories/linkagent-phone.directory"), "[Desktop Entry]\nType=Directory\nName=Phone\nIcon=smartphone\n")?;
         write(&config.join("menus/applications-merged/linkagent.menu"), MENU)
     }
@@ -226,7 +231,9 @@ fn adb(args: &[&str]) -> Res<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn phone() -> Res<String> {
+fn phone(root: &Path) -> Res<String> {
+    let kept = root.join("data/phone/serial");
+    let serial = std::fs::read_to_string(&kept).unwrap_or_default();
     let until = Instant::now() + Duration::from_secs(6);
     let mut known = Vec::new();
     // Over the Wi-Fi adb finds the phone by itself a moment after it starts.
@@ -234,6 +241,11 @@ fn phone() -> Res<String> {
         known = parse_devices(&adb(&["devices"])?);
         if let Some((s, true)) = known.first() {
             return Ok(s.clone());
+        }
+        // adb only looks for phones by itself that were paired its own way, so it is told where this one is.
+        if let Some(a) = (!serial.is_empty()).then(|| adb(&["mdns", "services"]).ok()).flatten().and_then(|t| announced(&t, serial.trim())) {
+            adb(&["connect", &a])?;
+            continue;
         }
         std::thread::sleep(Duration::from_millis(400));
     }
@@ -262,6 +274,54 @@ fn running(program: &str) -> bool {
     dir.flatten().any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| c.trim() == program))
 }
 
+/// The address of the phone among those that Android's wireless debugging announces on this network.
+fn announced(services: &str, serial: &str) -> Option<String> {
+    let mine = format!("adb-{serial}-");
+    services.lines().find_map(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let hit = w.len() == 3 && w[0].starts_with(&mine) && w[1].starts_with("_adb-tls-connect");
+        hit.then(|| w[2].to_string())
+    })
+}
+
+/// Lets the app on the phone switch on wireless debugging, which Android only allows over the cable, once.
+pub fn without_cable(root: &Path) -> Res<String> {
+    let list = parse_devices(&adb(&["devices"])?);
+    let Some((serial, _)) = list.iter().find(|(s, ready)| *ready && !s.contains(':') && !s.contains("._tcp")) else {
+        return Err("Connect the phone with the cable, with USB debugging on, and allow this laptop on the phone.".into());
+    };
+    let out = adb(&["-s", serial, "shell", "pm", "grant", "app.linkagent", "android.permission.WRITE_SECURE_SETTINGS", "2>&1"])?;
+    if !out.trim().is_empty() {
+        return Err(format!("The phone said no: {}", clean(&out, 300)));
+    }
+    write(&root.join("data/phone/serial"), serial).map_err(|e| e.to_string())?;
+    Ok("Done. Now switch on \"Phone apps without the cable\" in LinkAgent on the phone.".into())
+}
+
+/// The virtual camera that programs on the laptop see.
+fn camera(sys: &Path) -> Option<String> {
+    let l = std::fs::read_dir(sys.join("devices/virtual/video4linux")).ok()?;
+    l.flatten().map(|d| d.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("video")).min()
+}
+
+/// Shows the phone's camera in a window and to every program that wants a webcam, until the window is closed.
+pub fn webcam(front: bool) -> Res<()> {
+    let to = camera(Path::new("/sys")).ok_or(
+        "The laptop needs a virtual camera first. Run this once after each start: sudo modprobe v4l2loopback card_label=\"Phone camera\" exclusive_caps=1",
+    )?;
+    let root = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.parent()?.to_path_buf())).unwrap_or_default();
+    let mut c = Command::new("scrcpy");
+    c.args(["--video-source=camera", "--no-audio", "--camera-size=1280x720", "--window-title=Phone camera", "--window-width=480"]);
+    c.arg(format!("--camera-facing={}", if front { "front" } else { "back" }));
+    c.arg(format!("--v4l2-sink=/dev/{to}"));
+    if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
+        println!("[dry run] {c:?}");
+        return Ok(());
+    }
+    c.arg(format!("--serial={}", phone(&root)?));
+    show(c, &format!("{MARK}camera"), "The phone's camera")
+}
+
 /// Shows an app of the phone until its window is closed. This is what the menu entries start.
 pub fn open_app(root: &Path, package: &str) -> Res<()> {
     if !package_ok(package) {
@@ -272,10 +332,15 @@ pub fn open_app(root: &Path, package: &str) -> Res<()> {
         println!("[dry run] scrcpy {}", window("SERIAL", package, &name, false).join(" "));
         return Ok(());
     }
-    let serial = phone()?;
+    let serial = phone(root)?;
     let mut c = Command::new("scrcpy");
     c.args(window(&serial, package, &name, running("scrcpy")));
-    c.env("SDL_APP_ID", format!("{MARK}{package}")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    show(c, &format!("{MARK}{package}"), &name)
+}
+
+/// Runs scrcpy until its window is closed. `id` ties the window to its entry in the menu, and so to its icon.
+fn show(mut c: Command, id: &str, name: &str) -> Res<()> {
+    c.env("SDL_APP_ID", id).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     user_env(&mut c);
     let mut child = c.spawn().map_err(|e| format!("\"scrcpy\" could not be started: {e}. It is in the package scrcpy."))?;
     let mut why = String::new();
@@ -341,6 +406,13 @@ mod tests {
         assert_eq!(parse_devices(t).len(), 2);
         assert_eq!(parse_devices("List of devices attached\nR58M1234\tunauthorized\n"), [("R58M1234".into(), false)]);
         assert!(parse_devices("List of devices attached\n\n").is_empty());
+    }
+
+    #[test]
+    fn finds_the_phone_on_the_network() {
+        let t = "List of discovered mdns services\nadb-OTHER-x1\t_adb-tls-connect._tcp\t192.168.1.9:4000\nadb-R58M1234-Ab3d\t_adb-tls-pairing._tcp\t192.168.1.5:4100\nadb-R58M1234-Ab3d\t_adb-tls-connect._tcp\t192.168.1.5:37123\n";
+        assert_eq!(announced(t, "R58M1234").as_deref(), Some("192.168.1.5:37123"));
+        assert_eq!(announced(t, "R58"), None);
     }
 
     #[test]

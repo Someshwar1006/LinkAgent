@@ -10,6 +10,7 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import org.junit.Assert.assertEquals
@@ -45,7 +46,7 @@ class ScreensTest {
             ),
             listOf(iso, Job("b", "holiday-photos.zip", "Chrome", percent = 32, total = 212_000_000, done = 68_000_000, left = 180),
                 Job("c", "Copying videos to the USB drive", "Files", percent = 88, left = 40), Job("d", "backup.tar.gz", "LinkAgent", phase = "done", total = 18_000_000)),
-            Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds"), "Shut down", way,
+            Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf("Focus mode", "Good night", "Movie mode")), "Shut down", way,
         )
     }
 
@@ -59,7 +60,7 @@ class ScreensTest {
         val a = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         a.setContent(content = content)
         // Pictures are drawn on other threads, so real time has to pass as well.
-        repeat(25) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(30) }
+        repeat(25) { Snapshot.sendApplyNotifications(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(40) }
         val v = a.window.decorView
         return save(name, v)
     }
@@ -76,20 +77,28 @@ class ScreensTest {
 
     private val none = object : Acts {}
 
-    @Test fun chat() { shoot("chat") { App(talk(), view(), none) } }
-    @Test fun downloads() { shoot("downloads") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) } }
-    @Test fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }
-    @Test fun settings() { shoot("settings") { App(talk(), view().also { it.page = Page.SETTINGS }, none) } }
-    @Test fun sound() { Share.toLaptop = true; shoot("sound") { App(talk(), view().also { it.page = Page.SOUND }, none) }; Share.toLaptop = false }
-    @Test fun pairing() { shoot("pairing") { App(talk(), view().also { it.paired = false }, none) } }
+    /** One after the other in one test: Compose keeps its first main thread, and what is drawn later never shows in a second test. */
+    @Test fun screens() {
+        val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing)
+        val only = System.getenv("SCREENS")?.split(',')
+        for ((name, draw) in all) if (only == null || name in only) draw()
+    }
 
-    @Test fun question() {
+    private fun chat() { shoot("chat") { App(talk(), view(), none) } }
+    private fun downloads() { shoot("downloads") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) } }
+    private fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }
+    private fun settings() { shoot("settings") { App(talk(), view().also { it.page = Page.SETTINGS }, none) } }
+    private fun sound() { Share.toLaptop = true; shoot("sound") { App(talk(), view().also { it.page = Page.SOUND }, none) }; Share.toLaptop = false }
+    private fun pairing() { shoot("pairing") { App(talk(), view().also { it.paired = false }, none) } }
+
+    private fun question() {
         shoot("question") {
             App(talk(), view().also { it.asks.add(Ask("Save this file from the laptop?", "holiday-photos.zip, 21 MB", listOf("Save" to {}, "No, thanks" to {}), no = null)) }, none)
         }
     }
 
-    @Test fun talking() {
+    private fun talking() {
         val pic = BitmapFactory.decodeResource(c.resources, R.drawable.scene_wide).asImageBitmap()
         val t = talk(Way.RELAY)
         t.pretend(listOf(
@@ -106,7 +115,7 @@ class ScreensTest {
         shoot("talking") { App(t, view(), object : Acts { override fun load(name: String, size: Long): ImageBitmap = pic }) }
     }
 
-    @Test fun nothing() { val t = talk(Way.OFFLINE); t.pretend(emptyList(), emptyList(), Machine("My laptop"), "", Way.OFFLINE); shoot("nothing") { App(t, view(), none) } }
+    private fun nothing() { val t = talk(Way.OFFLINE); t.pretend(emptyList(), emptyList(), Machine("My laptop"), "", Way.OFFLINE); shoot("nothing") { App(t, view(), none) } }
 
     @Test @Config(qualifiers = "w844dp-h390dp-land-xhdpi") fun desk() { shoot("desk") { Desk(talk(), { at * 1000 }, "Call home at 9:00", 64 to true, {}, 20.2f) } }
 

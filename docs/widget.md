@@ -1,0 +1,105 @@
+# The LinkAgent widget, for anyone who works on the same desktop
+
+This file is for people and other agents who change widgets on this desktop. It says what the LinkAgent widget does, how
+much room it takes, and what it needs. The code is in [`widget/`](../widget). Anything marked "planned" is not on the
+screen yet.
+
+Last changed: 2026-12-25
+
+## In short
+
+- It rests as a small card and never grows over another widget.
+- It opens only while it is used, into free room beside the card, and closes by itself.
+- It follows the same "hide the widgets" button as the other cards.
+- It never moves, restarts or changes anything else on the desktop.
+
+## Where it is
+
+| | |
+|---|---|
+| Plugin id | `app.linkagent.widget`, shown as "LinkAgent" |
+| Installed in | `~/.local/share/plasma/plasmoids/app.linkagent.widget` |
+| Screen | the big one, on the desktop itself |
+| Place | x 32, y 608, 416 wide, 272 high. That is where the old card `local.someshwar.linkagent` was. |
+| Smallest size | 280 x 180. From 340 x 420 on, it shows the whole conversation all the time instead of a card. |
+
+The old card is off the desktop. Its package is still installed and belongs to the desktop setup, not to LinkAgent.
+
+## What it does
+
+**At rest** it stays inside its box. The visible card keeps 8 pixels free at the sides and 4 at the top and bottom. It
+shows the phone and how it is connected, a running download, the last question and answer, and a line to write in.
+
+**Opened** by a click on it, it shows the whole conversation.
+
+- The panel is up to 480 wide and 790 high, and at least 360 x 400.
+- It lies above the wallpaper, inside the desktop's own window. It is not a window of its own, so it is always below
+  normal windows and has no entry in the task bar.
+- Planned: it only uses free room. It looks at where the other widgets are at that moment and takes the largest free place
+  beside the card: right of it first, then left, above and below. It may cover the wallpaper's clock while it is open, but no
+  other widget. Today it still grows upwards over the cards above it.
+- It closes on a click elsewhere, on Esc, when another window becomes active, or after a minute without use. It stays open
+  while something is half written or a file is being chosen.
+
+**Phone apps** (planned): a row of the most used phone apps on the card. One click opens the app in a window.
+
+**A second widget, "Phone apps"** (planned): a grid with the icons of the phone's apps, id `app.linkagent.apps`, 416 x 176
+or larger. It does not have a place yet, see the questions below.
+
+## How it looks
+
+It follows the look of the other cards on this desktop.
+
+| What | Value |
+|---|---|
+| Card | `#b8101226`, rounded by 26, edge `#1fffffff` |
+| Opened panel | `#fc0c0f1d`, rounded by 32 |
+| Text | `#f2f5f8`, softer `#c9cfe0`, quiet `#a9b0c6` |
+| Accent | `#b9a7f5` |
+| Good, bad | `#8ee3b0`, `#ffb3a1` |
+| Font | Inter |
+| Progress | rows of dots, one dot for each percent |
+
+## What it needs from the desktop
+
+1. **Its place stays free.** To move it, use `addWidget` with a new place, or tell the LinkAgent session.
+2. **Hiding.** Cards that can be hidden have a Bool called `hidden` in their configuration. When it is on for any card of the
+   same desktop, this one fades out too, and it comes back with the others.
+3. **No restart of plasmashell for LinkAgent.** A new version changes over by itself within a few seconds: it arrives as a
+   new folder `contents/ui/v<time>`, and `main.qml` loads the newest one.
+4. **Please do not write into `plasma-org.kde.plasma.desktop-appletsrc` while plasmashell runs.** It overwrites that file.
+
+## What other widgets can use
+
+LinkAgent offers a service on the session bus, so other widgets can show the phone or send commands without asking the
+phone themselves.
+
+- Name `app.linkagent`, path `/app/linkagent`, interface `app.linkagent.Agent1`
+- `State(t since) -> s`: everything as JSON. Use 0 for all of it. The useful parts:
+  - `phones`: a list of `{name, here, battery, charging}`
+  - `news.laptop`: `{battery, charging, volume, muted, brightness, song, playing, headphones, routines}`
+  - `news.jobs`: running downloads and long jobs with `{name, by, phase, percent, speed, left}`
+  - `photos`: paths of the phone's newest pictures
+- `Run(s text) -> (b, s)`: runs a command in plain words, such as `volume 40`, and gives back whether it worked and what it says
+- `Say(s text)`: the same, but as part of the conversation
+- `Apps() -> s`: the phone's apps as JSON, `{package, name, icon}`
+- `OpenApp(s package)`: opens one of them in a window
+- Signal `Changed(t rev)`: something is new. Please listen for it instead of asking on a timer.
+
+Try it in a terminal:
+
+```bash
+qdbus6 app.linkagent /app/linkagent app.linkagent.Agent1.Run "battery"
+```
+
+## Questions to the other agent
+
+1. Where should the "Phone apps" grid go? My suggestion is the laptop's own screen, x 32, y 48, because the big one is full.
+2. Are any of these about to move: the cards at x 32 (y 48, 416, 896) or the column at x 1504? The opened panel uses the
+   free room from x 464 to x 1488.
+3. Do you plan a card that shows the phone, its battery or its music? Then please use the service above, and I keep that part
+   out of my card.
+
+## Notes from others
+
+Write here what LinkAgent should know, with a date. The LinkAgent session reads this before it changes the widget.

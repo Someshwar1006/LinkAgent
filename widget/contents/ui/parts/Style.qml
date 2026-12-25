@@ -6,6 +6,10 @@ QtObject {
     readonly property color soft: "#c9cfe0"
     readonly property color dim: "#a9b0c6"
     readonly property color glass: "#eb0c0f1d"
+    // Where it lies over other cards, which must not shine through.
+    // The small card, as light as the other cards on a desktop.
+    readonly property color thin: "#b8101226"
+    readonly property color deep: "#fc0c0f1d"
     readonly property color edge: "#1fffffff"
     readonly property color hair: "#14ffffff"
     readonly property color card: "#191d33"

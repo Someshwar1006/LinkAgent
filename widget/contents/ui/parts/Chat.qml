@@ -9,12 +9,16 @@ Rectangle {
     property bool controls: false
     property string trouble: ""
     signal startWanted()
+    // Opened over the small card: it has a way back, and stays while a file is being picked or something is half written.
+    property bool popup: false
+    readonly property bool held: files.visible || input.text !== ""
+    signal closed()
     radius: 32
     color: Style.glass
     border { width: 1; color: Style.edge }
     clip: true
 
-    readonly property var phone: link.phones.find(p => p.here) ?? link.phones[0] ?? null
+    readonly property var phone: link.main
     readonly property string status: !link.up ? "LinkAgent is not running"
         : !phone ? "No phone paired yet"
         : phone.here ? "Here on Wi-Fi" + (phone.battery != null ? ", battery " + phone.battery + "%" : "")
@@ -44,7 +48,7 @@ Rectangle {
             Row {
                 width: parent.width
                 spacing: 8
-                Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: !chat.link.up ? Style.bad : chat.phone?.here ? Style.good : chat.link.away && chat.phone ? Style.accent : Style.line }
+                Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: chat.link.dot }
                 Say { width: parent.width - 16; text: chat.status; color: Style.soft; font.pixelSize: 14; wrapMode: Text.NoWrap; elide: Text.ElideRight }
             }
         }
@@ -54,6 +58,7 @@ Rectangle {
             Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Find my phone"; icon: "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"; onPressed: chat.send("Find my phone") }
             Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Send a file to the phone"; icon: "m18 10.500-7.300 7.300a4.400 4.400 0 0 1-6.200-6.200L12 4.100a3 3 0 0 1 4.200 4.200L8.900 15.600a1.500 1.500 0 0 1-2.100-2.100l6.600-6.600"; onPressed: files.open() }
             Press { plain: !chat.controls; radius: 22; hint: chat.controls ? "Back to the conversation" : "Volume, brightness and music"; icon: "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"; onPressed: chat.controls = !chat.controls }
+            Press { plain: true; radius: 22; visible: chat.popup; hint: "Make it small again"; icon: "M9.500 4v5.500H4M12.500 18v-5.500H18M9.500 9.500 3.500 3.500M12.500 12.500l6 6"; onPressed: chat.closed() }
         }
         Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }
     }
@@ -173,7 +178,7 @@ Rectangle {
                 font { family: Style.font; pixelSize: 16 }
                 Accessible.name: "Message"
                 onAccepted: chat.send(text)
-                Keys.onEscapePressed: { text = ""; focus = false }
+                Keys.onEscapePressed: { if (text || !chat.popup) { text = ""; focus = false } else chat.closed() }
                 // The last thing said, to change and send again.
                 Keys.onUpPressed: { for (let i = list.count - 1; i >= 0 && !text; i--) { const l = JSON.parse(chat.link.lines.get(i).json); if (l.me) text = l.text } }
             }

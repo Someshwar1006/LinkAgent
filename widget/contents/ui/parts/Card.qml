@@ -1,0 +1,137 @@
+import QtQuick
+import "."
+
+// The small form: who is there, what runs or was said last, and a line to write on. Any click opens the whole conversation.
+Rectangle {
+    id: card
+    property Link link
+    readonly property bool near: over.hovered
+    signal opened()
+    radius: 26
+    color: Style.thin
+    border { width: 1; color: over.hovered || activeFocus ? Style.line : Style.edge }
+    clip: true
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: "LinkAgent. Press to open the conversation."
+    Keys.onReturnPressed: opened()
+    Keys.onSpacePressed: opened()
+
+    readonly property var phone: link?.main ?? null
+    readonly property var job: link?.running[0] ?? null
+    property var asked: null
+    property var last: null
+    function look() {
+        let a = null, q = null
+        const n = link?.lines.count ?? 0
+        for (let i = n - 1; i >= Math.max(0, n - 12) && !(a && q); i--) {
+            const l = JSON.parse(link.lines.get(i).json)
+            if (!a && !l.me) a = l
+            else if (!q && l.me) { q = l; break }
+        }
+        last = a
+        asked = q
+    }
+    onLinkChanged: look()
+    Component.onCompleted: look()
+    Connections { target: card.link; function onGrown() { card.look() } }
+
+    Item {
+        id: head
+        width: parent.width
+        height: 58
+        Icon { id: device; x: 18; anchors.verticalCenter: parent.verticalCenter; width: 28; height: 28; box: 40; stroke: 2.6; path: "M7 2h12a5 5 0 0 1 5 5v26a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5ZM10.500 32.500h5" }
+        Say {
+            id: name
+            anchors { left: device.right; leftMargin: 2; verticalCenter: parent.verticalCenter }
+            width: Math.min(implicitWidth, parent.width - 200)
+            text: card.phone?.name ?? "LinkAgent"
+            font { pixelSize: 15; weight: Font.DemiBold }
+            wrapMode: Text.NoWrap; elide: Text.ElideRight
+        }
+        Row {
+            anchors { right: parent.right; rightMargin: 18; verticalCenter: parent.verticalCenter }
+            spacing: 7
+            Rectangle { width: 7; height: 7; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: card.link?.dot ?? Style.line }
+            Say { text: card.link?.brief ?? ""; color: Style.soft; font.pixelSize: 13; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter }
+        }
+        Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }
+    }
+
+    Column {
+        id: body
+        anchors { top: head.bottom; bottom: foot.top; left: parent.left; right: parent.right; topMargin: 14; leftMargin: 20; rightMargin: 20 }
+        spacing: 10
+        clip: true
+        // What runs.
+        Column {
+            width: parent.width
+            spacing: 9
+            visible: card.job !== null
+            Item {
+                width: parent.width
+                height: pct.height
+                Say { anchors.verticalCenter: parent.verticalCenter; width: parent.width - pct.width - 14; text: (card.job?.name ?? "") + ((card.link?.running.length ?? 0) > 1 ? " and " + (card.link.running.length - 1) + " more" : ""); font { pixelSize: 14; weight: Font.DemiBold } wrapMode: Text.NoWrap; elide: Text.ElideMiddle }
+                Percent { id: pct; anchors.right: parent.right; visible: card.job?.percent != null; value: card.job?.percent ?? 0; cell: 2.6 }
+            }
+            Dots { width: parent.width; visible: card.job?.percent != null; value: card.job?.percent ?? 0; off: card.job?.phase === "paused" }
+        }
+        Say {
+            width: parent.width
+            visible: card.asked !== null && card.last !== null && card.asked.at <= card.last.at && card.job === null
+            text: card.asked?.text ?? ""
+            color: Style.dim
+            font.pixelSize: 13
+            wrapMode: Text.NoWrap; elide: Text.ElideRight
+        }
+        Say {
+            width: parent.width
+            text: !card.link?.up ? "LinkAgent is not running. Click to start it."
+                : card.last ? (card.last.text || "Here you go.") : "Write what you want done, the way you would say it."
+            color: card.last?.state === "failed" ? Style.bad : Style.text
+            font.pixelSize: 15
+            lineHeight: 1.25
+            maximumLineCount: Math.max(1, Math.floor((body.height - y - (hint.visible ? 26 : 0)) / 20))
+            elide: Text.ElideRight
+        }
+        Say {
+            id: hint
+            visible: card.last?.ask != null
+            text: "Click to answer"
+            color: Style.accent
+            font { pixelSize: 13; weight: Font.DemiBold }
+            wrapMode: Text.NoWrap
+        }
+    }
+
+    Rectangle {
+        id: foot
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 }
+        height: 46
+        radius: 23
+        color: Style.field
+        Say { x: 18; anchors.verticalCenter: parent.verticalCenter; text: "Message, or drop a file here"; color: Style.dim; font.pixelSize: 15; wrapMode: Text.NoWrap }
+        Rectangle {
+            anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            width: 38; height: 38; radius: 19
+            color: Style.accent
+            Icon { anchors.centerIn: parent; path: "M11 18V4M5 10l6-6 6 6"; color: Style.ink; width: 20; height: 20 }
+        }
+    }
+    HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: card.opened() }
+    DropArea {
+        id: drop
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        onDropped: e => { for (const u of e.urls) if (String(u).startsWith("file://")) card.link.sendFile(u); e.accept(Qt.CopyAction) }
+        Rectangle {
+            anchors.fill: parent
+            radius: card.radius
+            visible: drop.containsDrag
+            color: "#f0191d33"
+            border { width: 2; color: Style.accent }
+            Say { anchors.centerIn: parent; text: "Drop to send it to " + (card.phone?.name ?? "the phone"); font { pixelSize: 16; weight: Font.DemiBold } }
+        }
+    }
+}

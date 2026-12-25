@@ -136,6 +136,8 @@ pub struct Phone {
     pub locked: bool,
     /// The UDP port where it hears a knock, see `KNOCK`.
     pub door: Option<u16>,
+    /// Android may stop the app there while the screen is off, because the user has not allowed otherwise yet.
+    pub nap: bool,
 }
 
 /// Something for a phone that is listening right now.

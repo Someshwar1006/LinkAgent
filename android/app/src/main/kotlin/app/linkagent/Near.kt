@@ -372,6 +372,7 @@ class LinkService : Service() {
             .onFailure { Log.w("LinkAgent", "link: $it") }.isSuccess
         if (!placed || !wanted(this)) { stopSelf(); return START_NOT_STICKY }
         if (!on) begin()
+        awake(this)
         talk.poke()
         return START_STICKY
     }
@@ -512,6 +513,19 @@ class LinkService : Service() {
 
         fun locked(c: Context) = c.getSystemService(KeyguardManager::class.java).isDeviceLocked
         fun lit(c: Context) = c.getSystemService(PowerManager::class.java).isInteractive
+    }
+}
+
+/** The laptop has something for this phone, and Android had put the app to sleep. */
+class WakeReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        if (!LinkService.wanted(c)) return
+        LinkService.awake(c)
+        LinkService.look(c)
+        Near.get(c).moved()
+        // Also without the service, which Android may not allow to start from here: long enough to get what is new.
+        Talk.get(c).listen(20_000)
+        Talk.get(c).poke()
     }
 }
 

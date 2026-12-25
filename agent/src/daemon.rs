@@ -337,6 +337,8 @@ struct Heard {
 
 /// A phone that said something directly this recently is around, even if it does not wait for news just now.
 const HERE: Duration = Duration::from_secs(12);
+/// A phone that was woken and has not come by then does not hear.
+const WAKES: Duration = Duration::from_secs(10);
 /// How often a phone on the cable is looked for while none is connected.
 const CABLE: Duration = Duration::from_secs(15);
 /// Room for JSON in one message, also through the relay.
@@ -365,6 +367,12 @@ struct Phones {
     /// The port that the phones were told about, where they were last heard.
     knocked: Option<u16>,
     doors: Doors,
+    /// The phones that Android's debugging service reaches, also while the app there is asleep.
+    adb: Vec<String>,
+    /// When a phone that is asleep was first woken, until it is heard.
+    woken: HashMap<String, Instant>,
+    /// There is something that phones should hear of even if they have to be woken for it.
+    wake: bool,
     orders: Vec<(String, i64, Order)>,
     /// How far each phone was told through the relay, and when.
     pushed: HashMap<String, (u64, Instant)>,
@@ -637,7 +645,7 @@ impl Phones {
                 if text.is_empty() {
                     return None;
                 }
-                let r = match self.here(&n.device).is_some() {
+                let r = match self.hears(&n.device) {
                     true => {
                         self.order(&n.device, PhoneAct::Reply, &n.id, &text);
                         Ok(())
@@ -680,7 +688,7 @@ impl Phones {
         let o = Order { id: self.new_id(), act, ring: ring.into(), text: text.into() };
         self.orders.push((device.into(), at, o));
         self.chat.touch();
-        self.urgent = true;
+        (self.urgent, self.wake) = (true, true);
     }
 
     /// How a phone is connected right now, if it is.
@@ -688,6 +696,57 @@ impl Phones {
         let h = self.heard.get(id)?;
         let waits = self.follows.iter().any(|f| f.device.id == id && f.alive());
         (waits || h.at.elapsed() < HERE).then_some(h.via)
+    }
+
+    /// The way to a phone whose app Android has put to sleep: its debugging service still answers and can wake it.
+    fn rope(&self, id: &str) -> Option<&str> {
+        if self.woken.get(id).is_some_and(|t| t.elapsed() > WAKES) {
+            return None;
+        }
+        let ip = self.doors.ip(id).map(|ip| format!("{ip}:"));
+        let mine = self.adb.iter().find(|s| ip.as_ref().is_some_and(|ip| s.starts_with(ip)));
+        // With a single phone there is no doubt which one it is.
+        let only = self.agent.devices.borrow().list.len() == 1;
+        mine.or(self.adb.first().filter(|_| only)).map(String::as_str)
+    }
+
+    /// Whether something said now gets to the phone at once, awake or not.
+    fn hears(&self, id: &str) -> bool {
+        self.here(id).is_some() || self.rope(id).is_some()
+    }
+
+    /// Wakes the phones that are not listening, if there is a way.
+    fn rouse(&mut self) {
+        let ids: Vec<String> = self.agent.devices.borrow().list.iter().map(|d| d.id.clone()).collect();
+        for id in ids {
+            if self.here(&id).is_some() {
+                continue;
+            }
+            let Some(serial) = self.rope(&id).map(String::from) else { continue };
+            if let std::collections::hash_map::Entry::Vacant(e) = self.woken.entry(id) {
+                e.insert(Instant::now());
+                tokio::task::spawn_local(crate::adb::wake(serial));
+            }
+        }
+    }
+
+    /// Android's debugging service reaches other phones than before.
+    fn ropes(&mut self, now: Vec<String>) {
+        for s in now.iter().filter(|s| !self.adb.contains(s)) {
+            if let (false, Some(port)) = (crate::adb::wireless(s), self.lan.port()) {
+                let s = s.clone();
+                tokio::task::spawn_local(async move {
+                    crate::adb::reverse(&s, port).await;
+                });
+            }
+        }
+        // One that just came is worth a new try.
+        if now.iter().any(|s| !self.adb.contains(s)) {
+            self.woken.clear();
+            self.wake = true;
+        }
+        self.adb = now;
+        self.chat.touch();
     }
 
     /// A line for each phone, for "status".
@@ -698,6 +757,7 @@ impl Phones {
                 Some(Via::Wifi) => format!("\n  {}: connected over the network{battery}", d.name),
                 Some(Via::Cable) => format!("\n  {}: connected over the cable{battery}", d.name),
                 Some(Via::Bluetooth) => format!("\n  {}: connected over Bluetooth{battery}", d.name),
+                None if self.rope(&d.id).is_some() => format!("\n  {}: connected, asleep until there is something for it{battery}", d.name),
                 None => format!("\n  {}: not connected", d.name),
             }
         };
@@ -803,7 +863,7 @@ impl Phones {
         if what == PhoneAct::Unlisten {
             return fail("No sound is shared right now.");
         }
-        let near: Vec<&Device> = list.iter().filter(|d| self.follows.iter().any(|f| f.device.id == d.id)).collect();
+        let near: Vec<&Device> = list.iter().filter(|d| self.follows.iter().any(|f| f.device.id == d.id) || self.hears(&d.id)).collect();
         if !near.is_empty() {
             let names = near.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
             let near: Vec<String> = near.iter().map(|d| d.id.clone()).collect();
@@ -940,7 +1000,7 @@ impl Phones {
             card,
             buttons,
         });
-        self.urgent = true;
+        (self.urgent, self.wake) = (true, true);
     }
 
     /// What a command leaves for the daemon to do. None when it takes longer: then `finish` is called again.
@@ -1240,7 +1300,10 @@ impl Phones {
         if rems != self.rems_seen {
             self.rems_seen = rems;
             self.rems = self.chat.touch();
-            self.urgent = true;
+            (self.urgent, self.wake) = (true, true);
+        }
+        if std::mem::take(&mut self.wake) {
+            self.rouse();
         }
         let rev = self.chat.rev;
         let urgent = std::mem::take(&mut self.urgent);
@@ -1289,9 +1352,11 @@ impl Phones {
                 let phones: Vec<_> = list
                     .iter()
                     .map(|d| {
-                        let via = self.here(&d.id);
+                        let (via, rope) = (self.here(&d.id), self.rope(&d.id));
                         let p = self.heard.get(&d.id).map(|h| h.phone.clone()).unwrap_or_default();
-                        serde_json::json!({"name": d.name, "here": via.is_some(), "via": via, "battery": p.battery, "charging": p.charging, "locked": p.locked})
+                        let asleep = via.is_none() && rope.is_some();
+                        let via = via.or(rope.map(|s| if crate::adb::wireless(s) { Via::Wifi } else { Via::Cable }));
+                        serde_json::json!({"name": d.name, "here": via.is_some(), "via": via, "asleep": asleep, "nap": p.nap, "battery": p.battery, "charging": p.charging, "locked": p.locked})
                     })
                     .collect();
                 let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);
@@ -1466,7 +1531,7 @@ impl Phones {
         self.agent.log("cli", "send a file", ok, &msg);
         // A phone that listens hears of it at once.
         self.chat.touch();
-        self.urgent = true;
+        (self.urgent, self.wake) = (true, true);
         Reply { ask: None, ok, msg }
     }
 
@@ -1479,6 +1544,7 @@ impl Phones {
         if let Ok(p) = from {
             let phone = self.heard.remove(&d.id).map(|h| h.phone).unwrap_or_default();
             self.heard.insert(d.id.clone(), Heard { at: Instant::now(), phone, via: p.via });
+            self.woken.remove(&d.id);
         }
         let (id, job, max, chat) = match msg {
             ToLaptop::Ping { id } => {
@@ -1755,7 +1821,7 @@ impl Phones {
         if list.is_empty() {
             return Reply { ask: None, ok: false, msg: "No phone is paired. Pair one with: ./linkagent pair".into() };
         }
-        let (near, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|d| self.here(&d.id).is_some());
+        let (near, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|d| self.hears(&d.id));
         let mut near: Vec<_> = near.into_iter().map(|d| d.name).collect();
         if !near.is_empty() {
             self.announce(text, State::Done, None, Vec::new());
@@ -1829,6 +1895,9 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         fade: None,
         knocked: None,
         doors,
+        adb: Vec::new(),
+        woken: HashMap::new(),
+        wake: false,
         urgent: false,
         matters: chat_rev,
         rems: chat_rev,
@@ -1859,6 +1928,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         tokio::task::spawn_local(near::addresses_change(tx.clone()));
         tokio::task::spawn_local(near::sleeping(tx.clone()));
         tokio::task::spawn_local(crate::blue::serve(p.lan.shared.clone(), tx.clone()));
+    }
+    // Tests pretend to be this service, at a port of their own.
+    if !p.agent.exec.dry || std::env::var_os("ANDROID_ADB_SERVER_PORT").is_some() {
+        tokio::task::spawn_local(crate::adb::watch(tx.clone()));
     }
     ready();
 
@@ -1989,6 +2062,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         p.knock();
                         continue;
                     }
+                    Msg::Adb(l) => {
+                        p.ropes(l);
+                        continue;
+                    }
                     Msg::Sleep(down) => {
                         if down {
                             for f in std::mem::take(&mut p.follows) {
@@ -1996,6 +2073,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                                 let _ = f.back.send(ToPhone::Chat { id: f.id, news });
                             }
                         } else {
+                            p.woken.clear();
+                            p.wake = true;
                             p.knock();
                         }
                         continue;

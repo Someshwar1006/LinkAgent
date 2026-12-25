@@ -305,7 +305,15 @@ class MainActivity : ComponentActivity(), Acts {
 
     // ---- What only the user can allow
 
+    /** Without these the connection breaks or nothing is heard of the laptop, so they do not wait to be found. */
+    private fun urge() {
+        if (view.locked || view.asks.isNotEmpty() || !view.paired) return
+        val s = view.steps.firstOrNull { it.due(this) } ?: return
+        ask(Ask(s.title, s.why, listOf((if (s == Step.AWAKE) "Go on" else getString(R.string.open_settings)) to { step(s) }), no = "Later"))
+    }
+
     override fun step(s: Step) = when (s) {
+        Step.SHOW -> open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         Step.AWAKE -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)
         Step.BLUE -> blue()
@@ -467,13 +475,14 @@ class MainActivity : ComponentActivity(), Acts {
         LinkService.look(this)
         talk.watch()
         laptop.offered = { o -> runOnUiThread { offered(o) } }
-        if (view.locked) unlock { view.locked = false }
+        if (view.locked) unlock { view.locked = false; urge() }
         if (store.laptop != null) check()
     }
 
     override fun onResume() {
         super.onResume()
         refresh()
+        urge()
     }
 
     override fun onStop() {

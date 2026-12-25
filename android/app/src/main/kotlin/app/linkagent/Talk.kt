@@ -208,7 +208,7 @@ class Talk private constructor(private val context: Context) {
         val phone = JSONObject()
         if (b != null) phone.put("battery", b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / b.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1))
             .put("charging", b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
-        phone.put("locked", LinkService.locked(context)).put("door", LinkService.door)
+        phone.put("locked", LinkService.locked(context)).put("door", LinkService.door).put("nap", Step.AWAKE.missing(context))
         calm = hold == POCKET
         return JSONObject().put("t", "chat").put("id", "s").put("since", synchronized(this) { synced }).put("wait", hold > 0).put("hold", hold)
             .put("calm", calm).put("phone", phone)

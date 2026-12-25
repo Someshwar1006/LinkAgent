@@ -1,3 +1,4 @@
+mod adb;
 mod agent;
 mod ai;
 mod alerts;

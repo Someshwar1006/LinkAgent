@@ -41,6 +41,11 @@ impl Doors {
         self.save();
     }
 
+    /// Where a phone was last heard on the network.
+    pub fn ip(&self, device: &str) -> Option<Ipv4Addr> {
+        self.list.get(device).map(|d| d.ip)
+    }
+
     pub fn forget(&mut self, known: impl Fn(&str) -> bool) {
         let n = self.list.len();
         self.list.retain(|id, _| known(id));

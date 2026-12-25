@@ -1,0 +1,121 @@
+//! Android's debugging service on this laptop ("adb"), spoken to directly: which phones it reaches, and one command on
+//! one of them. It is never started from here, so without it nothing happens at all.
+use crate::lan::Msg;
+use std::io;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
+
+/// How often it is looked for while it does not run. A closed port on the laptop itself answers at once.
+const AGAIN: Duration = Duration::from_secs(30);
+
+async fn open(what: &str) -> io::Result<TcpStream> {
+    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037);
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await?;
+    ask(&mut s, what).await?;
+    Ok(s)
+}
+
+/// A question is its length in four hexadecimal digits and then the text. "OKAY" comes back, or "FAIL" and why.
+async fn ask(s: &mut TcpStream, what: &str) -> io::Result<()> {
+    s.write_all(format!("{:04x}{what}", what.len()).as_bytes()).await?;
+    let mut b = [0; 4];
+    s.read_exact(&mut b).await?;
+    if &b == b"OKAY" {
+        return Ok(());
+    }
+    Err(io::Error::other(text(s).await.unwrap_or_default()))
+}
+
+async fn text(s: &mut TcpStream) -> io::Result<String> {
+    let mut b = [0; 4];
+    s.read_exact(&mut b).await?;
+    let n = std::str::from_utf8(&b).ok().and_then(|n| usize::from_str_radix(n, 16).ok()).ok_or(io::ErrorKind::InvalidData)?;
+    let mut b = vec![0; n];
+    s.read_exact(&mut b).await?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Phones that are ready, the ones on a cable first. The virtual phone of the tests is not meant.
+fn ready(list: &str) -> Vec<String> {
+    let one = |l: &str| l.split_once('\t').filter(|(s, how)| *how == "device" && !s.starts_with("emulator-")).map(|(s, _)| s.to_string());
+    let mut v: Vec<String> = list.lines().filter_map(one).collect();
+    v.sort_by_key(|s| wireless(s));
+    v
+}
+
+pub fn wireless(serial: &str) -> bool {
+    serial.contains(':') || serial.contains("._tcp")
+}
+
+/// Says which phones can be reached, now and whenever that changes.
+pub async fn watch(tx: mpsc::Sender<Msg>) {
+    let mut was = Vec::new();
+    loop {
+        if let Ok(mut s) = open("host:track-devices").await {
+            while let Ok(l) = text(&mut s).await {
+                let is = ready(&l);
+                if is != was {
+                    was = is;
+                    if tx.send(Msg::Adb(was.clone())).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        if !std::mem::take(&mut was).is_empty() && tx.send(Msg::Adb(Vec::new())).await.is_err() {
+            return;
+        }
+        sleep(AGAIN).await;
+    }
+}
+
+/// Runs a command in the phone's own shell. `None` if that did not work or took too long.
+pub async fn shell(serial: &str, command: &str) -> Option<String> {
+    let go = async {
+        let mut s = open(&format!("host:transport:{serial}")).await?;
+        ask(&mut s, &format!("shell:{command}")).await?;
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await?;
+        Ok::<_, io::Error>(String::from_utf8_lossy(&out).into_owned())
+    };
+    timeout(Duration::from_secs(8), go).await.ok()?.ok()
+}
+
+/// Lets a phone on the cable reach this laptop as if the program ran on the phone itself.
+pub async fn reverse(serial: &str, port: u16) -> bool {
+    let go = async {
+        let mut s = open(&format!("host:transport:{serial}")).await?;
+        ask(&mut s, &format!("reverse:forward:tcp:{port};tcp:{port}")).await?;
+        // The first yes is for the question, the second for having done it.
+        let mut b = [0; 4];
+        s.read_exact(&mut b).await?;
+        Ok::<_, io::Error>(&b == b"OKAY")
+    };
+    timeout(Duration::from_secs(8), go).await.is_ok_and(|r| r.unwrap_or(false))
+}
+
+/// Wakes LinkAgent on the phone. Some phones freeze an app soon after the screen is off, together with its line to this
+/// laptop. Only Android's own shell may send this, see WakeReceiver in the app.
+pub async fn wake(serial: String) {
+    const APP: &str = "app.linkagent";
+    let line = format!("am broadcast --include-stopped-packages -n {APP}/.WakeReceiver; am start-foreground-service -n {APP}/.LinkService");
+    let said = shell(&serial, &line).await;
+    if std::env::var_os("LINKAGENT_DEBUG").is_some() {
+        eprintln!("wake {serial}: {}", said.as_deref().unwrap_or("no answer").trim());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_phones() {
+        let l = "192.168.1.8:4000\tdevice\nR58M1\tdevice\nemulator-5554\tdevice\nX2\tunauthorized\nadb-Q-1._adb-tls-connect._tcp\toffline\n";
+        assert_eq!(ready(l), ["R58M1", "192.168.1.8:4000"]);
+        assert!(ready("").is_empty());
+    }
+}

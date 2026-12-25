@@ -93,6 +93,8 @@ pub enum Msg {
     Left,
     /// This laptop has another address.
     Moved,
+    /// The phones that Android's debugging service reaches now.
+    Adb(Vec<String>),
     /// The laptop goes to sleep, or is back.
     Sleep(bool),
     /// The Bluetooth door is open, at this address of the laptop. Empty when it is closed.

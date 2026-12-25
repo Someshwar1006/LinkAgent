@@ -22,4 +22,6 @@ fi
 (cd android && JAVA_TOOL_OPTIONS="-Duser.home=$LINKAGENT_ROOT/.toolchain/android-user -Djava.io.tmpdir=$TMPDIR" \
   "$LINKAGENT_ROOT/.toolchain/gradle-dist/bin/gradle" --console=plain -q :app:assembleRelease)
 mkdir -p bin; cp android/app/build/outputs/apk/release/app-release.apk bin/linkagent.apk
+# The laptop offers this one to phones that have an older version.
+sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' android/app/build.gradle.kts > bin/linkagent.apk.version
 ls -l bin/linkagent.apk

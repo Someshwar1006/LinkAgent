@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=LinkAgent
+Comment=Tell your laptop and phone what to do
+Type=Service
+Icon=phone
+X-KDE-PluginInfo-Name=linkagent
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-EnabledByDefault=true
+X-Plasma-API=DBus
+X-Plasma-DBusRunner-Service=app.linkagent
+X-Plasma-DBusRunner-Path=/runner
+X-Plasma-Request-Actions-Once=true
+X-Plasma-Runner-Min-Letter-Count=4
+X-Plasma-Runner-Syntaxes=la :q:,ring my phone
+X-Plasma-Runner-Syntax-Descriptions=Gives this sentence to LinkAgent,Everyday sentences work without the la in front

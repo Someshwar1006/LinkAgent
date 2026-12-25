@@ -89,7 +89,7 @@ impl Doors {
 }
 
 /// The router, from the kernel's table: numbers in hexadecimal, lowest byte first.
-fn gateway() -> Option<Ipv4Addr> {
+pub fn gateway() -> Option<Ipv4Addr> {
     let table = std::fs::read_to_string("/proc/net/route").ok()?;
     route(&table)
 }

@@ -13,7 +13,7 @@ const WORDS: &str = "brightness screenshot clipboard reminders reminder remind d
     dimmer darker loud bright dark increase decrease raise lower reduce turn switch power sleep suspend undo find where show \
     what which running memory using check status progress going when after keep awake answer reject decline hang call alarm \
     listen listening microphone webcam camera send routines help forget copy maximum shut down off set make change file \
-    how much long slow left on up me and take doing the please";
+    how much long slow left on up me and take doing the please hotspot tethering automatic automatically";
 
 /// Only looked for in reminders, where names of people and things are not to be touched.
 const TIMES: &str = "minutes minute hours hour seconds tomorrow tonight today morning evening afternoon noon midnight every \

@@ -58,6 +58,8 @@ object Ringing {
         val what = m.getString("act")
         if (what == "wait" || !Store.get(c).firstTime(m.getString("id"))) return
         if (what == "reply" || what == "dismiss") return AlarmListener.answer(m.getString("ring"), if (what == "reply") m.optString("text") else null)
+        // The hotspot takes some seconds, and the line to the laptop does not wait for it.
+        if (what.startsWith("spot")) return Laptop.pool.execute { val (ok, text) = run(c, what); if (!ok) say(c, text) else Talk.get(c).poke() }
         val (ok, text) = run(c, what, m.getString("ring"))
         // Good news about ringing arrives there by itself.
         if (!ok || what == "mute" || what == "unmute") say(c, text)
@@ -72,6 +74,7 @@ object Ringing {
         val audio = c.getSystemService(AudioManager::class.java)
         return when (what) {
             "find" -> if (Finder.start(c)) true to c.getString(R.string.find_on) else false to c.getString(R.string.find_off)
+            "spoton", "spotoff" -> Hotspot.set(c, what == "spoton").let { bad -> (bad == null) to (bad ?: c.getString(R.string.done)) }
             // Only asks. Nothing is heard until somebody here says yes.
             "listen" -> { SoundService.ask(c); true to c.getString(R.string.sound_asked) }
             "unlisten" -> if (SoundService.stop(c)) true to c.getString(R.string.stopped) else false to c.getString(R.string.sound_none)

@@ -13,6 +13,7 @@ use crate::paths::Paths;
 use crate::relay::{Relay, Setup};
 use crate::reminders::pretty;
 use crate::seen::Seen;
+use crate::spot::{self, Spot};
 use crate::transfer::Transfers;
 use futures_util::StreamExt;
 use jiff::Zoned;
@@ -428,6 +429,11 @@ struct Phones {
     present: Vec<(String, Via)>,
     /// When to look again whether one of them left.
     fade: Option<tokio::time::Instant>,
+    spot: Spot,
+    /// What the last look for the usual Wi-Fi found, and whether the internet answered.
+    spot_seen: (bool, Option<bool>),
+    /// When the laptop was last seen on the mains.
+    mains: Option<Instant>,
     /// The port that the phones were told about, where they were last heard.
     knocked: Option<u16>,
     doors: Doors,
@@ -907,6 +913,66 @@ impl Phones {
         }
     }
 
+    /// The phone that lies near, as far as its hotspot goes: the first one that hears the laptop.
+    fn near_phone(&self) -> spot::Phone {
+        let l = self.agent.devices.borrow();
+        let some = l.list.iter().find(|d| self.here(&d.id).is_some());
+        some.map_or_else(Default::default, |d| {
+            let p = self.heard.get(&d.id).map(|h| h.phone.clone()).unwrap_or_default();
+            spot::Phone { here: true, spot: p.spot, dead: p.dead, battery: p.battery }
+        })
+    }
+
+    /// Has the hotspot's next step done.
+    fn spot_do(&mut self, l: Vec<spot::Do>) {
+        for d in l {
+            match d {
+                spot::Do::Phone(on) => {
+                    let id = self.agent.devices.borrow().list.iter().find(|d| self.here(&d.id).is_some()).map(|d| d.id.clone());
+                    self.agent.log("hotspot", if on { "turn it on" } else { "turn it off" }, id.is_some(), "");
+                    if let Some(id) = id {
+                        self.order(&id, if on { PhoneAct::SpotOn } else { PhoneAct::SpotOff }, "", "");
+                    }
+                }
+                spot::Do::Join(id) => {
+                    if !self.agent.exec.dry {
+                        tokio::task::spawn_local(spot::join(id));
+                    }
+                }
+                spot::Do::Scan => {
+                    let (tx, id) = (self.tx.clone(), self.spot.home().to_string());
+                    tokio::task::spawn_local(async move { tx.send(Msg::Air(spot::near(id).await)).await });
+                }
+                spot::Do::Probe => {
+                    let tx = self.tx.clone();
+                    tokio::task::spawn_local(async move { tx.send(Msg::Probed(spot::probe().await)).await });
+                }
+                spot::Do::Say(text, b) => {
+                    let failed = b.iter().any(|b| b.0 == "Try again");
+                    self.announce(&text, if failed { State::Failed } else { State::Done }, None, b.into_iter().map(|(l, s)| button(l, s)).collect());
+                }
+            }
+        }
+    }
+
+    /// Looks whether the phone's hotspot has to step in, or can go.
+    fn hotspot(&mut self) {
+        let phone = self.near_phone();
+        // The laptop is a guest of the phone if the phone is its router.
+        if self.spot.net.up && phone.spot == Some(true) {
+            let l: Vec<String> = self.agent.devices.borrow().list.iter().map(|d| d.id.clone()).collect();
+            if near::gateway().is_some_and(|g| l.iter().any(|id| self.doors.ip(id) == Some(g))) {
+                self.spot.guest();
+            }
+        }
+        let (air, probed) = self.spot_seen;
+        let l = self.spot.step(phone, air, probed, Zoned::now().timestamp().as_second());
+        if !l.is_empty() {
+            self.spot_seen = (false, None);
+        }
+        self.spot_do(l);
+    }
+
     /// "find my phone", "stop alarm" and so on. The laptop cannot call a phone on the local network, so this needs
     /// the relay, unless the phone rings and is waiting for a decision.
     fn tell_to(&mut self, what: PhoneAct) -> Reply {
@@ -1110,6 +1176,21 @@ impl Phones {
                 None => a.reply = self.offer(&p, None),
             },
             Next::Phones(act) => a.reply = self.tell_to(act),
+            Next::Spot(None) => {
+                a.reply.msg = self.spot.how(self.near_phone());
+                a.buttons = vec![button("Turn on", "hotspot on"), button("Turn off", "hotspot off")];
+            }
+            Next::Spot(Some(on)) => {
+                let (r, l) = self.spot.want(on, self.near_phone(), now);
+                self.spot_do(l);
+                set(&mut a, r);
+            }
+            Next::SpotAuto(on) => {
+                self.spot.set_auto(on);
+                let r = if on { "Okay. When the Wi-Fi goes and your phone is near, its hotspot turns on by itself." } else { "Okay, your phone's hotspot only turns on when you say so." };
+                a.buttons = vec![if on { button("Undo", "hotspot auto off") } else { button("Undo", "hotspot auto on") }];
+                set(&mut a, Ok(r.into()));
+            }
             Next::Many(l) => {
                 let mut said: Vec<String> = Some(std::mem::take(&mut a.reply.msg)).filter(|m| !m.is_empty()).into_iter().collect();
                 let (mut w, mut good) = (w, !said.is_empty());
@@ -2046,12 +2127,23 @@ impl Phones {
 }
 
 /// `ready` is called once the socket accepts connections.
-pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
-    let since = Instant::now();
+/// Where the short commands reach the agent.
+fn listen(paths: &Paths) -> io::Result<UnixListener> {
     let sock = paths.socket();
     let _ = std::fs::remove_file(&sock);
-    let listener = UnixListener::bind(crate::short_path(&sock)?.1)?;
+    let l = UnixListener::bind(crate::short_path(&sock)?.1)?;
     std::fs::set_permissions(&sock, PermissionsExt::from_mode(0o600))?;
+    Ok(l)
+}
+
+/// Whether the laptop is plugged in. One without a battery always is.
+fn on_mains() -> bool {
+    crate::desktop::charge(std::path::Path::new("/sys/class/power_supply")).is_none_or(|(_, plugged)| plugged)
+}
+
+pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io::Result<()> {
+    let since = Instant::now();
+    let (mut listener, mut lock, mut away) = (listen(&paths)?, Some(lock), None);
     let config = Config::load(&paths)?;
     let setup = Setup::load(&paths)?;
     let seen = Seen::load(paths.root.join("data/seen.jsonl"), Zoned::now().timestamp().as_second())?;
@@ -2060,6 +2152,9 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     let (wish_tx, mut wishes) = mpsc::channel::<Wish>(16);
     let widget = bus::start(wish_tx).await;
     let doors = Doors::load(paths.root.join("data/phones.json"));
+    let spot = Spot::load(paths.root.join("data/hotspot.json"));
+    // From here on a drive that goes away stops nothing.
+    crate::paths::keep_late();
     let chat_rev = chat.rev;
     let agent = Rc::new(Agent::new(paths)?);
     let files = Transfers::new(agent.paths.root.join("data/received"));
@@ -2092,6 +2187,9 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         fade: None,
         knocked: None,
         doors,
+        spot,
+        spot_seen: (false, None),
+        mains: None,
         adb: Vec::new(),
         counted: None,
         apps_rev: 0,
@@ -2126,9 +2224,11 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     if !p.agent.exec.dry {
         tokio::task::spawn_local(near::addresses_change(tx.clone()));
         tokio::task::spawn_local(near::sleeping(tx.clone()));
+        tokio::task::spawn_local(spot::watch(tx.clone()));
         tokio::task::spawn_local(crate::players::watch(tx.clone()));
         tokio::task::spawn_local(crate::blue::serve(p.lan.shared.clone(), tx.clone()));
     }
+    tokio::task::spawn_local(crate::paths::drives_change(tx.clone()));
     // Tests pretend to be this service, at a port of their own.
     if !p.agent.exec.dry || std::env::var_os("ANDROID_ADB_SERVER_PORT").is_some() {
         tokio::task::spawn_local(crate::adb::watch(tx.clone()));
@@ -2154,6 +2254,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             }
         }
         p.prick_up();
+        p.hotspot();
+        let spot = p.spot.due().map(|t| tokio::time::Instant::now() + Duration::from_secs((t - Zoned::now().timestamp().as_second()).max(1) as u64));
         let (look, going, music, alerts, fade, soon) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some(), p.fade, p.soon);
         let lonely = !p.agent.exec.dry && p.present.is_empty() && p.lan.port().is_some();
         let Phones { agent, lan, shown, rung, .. } = &mut p;
@@ -2207,6 +2309,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 }
             }
             _ = lan.accept(&tx) => {}
+            // The next turn of the loop has a look.
+            _ = tokio::time::sleep_until(spot.unwrap_or_else(tokio::time::Instant::now)), if spot.is_some() => {}
             _ = tokio::time::sleep_until(fade.unwrap_or_else(tokio::time::Instant::now)), if fade.is_some() => {}
             _ = tokio::time::sleep_until(plugged), if lonely => {
                 plugged = tokio::time::Instant::now() + CABLE;
@@ -2232,6 +2336,9 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             }
             _ = tokio::time::sleep_until(watch), if alerts => {
                 watch = tokio::time::Instant::now() + ALERTS;
+                if on_mains() {
+                    p.mains = Some(Instant::now());
+                }
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or("/".into());
                 let l = p.alerts.as_mut().map(|a| a.look(&home)).unwrap_or_default();
                 for a in l {
@@ -2278,6 +2385,49 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         }
                         continue;
                     }
+                    Msg::Net(net) => {
+                        // Unplugged by hand the laptop keeps its Wi-Fi, so only both at once is a power cut.
+                        let cut = !on_mains() && p.mains.is_some_and(|t| t.elapsed() < ALERTS * 2);
+                        p.spot.network(net, cut, Zoned::now().timestamp().as_second());
+                        continue;
+                    }
+                    Msg::Air(near) => {
+                        p.spot_seen.0 = near;
+                        continue;
+                    }
+                    Msg::Probed(good) => {
+                        p.spot_seen.1 = Some(good);
+                        continue;
+                    }
+                    Msg::Drives => {
+                        use crate::paths::Folder;
+                        match lock.as_ref().map_or(Folder::Back, |l| agent.paths.folder(l)) {
+                            Folder::Away if away.is_none() => {
+                                away = Some(Instant::now());
+                                p.announce("The drive that LinkAgent lives on is gone. I keep going from memory, and save everything once it is back.", State::Done, None, Vec::new());
+                            }
+                            Folder::Back => {
+                                // The old lock is on the mount that is gone.
+                                lock = None;
+                                match agent.paths.lock() {
+                                    Ok(Some(l)) => lock = Some(l),
+                                    // Somebody has started another one meanwhile.
+                                    Ok(None) => return Ok(()),
+                                    Err(e) => eprintln!("folder: {e}"),
+                                }
+                                match listen(&agent.paths) {
+                                    Ok(l) => listener = l,
+                                    Err(e) => eprintln!("folder: {e}"),
+                                }
+                                agent.paths.reopen_log();
+                                let left = crate::paths::write_late();
+                                agent.log("folder", "the drive is back", left == 0, &if left == 0 { String::new() } else { format!("{left} lines still wait") });
+                                away = None;
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
                     Msg::Sleep(down) => {
                         if down {
                             for f in std::mem::take(&mut p.follows) {
@@ -2286,6 +2436,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                             }
                         } else {
                             p.woken.clear();
+                            p.spot.woke();
                             p.wake = true;
                             p.knock();
                         }
@@ -2454,7 +2605,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             _ = int.recv() => break,
         }
     }
-    let _ = std::fs::remove_file(sock);
+    let _ = std::fs::remove_file(p.agent.paths.socket());
     Ok(())
 }
 

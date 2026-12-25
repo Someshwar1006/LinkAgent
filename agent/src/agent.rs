@@ -101,6 +101,9 @@ pub enum Next {
     Send(PathBuf),
     /// Something for the phones to do.
     Phones(PhoneAct),
+    /// The phone's hotspot: on, off, or how it is.
+    Spot(Option<bool>),
+    SpotAuto(bool),
     Jobs,
     Job(JobAct, String),
     After(Option<Power>),
@@ -437,7 +440,7 @@ impl Agent {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
                     Ok(Outcome::Show(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
                         later.push(n);
                         continue;
                     }
@@ -579,6 +582,8 @@ impl Agent {
         }
         let next = match a {
             Action::Phone(act) => Next::Phones(act),
+            Action::Spot(on) => Next::Spot(on),
+            Action::SpotAuto(on) => Next::SpotAuto(on),
             Action::Jobs => Next::Jobs,
             Action::Job(what, words) => Next::Job(what, words),
             Action::After(p) => Next::After(p),
@@ -688,6 +693,8 @@ impl Agent {
             | Action::Program(..)
             | Action::SendFile(_)
             | Action::Phone(_)
+            | Action::Spot(_)
+            | Action::SpotAuto(_)
             | Action::Jobs
             | Action::Job(..)
             | Action::After(_)

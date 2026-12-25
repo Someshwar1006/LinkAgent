@@ -405,6 +405,8 @@ class LinkService : Service() {
         }
         // Only Android itself sends these.
         registerReceiver(events, f)
+        registerReceiver(Hotspot.changes, Hotspot.filter)
+        Hotspot.guard(this)
     }
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
@@ -445,6 +447,7 @@ class LinkService : Service() {
             socket?.close()
             runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks) }
             runCatching { unregisterReceiver(events) }
+            runCatching { unregisterReceiver(Hotspot.changes) }
         }
     }
 

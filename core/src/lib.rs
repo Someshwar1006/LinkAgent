@@ -425,6 +425,9 @@ pub enum PhoneAct {
     Reply,
     /// Removes a notification.
     Dismiss,
+    /// The phone's hotspot. It ends by itself if the laptop does not show up in it.
+    SpotOn,
+    SpotOff,
 }
 
 /// A file the laptop has for a phone.

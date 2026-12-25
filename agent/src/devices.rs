@@ -1,9 +1,8 @@
 //! This laptop's own key and the phones it trusts.
 use linkagent_core::{device_id, generate, hex, random, unhex, Key, Pair};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,14 +30,7 @@ pub struct Devices {
     pub list: Vec<Device>,
 }
 
-/// Written beside the target and renamed, so a power cut leaves the old or the new file, never half of one.
-pub fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("new");
-    let mut f = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
-    f.write_all(data)?;
-    f.sync_data()?;
-    fs::rename(tmp, path)
-}
+pub use crate::paths::replace;
 
 impl Devices {
     pub fn load(dir: &Path) -> io::Result<Devices> {

@@ -97,6 +97,14 @@ pub enum Msg {
     Adb(Vec<String>),
     /// How much each app on the phone is used.
     Used(HashMap<String, u32>),
+    /// A drive came or went, maybe the one with the agent's folder.
+    Drives,
+    /// The laptop's own network changed.
+    Net(crate::spot::Net),
+    /// Whether the usual Wi-Fi is in the air.
+    Air(bool),
+    /// Whether the internet answers.
+    Probed(bool),
     /// The laptop goes to sleep, or is back.
     Sleep(bool),
     /// The Bluetooth door is open, at this address of the laptop. Empty when it is closed.

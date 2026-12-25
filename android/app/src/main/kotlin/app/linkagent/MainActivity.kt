@@ -351,6 +351,7 @@ class MainActivity : ComponentActivity(), Acts {
         Step.SHOW -> open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         Step.AWAKE -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)
+        Step.SPOT -> open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
         Step.BLUE -> blue()
     }
 

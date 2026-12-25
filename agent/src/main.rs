@@ -1,3 +1,11 @@
+/// Like the standard one, except that a log that cannot be written, because its drive is gone, is no reason to stop.
+macro_rules! eprintln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 mod adb;
 mod agent;
 mod ai;
@@ -24,6 +32,7 @@ mod reminders;
 mod routines;
 mod seen;
 mod sound;
+mod spot;
 mod transfer;
 
 use agent::{Agent, Reply, Request};
@@ -166,8 +175,14 @@ fn start(paths: Paths) -> io::Result<Reply> {
         return Ok(Reply { ask: None, ok: true, msg: "Already running".into() });
     }
     let log = OpenOptions::new().create(true).append(true).mode(0o600).open(paths.agent_log())?;
-    let mut c = Command::new(std::env::current_exe()?);
-    c.arg("run").arg("--ready").current_dir(&paths.root).env("LINKAGENT_HOME", &paths.root);
+    let copy = in_memory();
+    let mut c = match &copy {
+        Ok(f) => Command::new(format!("/proc/self/fd/{}", f.as_raw_fd())),
+        Err(_) => Command::new(std::env::current_exe()?),
+    };
+    c.arg0("linkagent");
+    // Not in the folder itself, or its drive could never be taken out while the agent runs.
+    c.arg("run").arg("--ready").current_dir("/").env("LINKAGENT_HOME", &paths.root);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
     // SAFETY: setsid is async-signal-safe; it detaches the agent from this terminal.
     unsafe {
@@ -185,12 +200,30 @@ fn start(paths: Paths) -> io::Result<Reply> {
     Ok(Reply { ask: None, ok: false, msg: format!("The agent did not start. See {}", paths.agent_log().display()) })
 }
 
+/// This program, copied into memory. The folder may be on a drive with a plug of its own: when the power goes out the
+/// laptop still runs, and that is just when the agent is needed.
+fn in_memory() -> io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: a valid name, and a fresh descriptor that is owned from here on.
+    let mut to = unsafe {
+        let fd = libc::memfd_create(c"linkagent".as_ptr(), libc::MFD_CLOEXEC);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        std::fs::File::from_raw_fd(fd)
+    };
+    io::copy(&mut std::fs::File::open("/proc/self/exe")?, &mut to)?;
+    Ok(to)
+}
+
 fn run(paths: Paths, detached: bool) -> io::Result<Reply> {
-    let Some(_lock) = paths.lock()? else {
+    // SAFETY: a valid name. From memory the program would be listed under the number of a file.
+    unsafe { libc::prctl(libc::PR_SET_NAME, c"linkagent".as_ptr()) };
+    let Some(lock) = paths.lock()? else {
         return Ok(Reply { ask: None, ok: false, msg: "Already running".into() });
     };
     let log = paths.agent_log();
-    block_on(daemon::run(paths, move || {
+    block_on(daemon::run(paths, lock, move || {
         if detached {
             let mut out = io::stdout();
             let _ = out.write_all(b"1").and_then(|_| out.flush());

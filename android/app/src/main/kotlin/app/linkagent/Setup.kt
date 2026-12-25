@@ -14,12 +14,14 @@ enum class Step(val icon: String, val short: String, val title: String, val text
     SHOW(Draw.BELL, "messages", "Let LinkAgent speak up", "Its notifications are switched off, so reminders and finished downloads stay silent",
         "Notifications from LinkAgent are switched off on this phone. Reminders, finished downloads and messages from the laptop stay silent until you switch them on."),
     NOTES(Draw.CHAT, "notifications", "Phone notifications on the laptop", "Read and answer them there. Android asks for \"notification access\""),
+    SPOT(Draw.SPOT, "hotspot", "Hotspot when the Wi-Fi goes", "After a power cut the laptop goes online through this phone, until the Wi-Fi is back. Android asks for \"modify system settings\""),
     BLUE(Draw.BLUE, "Bluetooth", "Bluetooth, for when there is no Wi-Fi", "Pairs once with the laptop. This phone's sound can play there too");
 
     fun missing(c: Context): Boolean = when (this) {
         AWAKE -> !c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
         SHOW -> !c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
         NOTES -> !AlarmListener.allowed(c) || Store.get(c)["notes"] != "1"
+        SPOT -> !Hotspot.allowed(c)
         BLUE -> Near.get(c).blue.let { it.adapter != null && !it.paired }
     }
 

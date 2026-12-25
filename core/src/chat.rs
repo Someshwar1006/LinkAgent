@@ -178,6 +178,10 @@ pub struct Phone {
     pub door: Option<u16>,
     /// Android may stop the app there while the screen is off, because the user has not allowed otherwise yet.
     pub nap: bool,
+    /// Whether its hotspot is on. None as long as the user has not allowed LinkAgent to switch it.
+    pub spot: Option<bool>,
+    /// It is on Wi-Fi, but finds no internet there.
+    pub dead: bool,
 }
 
 /// Something for a phone that is listening right now.

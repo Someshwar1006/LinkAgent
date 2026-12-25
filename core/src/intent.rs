@@ -42,6 +42,10 @@ pub enum Action {
     /// Send the file with these words in its name to a phone.
     SendFile(String),
     Phone(PhoneAct),
+    /// The phone's hotspot. None asks how it is.
+    Spot(Option<bool>),
+    /// Whether it may turn on by itself.
+    SpotAuto(bool),
     /// How the downloads and other long jobs are going.
     Jobs,
     /// With some words of its name, or none for all.
@@ -153,7 +157,7 @@ impl Action {
             Running => "Looking at running programs",
             Screenshot | Screen => "Taking a picture of the screen",
             SendFile(_) => "Looking for the file",
-            Phone(_) => "Calling the phone",
+            Phone(_) | Spot(_) | SpotAuto(_) => "Calling the phone",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
             Fetch(_) => "Starting the download",
             _ => "On it",
@@ -476,7 +480,7 @@ pub(crate) fn simple(t: &[&str]) -> Intent {
         | ["what", "are", "reminders"] => return Intent::Do(Action::ListReminders),
         _ => {}
     }
-    if let Some(a) = jobs(t) {
+    if let Some(a) = jobs(t).or_else(|| spot(t)) {
         return Intent::Do(a);
     }
     if let Some(m) = seek(t) {
@@ -510,6 +514,41 @@ pub(crate) fn simple(t: &[&str]) -> Intent {
         return Intent::Unknown;
     }
     volume(&core)
+}
+
+/// "hotspot on", "turn off my phone's hotspot when the wifi is back", "never turn on the hotspot by yourself".
+/// Every word has to be one that belongs to it.
+fn spot(t: &[&str]) -> Option<Action> {
+    let two = t.windows(2).any(|w| w == ["hot", "spot"] || w == ["phone", "internet"] || w == ["phone's", "internet"] || w == ["phones", "internet"]);
+    if !two && !t.iter().any(|w| matches!(*w, "hotspot" | "tether" | "tethering")) {
+        return None;
+    }
+    let (mut on, mut auto, mut no) = (None, false, false);
+    for w in t {
+        match *w {
+            "on" | "start" | "enable" | "use" | "connect" | "join" | "activate" | "give" => on = on.or(Some(true)),
+            "off" | "stop" | "disable" | "disconnect" | "end" | "close" | "kill" | "deactivate" => on = Some(false),
+            "auto" | "automatic" | "automatically" | "itself" | "yourself" | "own" => auto = true,
+            "never" | "don't" | "not" | "no" => no = true,
+            "hotspot" | "hot" | "spot" | "tether" | "tethering" | "phone" | "phones" | "phone's" | "mobile" | "wifi" | "wi-fi" | "internet" | "data"
+            | "turn" | "switch" | "put" | "set" | "make" | "the" | "my" | "a" | "to" | "it" | "is" | "how" | "what" | "status" | "from" | "with" | "of" | "by"
+            | "laptop" | "me" | "now" | "and" | "when" | "goes" | "back" | "gone" | "power" | "please" | "check" | "show" => {}
+            _ => return None,
+        }
+    }
+    if matches!(t.first(), Some(&("is" | "how" | "what" | "check" | "show"))) {
+        return Some(Action::Spot(None));
+    }
+    // What it says about later is what happens anyway.
+    let later = t.contains(&"when");
+    Some(match (on, auto || later) {
+        (_, true) if no => Action::SpotAuto(false),
+        (Some(on), true) if !later || on => Action::SpotAuto(on),
+        (None, true) => Action::SpotAuto(true),
+        (Some(true), _) if no => Action::SpotAuto(false),
+        (None, _) if no => Action::Spot(Some(false)),
+        (on, _) => Action::Spot(on),
+    })
 }
 
 fn whole(t: &[&str]) -> Option<Action> {
@@ -797,6 +836,14 @@ mod tests {
             ("download https://Example.com/A.iso", r#"Fetch("https://Example.com/A.iso")"#),
             ("tell me when ffmpeg is done", r#"Watch("ffmpeg")"#),
             ("Show my screen", "Screen"),
+            ("hotspot", "Spot(None)"),
+            ("is the hotspot on", "Spot(None)"),
+            ("turn on my phone's hotspot", "Spot(Some(true))"),
+            ("use my phone's internet", "Spot(Some(true))"),
+            ("turn the hot spot off please", "Spot(Some(false))"),
+            ("hotspot auto off", "SpotAuto(false)"),
+            ("don't turn on the hotspot by yourself", "SpotAuto(false)"),
+            ("turn on the hotspot automatically", "SpotAuto(true)"),
             ("What's using memory?", "Running"),
             ("what can you do", "Help"),
         ] {
@@ -808,6 +855,7 @@ mod tests {
     fn never_guesses() {
         for s in [
             "find my keys",
+            "best hotspot in goa",
             "stop the car",
             "lock the front door",
             "look",

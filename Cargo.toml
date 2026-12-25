@@ -2,6 +2,10 @@
 members = ["core", "agent", "phone"]
 resolver = "2"
 
+# Without what a debugger needs, the tests are a tenth of the size.
+[profile.dev]
+debug = false
+
 [profile.release]
 opt-level = "s"
 lto = true

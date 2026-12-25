@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// What commands are made of.
-const WORDS: &str = "brightness screenshot clipboard reminders reminder remind downloads download downloading volume sound \
+const WORDS: &str = "disturb notifications codes nudges automatic brightness screenshot clipboard reminders reminder remind downloads download downloading volume sound \
     battery restart reboot shutdown previous snooze finished finishes done complete laptop computer screen phone music song track \
     video next skip pause play playing resume continue stop cancel open launch start lock mute unmute louder quieter brighter \
     dimmer darker loud bright dark increase decrease raise lower reduce turn switch power sleep suspend undo find where show \

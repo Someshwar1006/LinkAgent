@@ -76,6 +76,17 @@ enum Op {
         id: String,
         fd: i32,
     },
+    /// Shows the laptop's screen through a socket, whose end here now belongs to this call. See `Conn::view`.
+    View {
+        key: String,
+        laptop: String,
+        to: Vec<To>,
+        id: String,
+        #[serde(default)]
+        screen: String,
+        picture: bool,
+        fd: i32,
+    },
     /// Sends live sound from a pipe, whose reading end now belongs to this call. Returns when either side ends it.
     Stream {
         key: String,
@@ -223,6 +234,17 @@ fn run(op: Op) -> Result<Value, Error> {
             let mut to = unsafe { std::fs::File::from_raw_fd(fd) };
             let (c, _) = reach::open(&unhex(&key)?, &unhex(&laptop)?, &ways)?;
             state("done", c.hear(&id, &mut to)?.unwrap_or_default())
+        }
+        Op::View { key, laptop, to, id, screen, picture, fd } => {
+            use std::os::fd::FromRawFd;
+            if fd < 3 {
+                return Err(Error::Format("Bad pipe.".into()));
+            }
+            // SAFETY: the app detached this descriptor and gave it to us; nothing else closes it.
+            let app = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+            let (c, _) = reach::open(&unhex(&key)?, &unhex(&laptop)?, &to)?;
+            reach::give_up_after(c.stream_ref(), 8000);
+            state("done", c.view(&id, &screen, picture, app)?.unwrap_or_default())
         }
         Op::Stream { key, laptop, to, id, name, channels, fd } => {
             use std::os::fd::FromRawFd;

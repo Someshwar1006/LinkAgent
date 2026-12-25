@@ -161,9 +161,21 @@ pub struct Laptop {
     pub headphones: String,
     /// Names of the user's routines.
     pub routines: Vec<String>,
+    /// Nobody wants to be disturbed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The laptop's Bluetooth address, for a phone that is near but not on the same network.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub blue: String,
+}
+
+/// Something the laptop does without being asked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Auto {
+    /// The word for its switch: "auto codes off".
+    pub name: String,
+    pub text: String,
+    pub on: bool,
 }
 
 /// The phone at a glance, as it last said.
@@ -196,6 +208,26 @@ pub struct Order {
     pub text: String,
 }
 
+/// What a program on the laptop announced. The app shows it on a page of its own and never as a notification of Android's.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notice {
+    pub id: u64,
+    pub rev: u64,
+    pub at: i64,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notices {
+    /// Whatever the other side still has besides these is gone.
+    pub whole: bool,
+    pub list: Vec<Notice>,
+}
+
 /// Everything that is newer than what the other side has.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -209,6 +241,14 @@ pub struct News {
     pub laptop: Option<Laptop>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<Order>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notices: Option<Notices>,
+    /// What the laptop does by itself, all of it, when a switch changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto: Option<Vec<Auto>>,
+    /// What was copied on the laptop, for the phone's clipboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
     /// A file waits to be fetched.
     pub files: bool,
     /// Grows with every change to the reminders.

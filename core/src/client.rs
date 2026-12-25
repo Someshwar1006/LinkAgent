@@ -1,7 +1,8 @@
 //! The phone's side of a connection, over a plain blocking socket. The tests use the same code as the app.
 use crate::*;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 pub struct Conn {
@@ -153,6 +154,84 @@ impl Conn {
                 send(&mut self.s, &end)?;
                 return Ok(None);
             }
+        }
+    }
+
+    /// Shows the laptop's screen until either side ends it. `app` gets a byte that says what it is (0 a picture, 1 a message),
+    /// the length (four bytes) and the piece itself. It gives back what the finger does: a line of JSON for each `Input`.
+    pub fn view(mut self, id: &str, screen: &str, picture: bool, app: UnixStream) -> Result<Option<String>, Error> {
+        match self.ask(&ToLaptop::View { id: id.into(), screen: screen.into(), picture })? {
+            ToPhone::Result { ok: true, .. } => {}
+            ToPhone::Result { msg, .. } => return Err(Error::Refused(msg)),
+            _ => return Err(Error::Format("Unexpected answer from the laptop.".into())),
+        }
+        // A question on the laptop may take its time, and nothing comes while the phone is only a touchpad.
+        self.s.set_read_timeout(None)?;
+        self.s.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let _ = self.s.set_nodelay(true);
+        let (mut out, mut to, from) = (self.s.try_clone()?, app.try_clone()?, app);
+        let ch = std::sync::Mutex::new(&mut self.ch);
+        let lock = || ch.lock().unwrap_or_else(|e| e.into_inner());
+        let mut done = false;
+        let r = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut lines = std::io::BufReader::new(&from).lines();
+                let mut say = |i: &Input| -> Result<(), Error> {
+                    // Sealed and sent under one lock, because the other side counts.
+                    let mut ch = lock();
+                    let f = ch.seal(i)?;
+                    send(&mut out, &f)
+                };
+                while let Some(Ok(l)) = lines.next() {
+                    if serde_json::from_str::<Input>(&l).is_ok_and(|i| say(&i).is_err()) {
+                        break;
+                    }
+                }
+                let _ = say(&Input::End);
+                // Ends the other half, which waits for the next picture.
+                let _ = out.shutdown(std::net::Shutdown::Read);
+            });
+            let mut unit = Vec::new();
+            let mut give = |kind: u8, b: &[u8]| {
+                let mut head = [kind, 0, 0, 0, 0];
+                head[1..].copy_from_slice(&(b.len() as u32).to_be_bytes());
+                to.write_all(&head).and_then(|()| to.write_all(b)).is_ok()
+            };
+            let r = loop {
+                let Ok(f) = recv(&mut self.s) else { break Ok(None) };
+                let plain = match lock().open_raw(&f) {
+                    Ok(p) => p,
+                    Err(e) => break Err(e),
+                };
+                match plain.split_first() {
+                    Some((&VIDEO, p)) => unit.extend_from_slice(p),
+                    Some((&VIDEO_END, p)) => {
+                        unit.extend_from_slice(p);
+                        done = true;
+                        if !give(0, &unit) {
+                            break Ok(None);
+                        }
+                        unit.clear();
+                    }
+                    _ => match serde_json::from_slice(&plain) {
+                        Ok(ToPhone::Result { msg, .. } | ToPhone::Refused { why: msg }) => break Ok(Some(msg)),
+                        Ok(_) => {
+                            done = true;
+                            if !give(1, &plain) {
+                                break Ok(None);
+                            }
+                        }
+                        Err(e) => break Err(e.into()),
+                    },
+                }
+            };
+            // The app sees that it is over, and the thread above ends.
+            let _ = from.shutdown(std::net::Shutdown::Both);
+            r
+        });
+        match r {
+            Ok(None) if !done => Err(Error::Format("The laptop ended the connection.".into())),
+            r => r,
         }
     }
 

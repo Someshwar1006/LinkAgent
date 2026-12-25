@@ -62,6 +62,7 @@ fn goes_on_without_its_drive() {
     // And there is still only one.
     assert!(cli(&["start"]).contains("Already running"));
     assert!(cli(&["stop"]).contains("Stopped"));
+    until("ended", || !std::path::Path::new(&format!("/proc/{pid}")).exists());
     sh("umount", &[&on]);
     std::fs::remove_dir_all(place).unwrap();
 }

@@ -153,6 +153,50 @@ pub async fn sleeping(tx: mpsc::Sender<Msg>) {
     }
 }
 
+/// Says when the laptop is plugged in or unplugged, for as long as the agent runs.
+pub async fn mains_change(tx: mpsc::Sender<Msg>) {
+    use futures_util::StreamExt;
+    loop {
+        let go = async {
+            let c = crate::exec::connect(true).await?;
+            let rule = MatchRule::builder().msg_type(Type::Signal).interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?;
+            let mut s = MessageStream::for_match_rule(rule.path("/org/freedesktop/UPower")?.build(), &c, None).await?;
+            while s.next().await.is_some() {
+                if tx.send(Msg::Mains).await.is_err() {
+                    return Ok(());
+                }
+            }
+            Ok::<_, zbus::Error>(())
+        };
+        if let Err(e) = go.await {
+            eprintln!("mains: {e}");
+        }
+        sleep(Duration::from_secs(30)).await;
+    }
+}
+
+/// Says when something was copied, for as long as the agent runs. KDE leaves out what a password manager copies.
+pub async fn copies(tx: mpsc::Sender<Msg>) {
+    use futures_util::StreamExt;
+    loop {
+        let go = async {
+            let c = crate::exec::connect(false).await?;
+            let rule = MatchRule::builder().msg_type(Type::Signal).interface("org.kde.klipper.klipper")?.member("clipboardHistoryUpdated")?.build();
+            let mut s = MessageStream::for_match_rule(rule, &c, None).await?;
+            while s.next().await.is_some() {
+                if tx.send(Msg::Copied).await.is_err() {
+                    return Ok(());
+                }
+            }
+            Ok::<_, zbus::Error>(())
+        };
+        if let Err(e) = go.await {
+            eprintln!("clipboard: {e}");
+        }
+        sleep(Duration::from_secs(30)).await;
+    }
+}
+
 async fn watch_sleep(tx: &mpsc::Sender<Msg>) -> zbus::Result<()> {
     use futures_util::StreamExt;
     let c = crate::exec::connect(true).await?;

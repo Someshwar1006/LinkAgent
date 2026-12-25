@@ -144,6 +144,11 @@ impl Spot {
         !matches!(self.stage, Stage::Rest | Stage::GaveUp)
     }
 
+    /// The internet comes from the phone right now.
+    pub fn metered(&self) -> bool {
+        self.net.up && !self.kept.spot.is_empty() && self.net.id == self.kept.spot
+    }
+
     fn go(&mut self, s: Stage, now: i64) {
         (self.stage, self.since, self.next) = (s, now, now);
     }

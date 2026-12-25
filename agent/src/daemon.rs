@@ -2,6 +2,7 @@
 use crate::agent::{Agent, Answer, Next, Reply, Request, CHAT};
 use crate::alerts::Alerts;
 use crate::apps::App;
+use crate::care::{Care, Deed};
 use crate::bus::{self, Wish};
 use crate::chat::{button, Chat};
 use crate::devices::Device;
@@ -473,6 +474,23 @@ struct Phones {
     rings: Vec<Ring>,
     /// The phone's notifications that are on the screen here.
     notes: Vec<Note>,
+    notices: crate::notices::List,
+    care: Care,
+    /// What it decided and what is still to be done.
+    todo: Vec<Deed>,
+    cared: (u64, bool, bool),
+    auto_rev: u64,
+    /// How bright the screen was before the power cut.
+    bright: Option<u8>,
+    /// The desktop's number for being quiet.
+    muzzle: Option<u32>,
+    ringer: Option<(Option<tokio::process::Child>, u32)>,
+    /// The drive LinkAgent lives on is gone.
+    away: bool,
+    /// What was copied here last, and when.
+    clip: (String, u64),
+    /// The phone that shows the live screen or is the mouse.
+    viewer: Option<String>,
     apps: PhoneApps,
     /// The newest pictures from the phone.
     photos: Vec<std::path::PathBuf>,
@@ -654,6 +672,122 @@ impl Phones {
         Ok(stop)
     }
 
+    /// A phone wants to see this screen and use the mouse. One at a time, or two fingers would pull at the same pointer.
+    async fn view(&mut self, d: &Device, picture: bool) -> Result<Vec<(String, i32, i32)>, String> {
+        if let Some(name) = self.viewer.as_ref().filter(|n| **n != d.name) {
+            return Err(format!("{name} is using the laptop's screen right now."));
+        }
+        self.agent.log(&d.source(), "live screen", true, if picture { "started" } else { "started, as mouse and keyboard" });
+        self.viewer = Some(d.name.clone());
+        self.chat.touch();
+        Ok(self.agent.exec.places().await)
+    }
+
+    /// The laptop makes itself heard. A second time, or "stop", ends it.
+    async fn ring_here(&mut self) -> Result<String, String> {
+        self.hush_ring().await;
+        self.ringer = Some((self.agent.exec.ring().await?, self.agent.exec.notify("The phone is looking for this laptop", "Here I am.", &["found", "Found it"], true).await?));
+        Ok("The laptop is ringing.".into())
+    }
+
+    fn quiet_phones(&mut self, on: bool) {
+        let phones: Vec<String> = self.agent.devices.borrow().list.iter().map(|d| d.id.clone()).collect();
+        for d in phones {
+            self.order(&d, if on { PhoneAct::QuietOn } else { PhoneAct::QuietOff }, "", "");
+        }
+    }
+
+    /// Whether it was ringing.
+    async fn hush_ring(&mut self) -> bool {
+        let Some((child, note)) = self.ringer.take() else { return false };
+        // It puts the volume back when it is asked to end.
+        if let Some(id) = child.as_ref().and_then(|c| c.id()) {
+            // SAFETY: this process was started here, and it has not been waited for, so its number is still its own.
+            unsafe { libc::kill(id as i32, libc::SIGTERM) };
+        }
+        if let Some(mut c) = child {
+            tokio::task::spawn_local(async move { c.wait().await });
+        }
+        self.agent.exec.close(note).await;
+        true
+    }
+
+    /// What LinkAgent does by itself.
+    async fn care(&mut self) {
+        let now = Zoned::now().timestamp().as_second();
+        let key = (self.jobs_rev, self.spot.metered(), self.spot.net.up);
+        if key != self.cared {
+            self.cared = key;
+            let l = self.care.downloads(key.1, key.2 && !key.1, &self.jobs.list());
+            self.todo.extend(l);
+        }
+        let hushed = self.care.hushed();
+        self.todo.extend(self.care.settle(now));
+        if hushed && !self.care.hushed() {
+            self.quiet_phones(false);
+        }
+        if self.laptop.quiet != self.care.hushed() {
+            self.laptop.quiet = self.care.hushed();
+            self.laptop_rev = self.chat.touch();
+            self.urgent = true;
+        }
+        while !self.todo.is_empty() {
+            for d in std::mem::take(&mut self.todo) {
+                self.deed(d).await;
+            }
+        }
+    }
+
+    /// The laptop's own power, looked at whenever something about it may have changed.
+    fn power(&mut self) {
+        let sys = std::path::Path::new("/sys/class/power_supply");
+        let Some((percent, plugged)) = crate::desktop::charge(sys).filter(|_| !self.agent.exec.dry) else { return };
+        let left = if plugged { None } else { crate::care::left(sys) };
+        let p = crate::care::Power { plugged, percent, left, net: self.spot.net.up, drive_gone: self.away };
+        self.todo.extend(self.care.power(p, Zoned::now().timestamp().as_second()));
+    }
+
+    async fn deed(&mut self, d: Deed) {
+        let r = match d {
+            Deed::Say(text, b) => {
+                self.agent.log("by itself", "", true, &text);
+                self.announce(&text, State::Done, None, b.iter().map(|(l, s)| button(l, s)).collect());
+                let r = self.agent.exec.notify("LinkAgent", &text, &[], false).await;
+                r.map(|_| ())
+            }
+            Deed::Show(title, text) => self.agent.exec.notify(&title, &text, &[], false).await.map(|_| ()),
+            Deed::Dim => match self.laptop.brightness {
+                Some(n) if n > 25 => {
+                    self.bright = Some(n);
+                    self.agent.exec.brightness(Some((20, false))).await.map(|_| ())
+                }
+                _ => Ok(()),
+            },
+            Deed::Bright => match self.bright.take() {
+                // Unless somebody has set it since.
+                Some(n) if self.laptop.brightness.is_none_or(|b| b <= 25) => self.agent.exec.brightness(Some((n as i32, false))).await.map(|_| ()),
+                _ => Ok(()),
+            },
+            Deed::Sleep => self.agent.exec.power(Power::Sleep, true).await.map(|_| ()),
+            Deed::Pause(id) => self.job(&id, JobAct::Pause).await,
+            Deed::Resume(id) => self.job(&id, JobAct::Resume).await,
+            Deed::Quiet(true) => match self.agent.exec.quiet().await {
+                Ok(n) => {
+                    self.muzzle = Some(n);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
+            Deed::Quiet(false) => match self.muzzle.take() {
+                Some(n) => self.agent.exec.loud(n).await,
+                None => Ok(()),
+            },
+        };
+        if let Err(e) = r {
+            self.agent.log("by itself", "", false, &e);
+        }
+    }
+
     /// Pauses the music when a call comes in.
     async fn hold_music(&mut self, pause: bool) {
         if let Some(until) = &mut self.paused {
@@ -693,6 +827,14 @@ impl Phones {
         }
         buttons.extend(["open", "Open here"]);
         let old = self.notes.iter().position(|n| n.device == d.id && n.id == id).map(|i| self.notes.remove(i).number);
+        if let (Some(c), None, true) = (&code, old, self.care.on("codes")) {
+            self.clip.0.clone_from(c);
+            let r = self.agent.exec.set_clipboard(c).await;
+            self.agent.log("notification", "copy a code by itself", r.is_ok(), "");
+            if r.is_ok() {
+                title = format!("{title}. Code {c} is copied");
+            }
+        }
         let icon = self.apps.icon(&app);
         let number = self.agent.exec.phone_note(old.unwrap_or(0), &name, &title, &text, &buttons, icon.as_deref()).await?;
         // The desktop forgets old ones too.
@@ -1175,6 +1317,10 @@ impl Phones {
                 }
                 None => a.reply = self.offer(&p, None),
             },
+            Next::Phones(PhoneAct::Stop) if self.ringer.is_some() => {
+                self.hush_ring().await;
+                set(&mut a, Ok("The laptop is quiet again.".into()));
+            }
             Next::Phones(act) => a.reply = self.tell_to(act),
             Next::Spot(None) => {
                 a.reply.msg = self.spot.how(self.near_phone());
@@ -1190,6 +1336,41 @@ impl Phones {
                 let r = if on { "Okay. When the Wi-Fi goes and your phone is near, its hotspot turns on by itself." } else { "Okay, your phone's hotspot only turns on when you say so." };
                 a.buttons = vec![if on { button("Undo", "hotspot auto off") } else { button("Undo", "hotspot auto on") }];
                 set(&mut a, Ok(r.into()));
+            }
+            Next::Auto(None) => a.reply.msg = self.care.list(),
+            Next::Auto(Some((part, on))) => {
+                let r = self.care.switch(&part, on);
+                self.auto_rev = self.chat.touch();
+                self.urgent = true;
+                a.buttons = vec![button("Undo", &format!("auto {part} {}", if on { "off" } else { "on" }))];
+                set(&mut a, r);
+            }
+            Next::Quiet(secs) => {
+                self.todo.extend(self.care.hush(secs, now));
+                self.quiet_phones(secs.is_some());
+                let r = match secs {
+                    Some(s) if s < 12 * 3600 => format!("Do not disturb for {}, here and on the phone.", crate::care::long(s)),
+                    Some(_) => "Do not disturb is on, here and on the phone.".into(),
+                    None => "Notifications show again, here and on the phone.".into(),
+                };
+                if secs.is_some() {
+                    a.buttons = vec![button("End it", "do not disturb off")];
+                }
+                set(&mut a, Ok(r));
+            }
+            Next::Ring => {
+                let r = self.ring_here().await;
+                a.buttons = vec![button("Stop", "stop ringing")];
+                set(&mut a, r);
+            }
+            Next::Notices(false) => {
+                a.reply.msg = self.notices.say();
+                a.hide("the laptop's notifications");
+            }
+            Next::Notices(true) => {
+                let rev = self.chat.touch();
+                self.notices.clear(rev);
+                set(&mut a, Ok("The laptop's notifications are gone from the app.".into()));
             }
             Next::Many(l) => {
                 let mut said: Vec<String> = Some(std::mem::take(&mut a.reply.msg)).filter(|m| !m.is_empty()).into_iter().collect();
@@ -1245,7 +1426,9 @@ impl Phones {
                 set(&mut a, r);
             }
             Next::After(None) => {
+                let stays = self.care.stay();
                 let r = match (self.jobs.after.take(), self.going.take()) {
+                    (None, None) if stays => "Okay, it stays on until the battery is empty.",
                     (None, None) => "It stays on anyway.",
                     _ => "Okay, it stays on.",
                 };
@@ -1534,6 +1717,14 @@ impl Phones {
         self.orders.retain(|(_, at, _)| *at > now - RING_TTL);
         let mine = |(d, _, o): &(String, i64, Order)| (d == device).then(|| o.clone());
         n.orders = self.orders.iter().filter_map(mine).collect();
+        n.notices = if device.is_empty() { None } else { self.notices.since(since) };
+        if !device.is_empty() && (since == 0 || self.auto_rev > since) {
+            n.auto = Some(self.care.parts());
+        }
+        // Not what was copied before the phone was ever here.
+        if !device.is_empty() && since > 0 && self.clip.1 > since && self.care.on("clipboard") {
+            n.clip = Some(self.clip.0.clone());
+        }
         n.files = !device.is_empty() && !self.files.offers(device, now).is_empty();
         n.reminders = self.rems;
         self.orders.retain(|(d, ..)| d != device);
@@ -1612,7 +1803,7 @@ impl Phones {
                     .collect();
                 let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);
                 let sound = sound.map(|r| serde_json::json!({"phone": r.device.name, "name": r.name, "out": r.out}));
-                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound, "apps": self.apps_rev, "spot_auto": self.spot.auto(), "spot_busy": self.spot.busy()});
+                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound, "apps": self.apps_rev, "spot_auto": self.spot.auto(), "spot_busy": self.spot.busy(), "viewer": self.viewer});
                 let _ = back.send(all.to_string());
                 if since == 0 {
                     self.opened = Some(Instant::now());
@@ -1820,6 +2011,7 @@ impl Phones {
                         self.doors.heard(&d.id, ip, door);
                     }
                     if h.phone != phone {
+                        self.todo.extend(self.care.phone(&d.id, &d.name, phone.battery, phone.charging));
                         h.phone = phone;
                         // The widget shows it.
                         self.chat.touch();
@@ -1884,7 +2076,7 @@ impl Phones {
             }
             ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. } => unreachable!("goes to ringing()"),
             // Only means something at the start of a direct connection.
-            ToLaptop::Sound { .. } | ToLaptop::Hear { .. } => {
+            ToLaptop::Sound { .. } | ToLaptop::Hear { .. } | ToLaptop::View { .. } => {
                 return self
                     .reply(back(String::new()), ToPhone::Refused { why: "Sound only goes over the local network.".into() })
             }
@@ -1911,7 +2103,10 @@ impl Phones {
                         Job::Text(text) if text.len() > MAX_TEXT => Err(fail("That command is too long.")),
                         Job::Text(text) => Ok(Request::Do { text }),
                         Job::Pick(ask, n) => Ok(Request::Pick { ask, n }),
-                        Job::Clip(text) => Ok(Request::Clip { text }),
+                        Job::Clip(text) => {
+                            self.clip.0.clone_from(&text);
+                            Ok(Request::Clip { text })
+                        }
                         Job::Change(c) => Err(self.change(d, c).await),
                     };
                     match req {
@@ -2153,6 +2348,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     let widget = bus::start(wish_tx).await;
     let doors = Doors::load(paths.root.join("data/phones.json"));
     let spot = Spot::load(paths.root.join("data/hotspot.json"));
+    let care = Care::load(paths.root.join("data/care.json"));
     // From here on a drive that goes away stops nothing.
     crate::paths::keep_late();
     let chat_rev = chat.rev;
@@ -2164,6 +2360,17 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         photos: files.photos(PHOTOS),
         apps,
         notes: Vec::new(),
+        notices: Default::default(),
+        viewer: None,
+        care,
+        todo: Vec::new(),
+        cared: Default::default(),
+        auto_rev: 0,
+        bright: None,
+        muzzle: None,
+        ringer: None,
+        away: false,
+        clip: Default::default(),
         paused: None,
         alerts: (config.alerts && !agent.exec.dry).then(|| Alerts::new(std::path::Path::new("/sys"))),
         agent,
@@ -2214,6 +2421,8 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         files,
         rings: Vec::new(),
     };
+    // An app that was updated asks only for what is new, and may not know the switches yet.
+    p.auto_rev = p.chat.touch();
     let tz = TzWatch::new();
     let alarm = Alarm::new()?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
@@ -2226,6 +2435,20 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         tokio::task::spawn_local(near::sleeping(tx.clone()));
         tokio::task::spawn_local(spot::watch(tx.clone()));
         tokio::task::spawn_local(crate::players::watch(tx.clone()));
+        tokio::task::spawn_local(crate::notices::watch(tx.clone()));
+        tokio::task::spawn_local(near::mains_change(tx.clone()));
+        tokio::task::spawn_local(near::copies(tx.clone()));
+        let games = tx.clone();
+        tokio::task::spawn_local(async move {
+            let mut was = false;
+            loop {
+                let now = crate::care::playing(std::path::Path::new("/proc"));
+                if now != std::mem::replace(&mut was, now) && games.send(Msg::Game(now)).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
         tokio::task::spawn_local(crate::blue::serve(p.lan.shared.clone(), tx.clone()));
     }
     tokio::task::spawn_local(crate::paths::drives_change(tx.clone()));
@@ -2255,6 +2478,8 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         }
         p.prick_up();
         p.hotspot();
+        p.care().await;
+        let quiet = p.care.due().map(|t| tokio::time::Instant::now() + Duration::from_secs((t - Zoned::now().timestamp().as_second()).max(1) as u64));
         let spot = p.spot.due().map(|t| tokio::time::Instant::now() + Duration::from_secs((t - Zoned::now().timestamp().as_second()).max(1) as u64));
         let (look, going, music, alerts, fade, soon) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some(), p.fade, p.soon);
         let lonely = !p.agent.exec.dry && p.present.is_empty() && p.lan.port().is_some();
@@ -2311,6 +2536,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
             _ = lan.accept(&tx) => {}
             // The next turn of the loop has a look.
             _ = tokio::time::sleep_until(spot.unwrap_or_else(tokio::time::Instant::now)), if spot.is_some() => {}
+            _ = tokio::time::sleep_until(quiet.unwrap_or_else(tokio::time::Instant::now)), if quiet.is_some() => {}
             _ = tokio::time::sleep_until(fade.unwrap_or_else(tokio::time::Instant::now)), if fade.is_some() => {}
             _ = tokio::time::sleep_until(plugged), if lonely => {
                 plugged = tokio::time::Instant::now() + CABLE;
@@ -2339,6 +2565,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                 if on_mains() {
                     p.mains = Some(Instant::now());
                 }
+                p.power();
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or("/".into());
                 let l = p.alerts.as_mut().map(|a| a.look(&home)).unwrap_or_default();
                 for a in l {
@@ -2389,6 +2616,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         // Unplugged by hand the laptop keeps its Wi-Fi, so only both at once is a power cut.
                         let cut = !on_mains() && p.mains.is_some_and(|t| t.elapsed() < ALERTS * 2);
                         p.spot.network(net, cut, Zoned::now().timestamp().as_second());
+                        p.power();
                         continue;
                     }
                     Msg::Air(near) => {
@@ -2404,6 +2632,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         match lock.as_ref().map_or(Folder::Back, |l| agent.paths.folder(l)) {
                             Folder::Away if away.is_none() => {
                                 away = Some(Instant::now());
+                                p.away = true;
                                 p.announce("The drive that LinkAgent lives on is gone. I keep going from memory, and save everything once it is back.", State::Done, None, Vec::new());
                             }
                             Folder::Back => {
@@ -2423,9 +2652,11 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                                 let left = crate::paths::write_late();
                                 agent.log("folder", "the drive is back", left == 0, &if left == 0 { String::new() } else { format!("{left} lines still wait") });
                                 away = None;
+                                p.away = false;
                             }
                             _ => {}
                         }
+                        p.power();
                         continue;
                     }
                     Msg::Sleep(down) => {
@@ -2494,6 +2725,18 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         p.unasked();
                         continue;
                     }
+                    Msg::Notice(from, n, old) => {
+                        // Not what this agent itself shows: reminders and messages come to the phone anyway.
+                        let own = match agent.exec.bus().await {
+                            Ok(b) => b.unique_name().is_some_and(|u| u.as_str() == from),
+                            Err(_) => false,
+                        };
+                        if !own && p.care.on("notices") {
+                            let rev = p.chat.touch();
+                            p.notices.add(n, old, rev);
+                        }
+                        continue;
+                    }
                     Msg::Look => {
                         p.soon = p.soon.or(Some(tokio::time::Instant::now() + SOON));
                         continue;
@@ -2504,10 +2747,39 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         linkagent_core::programs::here(l.players.iter().map(|p| p.name.clone()));
                         l.routines = p.agent.routines.names();
                         l.blue = p.laptop.blue.clone();
+                        l.quiet = p.laptop.quiet;
                         if l != p.laptop {
                             p.laptop = l;
                             p.laptop_rev = p.chat.touch();
                         }
+                        continue;
+                    }
+                    Msg::Mains => {
+                        p.power();
+                        continue;
+                    }
+                    Msg::Game(on) => {
+                        p.todo.extend(p.care.game(on, Zoned::now().timestamp().as_second()));
+                        continue;
+                    }
+                    Msg::Copied => {
+                        // Not what came from the phone, and nothing that is too long to be useful there.
+                        if let Ok(t) = agent.exec.clipboard().await {
+                            if t != p.clip.0 && t.len() <= 8000 && !t.trim().is_empty() {
+                                p.clip = (t, p.chat.touch());
+                            }
+                        }
+                        continue;
+                    }
+                    Msg::View(d, picture, back) => {
+                        let r = p.view(&d, picture).await;
+                        let _ = back.send(r);
+                        continue;
+                    }
+                    Msg::ViewOver(d, why) => {
+                        agent.log(&d.source(), "live screen", true, &why);
+                        p.viewer = None;
+                        p.chat.touch();
                         continue;
                     }
                     Msg::Sound(d, id, name, back) => {
@@ -2566,6 +2838,12 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                     Some(b) => p.noted(b).await,
                     None => None,
                 };
+                if let Some(Press::Button(n, _) | Press::Closed(n, _)) = &b {
+                    if p.ringer.as_ref().is_some_and(|r| r.1 == *n) {
+                        p.hush_ring().await;
+                        continue;
+                    }
+                }
                 if let Some(Press::Button(n, a)) = &b {
                     if let Some(i) = p.rings.iter().position(|r| r.note == *n) {
                         p.decide(i, pressed(a));

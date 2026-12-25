@@ -106,7 +106,8 @@ pub fn live(name: &str) -> Option<i64> {
 }
 
 /// Reads kscreen-doctor's list. Only their order and size count, so this works for every scale.
-fn monitors(list: &str, used: &str) -> Vec<Screen> {
+/// Every monitor in use, with its place and size on the desktop.
+fn placed(list: &str) -> Vec<(String, [f32; 4])> {
     let all: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
     let mut l: Vec<(String, [f32; 4])> = Vec::new();
     for o in all["outputs"].as_array().into_iter().flatten().filter(|o| o["enabled"] == true) {
@@ -119,12 +120,22 @@ fn monitors(list: &str, used: &str) -> Vec<Screen> {
         }
         l.push((o["name"].as_str().unwrap_or_default().into(), [n(&o["pos"]["x"]), n(&o["pos"]["y"]), w, h]));
     }
+    l
+}
+
+/// The corner of all of them together, and how large that is.
+fn around(l: &[(String, [f32; 4])]) -> (f32, f32, f32, f32) {
+    let most = |f: fn(&[f32; 4]) -> f32| l.iter().map(|m| f(&m.1)).fold(f32::MIN, f32::max);
+    let (left, top) = (-most(|m| -m[0]), -most(|m| -m[1]));
+    (left, top, most(|m| m[0] + m[2]) - left, most(|m| m[1] + m[3]) - top)
+}
+
+fn monitors(list: &str, used: &str) -> Vec<Screen> {
+    let mut l = placed(list);
     if l.len() < 2 {
         return Vec::new();
     }
-    let most = |f: fn(&[f32; 4]) -> f32| l.iter().map(|m| f(&m.1)).fold(f32::MIN, f32::max);
-    let (left, top) = (-most(|m| -m[0]), -most(|m| -m[1]));
-    let (wide, high) = (most(|m| m[0] + m[2]) - left, most(|m| m[1] + m[3]) - top);
+    let (left, top, wide, high) = around(&l);
     if wide <= 0.0 || high <= 0.0 {
         return Vec::new();
     }
@@ -276,6 +287,46 @@ impl Exec {
         }
     }
 
+    /// Asks the desktop to show no notifications for now. Gives back a number with which that ends.
+    pub async fn quiet(&self) -> Res<u32> {
+        if self.dry {
+            println!("[dry run] quiet");
+            return Ok(1);
+        }
+        let args = ("app.linkagent", "Do not disturb", HashMap::<String, zbus::zvariant::Value>::new());
+        let to = Some("org.freedesktop.Notifications");
+        let m = self.bus().await?.call_method(to, "/org/freedesktop/Notifications", to, "Inhibit", &args).await.map_err(|e| e.to_string())?;
+        m.body().deserialize().map_err(|e| e.to_string())
+    }
+
+    pub async fn loud(&self, n: u32) -> Res<()> {
+        if self.dry {
+            println!("[dry run] loud");
+            return Ok(());
+        }
+        let to = Some("org.freedesktop.Notifications");
+        self.bus().await?.call_method(to, "/org/freedesktop/Notifications", to, "UnInhibit", &(n,)).await.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Rings loudly for a while, until what this returns is dropped.
+    pub async fn ring(&self) -> Res<Option<tokio::process::Child>> {
+        if self.dry {
+            println!("[dry run] ring");
+            return Ok(None);
+        }
+        let sound = ["ocean", "freedesktop"].map(|t| format!("/usr/share/sounds/{t}/stereo/alarm-clock-elapsed.oga")).into_iter().find(|p| Path::new(p).exists());
+        let sound = sound.ok_or("This laptop has no alarm sound.")?;
+        // Out loud, whatever the volume was, and as it was before afterwards.
+        let script = "v=$(pactl get-sink-volume @DEFAULT_SINK@ | grep -o '[0-9]*%' | head -1); m=$(pactl get-sink-mute @DEFAULT_SINK@ | grep -c yes); \
+            back() { pactl set-sink-volume @DEFAULT_SINK@ $v; [ $m = 1 ] && pactl set-sink-mute @DEFAULT_SINK@ 1; exit; }; trap back TERM INT; \
+            pactl set-sink-mute @DEFAULT_SINK@ 0; pactl set-sink-volume @DEFAULT_SINK@ 85%; \
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do pw-play \"$0\" & wait $!; done; back";
+        let mut c = std::process::Command::new("bash");
+        c.args(["-c", script, &sound]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).env("LC_ALL", "C");
+        user_env(&mut c);
+        Command::from(c).spawn().map(Some).map_err(|e| e.to_string())
+    }
+
     pub async fn set_clipboard(&self, text: &str) -> Res<String> {
         if self.dry {
             return Ok(format!("[dry run] clipboard set, {} characters", text.chars().count()));
@@ -303,6 +354,20 @@ impl Exec {
     async fn screens(&self) -> Vec<Screen> {
         let (list, used) = self.outputs().await;
         monitors(&list, &used)
+    }
+
+    /// What each monitor is called, and where its corner is on the desktop.
+    pub async fn places(&self) -> Vec<(String, i32, i32)> {
+        if self.dry {
+            return Vec::new();
+        }
+        let (list, used) = self.outputs().await;
+        let l = placed(&list);
+        if let [one] = l.as_slice() {
+            return vec![("Laptop".into(), one.1[0].round() as i32, one.1[1].round() as i32)];
+        }
+        let (left, top, wide, high) = around(&l);
+        monitors(&list, &used).into_iter().map(|s| (s.name, (s.x * wide + left).round() as i32, (s.y * high + top).round() as i32)).collect()
     }
 
     /// How many pixels high the monitor in use is, and how much larger everything is drawn there.

@@ -60,7 +60,9 @@ fn apps_in_the_menu() {
     assert!(result(c.ask(&part(true, true, vec![app("com.whatsapp", "WhatsApp")]))).0);
     let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
     left.sort();
-    assert_eq!(left, ["linkagent-camera.desktop", "linkagent-com.whatsapp.desktop", "linkagent-mine.desktop"]);
+    let whole = ["linkagent-linkagent.control.desktop", "linkagent-linkagent.screen.desktop"];
+    assert_eq!(left, ["linkagent-camera.desktop", "linkagent-com.whatsapp.desktop", whole[0], whole[1], "linkagent-mine.desktop"]);
+    assert!(l.cli(&["app", "linkagent.screen"]).contains("--window-title=Phone screen"));
     let out = l.cli(&["app", "com.whatsapp"]);
     assert!(out.contains("--start-app=com.whatsapp --window-title=WhatsApp"), "{out}");
     assert!(l.cli(&["app", "--help me.x"]).contains("not the name of an app"));
@@ -270,6 +272,34 @@ fn buttons_on_a_real_bus() {
     let (_, text, _) = next();
     assert!(text.starts_with("Chat: "), "{text}");
     assert!(!l.log().contains("482913") && !l.log().contains("on my way"));
+
+    // What another program here announces is for the page in the app. What LinkAgent itself shows is not.
+    rt.block_on(async {
+        let b = zbus::connection::Builder::address(bus.as_str()).unwrap().build().await.unwrap();
+        let hints = std::collections::HashMap::<String, zbus::zvariant::Value>::new();
+        let to = Some("org.freedesktop.Notifications");
+        let args = ("Firefox", 0u32, "firefox", "Download <b>done</b>", "ubuntu.iso &amp; more", Vec::<String>::new(), hints, -1i32);
+        b.call_method(to, "/org/freedesktop/Notifications", to, "Notify", &args).await.unwrap();
+    });
+    assert!(next().1.starts_with("Download"));
+    let ask = |c: &mut Conn, since: u64| {
+        let m = ToLaptop::Chat { id: "q".into(), since, wait: false, hold: 0, calm: true, phone: Default::default() };
+        let ToPhone::Chat { news, .. } = c.ask(&m).unwrap() else { panic!() };
+        news
+    };
+    let seen = (0..50).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(60));
+        ask(&mut c, 0).notices
+    });
+    let l1 = seen.expect("no notifications came").list;
+    assert_eq!(l1.iter().map(|n| (n.app.as_str(), n.title.as_str(), n.text.as_str())).collect::<Vec<_>>(), [("Firefox", "Download done", "ubuntu.iso & more")]);
+    assert!(l.cli(&["do", "laptop notifications"]).contains("Firefox: Download done"));
+    assert!(!l.log().contains("ubuntu.iso"));
+    let rev = ask(&mut c, 0).rev;
+    assert!(ask(&mut c, rev).notices.is_none());
+    l.cli(&["do", "clear laptop notifications"]);
+    let n = ask(&mut c, rev).notices.unwrap();
+    assert!(n.whole && n.list.is_empty());
 
     // Read on the phone.
     let n = tell(&mut c, "m4", "Ann");

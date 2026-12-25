@@ -46,6 +46,14 @@ pub enum Action {
     Spot(Option<bool>),
     /// Whether it may turn on by itself.
     SpotAuto(bool),
+    /// What happens by itself: the list, or a part of it switched on or off.
+    Auto(Option<(String, bool)>),
+    /// Do not disturb, on the laptop and the phone, for so many seconds. None ends it.
+    Quiet(Option<i64>),
+    /// Makes a noise so that somebody finds the laptop.
+    Ring,
+    /// What programs on the laptop announced, or true to forget it.
+    Notices(bool),
     /// How the downloads and other long jobs are going.
     Jobs,
     /// With some words of its name, or none for all.
@@ -158,6 +166,8 @@ impl Action {
             Screenshot | Screen => "Taking a picture of the screen",
             SendFile(_) => "Looking for the file",
             Phone(_) | Spot(_) | SpotAuto(_) => "Calling the phone",
+            Notices(_) => "Looking at the notifications",
+            Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
             Fetch(_) => "Starting the download",
             _ => "On it",
@@ -480,7 +490,7 @@ pub(crate) fn simple(t: &[&str]) -> Intent {
         | ["what", "are", "reminders"] => return Intent::Do(Action::ListReminders),
         _ => {}
     }
-    if let Some(a) = jobs(t).or_else(|| spot(t)) {
+    if let Some(a) = jobs(t).or_else(|| spot(t)).or_else(|| notices(t)).or_else(|| mirror(t)).or_else(|| quiet(t)).or_else(|| auto(t)) {
         return Intent::Do(a);
     }
     if let Some(m) = seek(t) {
@@ -551,8 +561,107 @@ fn spot(t: &[&str]) -> Option<Action> {
     })
 }
 
+/// "auto codes off", "what do you do by yourself"
+fn auto(t: &[&str]) -> Option<Action> {
+    const PARTS: [(&str, &[&str]); 10] = [
+        ("power", &["power", "cut"]),
+        ("data", &["data", "downloads", "download"]),
+        ("codes", &["codes", "code", "otp", "otps"]),
+        ("battery", &["battery"]),
+        ("games", &["games", "game", "gaming"]),
+        ("clipboard", &["clipboard", "copy"]),
+        ("notices", &["notices", "notifications", "notification"]),
+        ("brief", &["brief", "briefing", "overview"]),
+        ("nudges", &["nudges", "nudge"]),
+        ("updates", &["updates", "update"]),
+    ];
+    let itself = t.iter().any(|w| matches!(*w, "auto" | "automatic" | "automatically" | "automations" | "automation"));
+    let own = t.windows(2).any(|w| w == ["by", "yourself"] || w == ["by", "itself"] || w == ["your", "own"]);
+    if !itself && !own {
+        return None;
+    }
+    let on = t.iter().rev().find_map(|w| match *w {
+        "on" | "enable" | "start" => Some(true),
+        "off" | "disable" | "stop" | "no" => Some(false),
+        _ => None,
+    });
+    let part = PARTS.iter().find(|p| t.iter().any(|w| p.1.contains(w)));
+    match (part, on) {
+        (Some(p), Some(on)) => Some(Action::Auto(Some((p.0.into(), on)))),
+        (None, None) if t.len() <= 9 && t.iter().any(|w| matches!(*w, "what" | "show" | "list" | "things" | "features" | "automations" | "which")) => Some(Action::Auto(None)),
+        _ => None,
+    }
+}
+
+/// "do not disturb for 2 hours", "dnd off"
+fn quiet(t: &[&str]) -> Option<Action> {
+    let hit = t.windows(2).any(|w| matches!(w, ["not" | "don't" | "dont", "disturb"])) || t.contains(&"dnd");
+    if !hit {
+        return None;
+    }
+    let (mut n, mut secs, mut off) = (None::<i64>, None, false);
+    for w in t {
+        match *w {
+            "off" | "end" | "stop" | "disable" => off = true,
+            "do" | "not" | "don't" | "dont" | "disturb" | "dnd" | "on" | "turn" | "switch" | "enable" | "start" | "for" | "me" | "mode" | "please" | "the" | "next" | "now" | "and" | "both" => {}
+            "a" | "an" | "one" => n = n.or(Some(1)),
+            "half" => n = Some(-2),
+            w if w.starts_with("hour") || w == "h" || w == "hr" || w == "hrs" => secs = Some(match n.unwrap_or(1) { -2 => 1800, n => n * 3600 }),
+            w if w.starts_with("min") || w == "m" => secs = Some(n.unwrap_or(1) * 60),
+            w => match w.parse::<i64>() {
+                Ok(x) if (1..=1440).contains(&x) => n = Some(x),
+                _ => return None,
+            },
+        }
+    }
+    // Without a time it ends when it is said, at the latest tomorrow.
+    Some(Action::Quiet((!off).then(|| secs.unwrap_or(12 * 3600))))
+}
+
+/// "laptop notifications", "what notifications did i get on my laptop", "clear all notifications"
+fn notices(t: &[&str]) -> Option<Action> {
+    if !t.iter().any(|w| matches!(*w, "notification" | "notifications" | "notif" | "notifs" | "notices" | "alerts")) {
+        return None;
+    }
+    let mut clear = false;
+    for w in t {
+        match *w {
+            "clear" | "delete" | "remove" | "dismiss" | "forget" | "close" | "clean" => clear = true,
+            "notification" | "notifications" | "notif" | "notifs" | "notices" | "alerts" | "laptop" | "computer" | "pc" | "laptop's" | "pc's" | "my" | "the" | "all" | "of"
+            | "on" | "from" | "in" | "show" | "read" | "list" | "see" | "check" | "get" | "got" | "did" | "do" | "have" | "are" | "is" | "there" | "any" | "new" | "latest"
+            | "last" | "recent" | "what" | "what's" | "whats" | "which" | "i" | "me" | "today" | "please" | "now" => {}
+            _ => return None,
+        }
+    }
+    Some(Action::Notices(clear))
+}
+
+/// "show my phone screen", "mirror my phone", "control my phone with the mouse"
+fn mirror(t: &[&str]) -> Option<Action> {
+    let any = |l: &[&str]| t.iter().any(|w| l.contains(w));
+    if !any(&["phone", "phone's", "phones", "mobile"]) || any(&["laptop's", "volume", "on?", "camera"]) {
+        return None;
+    }
+    let small = ["phone", "phone's", "phones", "mobile", "my", "the", "a", "with", "from", "here", "on", "to", "in", "of", "laptop", "computer", "pc", "this", "please", "and", "window", "whole", "full", "use", "let", "me", "i", "want"];
+    let screen = ["show", "see", "open", "mirror", "cast", "view", "screen", "display"];
+    let control = ["mouse", "keyboard", "control", "type", "typing", "trackpad", "touchpad"];
+    if !t.iter().all(|w| small.contains(w) || screen.contains(w) || control.contains(w)) {
+        return None;
+    }
+    if any(&control) {
+        // The other way round, the phone is a touchpad for the laptop.
+        return (!any(&["trackpad", "touchpad"]) || any(&["laptop"])).then(|| Action::Open("Mouse and keyboard on the phone".into()));
+    }
+    (any(&["screen", "display", "mirror", "cast"]) || t == ["show", "phone"] || t == ["see", "phone"]).then(|| Action::Open("Phone screen".into()))
+}
+
 fn whole(t: &[&str]) -> Option<Action> {
     let device = |w: &str| matches!(w, "laptop" | "computer" | "pc");
+    if let ["find" | "ring" | "locate", d] | ["where", "is", d] | ["where's" | "wheres", d] = t {
+        if device(d) {
+            return Some(Action::Ring);
+        }
+    }
     let track = |w: &str| matches!(w, "song" | "track" | "music" | "video" | "one");
     // "sleep" and "sleep laptop", "shut down" and "shut down computer now", "shut laptop down"
     let bare: Vec<&str> = t.iter().copied().filter(|w| !device(w) && *w != "now").collect();
@@ -836,6 +945,23 @@ mod tests {
             ("download https://Example.com/A.iso", r#"Fetch("https://Example.com/A.iso")"#),
             ("tell me when ffmpeg is done", r#"Watch("ffmpeg")"#),
             ("Show my screen", "Screen"),
+            ("show my phone screen", "Open(\"Phone screen\")"),
+            ("mirror my phone", "Open(\"Phone screen\")"),
+            ("control my phone", "Open(\"Mouse and keyboard on the phone\")"),
+            ("use my mouse and keyboard on the phone", "Open(\"Mouse and keyboard on the phone\")"),
+            ("open whatsapp on my phone", "Open(\"whatsapp on my phone\")"),
+            ("ring my laptop", "Ring"),
+            ("where is my laptop", "Ring"),
+            ("do not disturb for 2 hours", "Quiet(Some(7200))"),
+            ("dnd for half an hour", "Quiet(Some(1800))"),
+            ("turn off dnd", "Quiet(None)"),
+            ("what do you do by yourself", "Auto(None)"),
+            ("auto codes off", "Auto(Some((\"codes\", false)))"),
+            ("turn on the automatic brief", "Auto(Some((\"brief\", true)))"),
+            ("laptop notifications", "Notices(false)"),
+            ("what notifications did i get on my laptop", "Notices(false)"),
+            ("clear laptop notifs", "Notices(true)"),
+            ("clear all notifications", "Notices(true)"),
             ("hotspot", "Spot(None)"),
             ("is the hotspot on", "Spot(None)"),
             ("turn on my phone's hotspot", "Spot(Some(true))"),

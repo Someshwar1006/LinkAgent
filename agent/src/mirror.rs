@@ -15,6 +15,12 @@ const MAX_ICON: usize = 60_000;
 /// All files that belong into the user's menu start with this, so that they can be found and removed again.
 const MARK: &str = "linkagent-";
 
+/// Not apps, but opened the same way: the phone's own screen, and the laptop's mouse and keyboard on the phone.
+const WHOLE: [(&str, &str, &str, &str); 2] = [
+    ("linkagent.screen", "Phone screen", "Your whole phone in a window", "smartphone"),
+    ("linkagent.control", "Mouse and keyboard on the phone", "Use this laptop's mouse and keyboard on the phone", "input-mouse"),
+];
+
 const USUAL: [&str; 18] = [
     "com.whatsapp",
     "com.instagram.android",
@@ -59,6 +65,10 @@ pub struct PhoneApps {
     /// Where the desktop looks for menu entries, and for its menus.
     menu: Option<(PathBuf, PathBuf)>,
     coming: Vec<Known>,
+}
+
+pub fn whole_id(name: &str) -> Option<&'static str> {
+    WHOLE.iter().find(|w| w.1.eq_ignore_ascii_case(name)).map(|w| w.0)
 }
 
 fn package_ok(p: &str) -> bool {
@@ -155,6 +165,9 @@ impl PhoneApps {
     }
 
     pub fn name(&self, package: &str) -> Option<String> {
+        if let Some(w) = WHOLE.iter().find(|w| w.0 == package) {
+            return Some(w.1.into());
+        }
         known(&self.root).into_iter().find(|a| a.package == package).map(|a| a.name)
     }
 
@@ -240,7 +253,7 @@ impl PhoneApps {
         for f in std::fs::read_dir(&dir)?.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             let Some(p) = name.strip_prefix(MARK).and_then(|n| n.strip_suffix(".desktop")) else { continue };
-            if p != "camera" && !list.iter().any(|a| a.package == p) && std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\nX-LinkAgent=1\n")) {
+            if p != "camera" && !WHOLE.iter().any(|w| w.0 == p) && !list.iter().any(|a| a.package == p) && std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\nX-LinkAgent=1\n")) {
                 std::fs::remove_file(f.path())?;
             }
         }
@@ -249,6 +262,13 @@ impl PhoneApps {
             quote(&bin)
         );
         write(&dir.join(format!("{MARK}camera.desktop")), &camera)?;
+        for (id, name, what, icon) in WHOLE {
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nComment={what}\nExec={} app {id}\nIcon={icon}\nCategories=X-LinkAgentPhone;\nStartupWMClass={MARK}{id}\nX-LinkAgent=1\n",
+                quote(&bin)
+            );
+            write(&dir.join(format!("{MARK}{id}.desktop")), &text)?;
+        }
         write(&data.join("desktop-directories/linkagent-phone.directory"), "[Desktop Entry]\nType=Directory\nName=Phone\nIcon=smartphone\n")?;
         write(&config.join("menus/applications-merged/linkagent.menu"), MENU)
     }
@@ -326,6 +346,22 @@ fn window(serial: &str, package: &str, name: &str, quiet: bool, (wide, high, dpi
     a.push(format!("--window-title={name}"));
     // The sound of the whole phone comes with one window. A second one would play it twice.
     if quiet {
+        a.push("--no-audio".into());
+    }
+    a
+}
+
+/// The phone's own screen, or only a small window that catches the mouse and the keyboard for it.
+fn whole(serial: &str, control: bool, quiet: bool) -> Vec<String> {
+    let a: &[&str] = if control {
+        // To the phone these are a real mouse and a real keyboard, so its own pointer appears and nothing has to be shown here.
+        &["--no-video", "--no-audio", "--keyboard=uhid", "--mouse=uhid", "--window-width=460", "--window-height=120", "--window-title=Phone has the mouse. Left Alt gives it back"]
+    } else {
+        &["--window-title=Phone screen", "--keep-active"]
+    };
+    let mut a: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+    a.push(format!("--serial={serial}"));
+    if quiet && !control {
         a.push("--no-audio".into());
     }
     a
@@ -455,6 +491,19 @@ pub fn webcam(front: bool) -> Res<()> {
 pub fn open_app(root: &Path, package: &str) -> Res<()> {
     if !package_ok(package) {
         return Err("That is not the name of an app.".into());
+    }
+    if let Some((id, name, ..)) = WHOLE.iter().find(|w| w.0 == package) {
+        let control = *id == "linkagent.control";
+        if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
+            println!("[dry run] scrcpy {}", whole("SERIAL", control, false).join(" "));
+            return Ok(());
+        }
+        // This works on a locked phone too: its lock screen is in the window, for the owner's code.
+        let serial = phone(root)?;
+        adb(&["-s", &serial, "shell", "input keyevent KEYCODE_WAKEUP"])?;
+        let mut c = Command::new("scrcpy");
+        c.args(whole(&serial, control, !windows().is_empty()));
+        return show(c, &format!("{MARK}{id}"), name);
     }
     let name = known(root).into_iter().find(|a| a.package == package).map_or(package.to_string(), |a| a.name);
     if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
@@ -634,6 +683,15 @@ mod tests {
         let t = "List of discovered mdns services\nadb-OTHER-x1\t_adb-tls-connect._tcp\t192.168.1.9:4000\nadb-R58M1234-Ab3d\t_adb-tls-pairing._tcp\t192.168.1.5:4100\nadb-R58M1234-Ab3d\t_adb-tls-connect._tcp\t192.168.1.5:37123\n";
         assert_eq!(announced(t, "R58M1234").as_deref(), Some("192.168.1.5:37123"));
         assert_eq!(announced(t, "R58"), None);
+    }
+
+    #[test]
+    fn the_whole_phone() {
+        let a = whole("S", false, true).join(" ");
+        assert!(a.contains("--serial=S") && a.contains("--no-audio") && !a.contains("--no-video"));
+        let a = whole("S", true, true).join(" ");
+        assert!(a.contains("--mouse=uhid") && a.contains("--no-video") && a.matches("--no-audio").count() == 1);
+        assert_eq!(whole_id("phone screen"), Some("linkagent.screen"));
     }
 
     #[test]

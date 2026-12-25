@@ -85,6 +85,9 @@ pub struct Peer {
     pub via: Via,
 }
 
+/// The screens: name, and where each begins.
+pub type Places = Vec<(String, i32, i32)>;
+
 pub enum Msg {
     Call(Request, String, oneshot::Sender<Reply>),
     /// A message from a phone that is near.
@@ -126,8 +129,19 @@ pub enum Msg {
     /// An answer that took a moment.
     Reply(crate::daemon::Back, ToPhone),
     Glance(linkagent_core::chat::Laptop),
+    /// The laptop was plugged in or runs on its battery now.
+    Mains,
+    /// Something was copied on this laptop.
+    Copied,
+    /// Whether a game runs.
+    Game(bool),
+    /// A phone wants the live screen, or only to be the mouse. The answer is where each monitor stands, or why not.
+    View(Device, bool, oneshot::Sender<Result<Places, String>>),
+    ViewOver(Device, String),
     /// A player or a volume has changed, so it is time for another look.
     Look,
+    /// A program here announced something: its name on the bus, and whether it writes over an earlier one.
+    Notice(String, linkagent_core::chat::Notice, bool),
     /// Nobody has answered the question with this id in time.
     Late(String),
     /// A program that asked something has ended.
@@ -148,6 +162,7 @@ pub struct Shared {
     logged: Cell<(u32, Instant)>,
     open: RefCell<usize>,
     log: PathBuf,
+    root: PathBuf,
     name: String,
     relay: Option<relay::Setup>,
     pub port: Cell<u16>,
@@ -211,6 +226,7 @@ impl Lan {
             logged: Cell::new((0, Instant::now())),
             open: RefCell::new(0),
             log: paths.actions(),
+            root: paths.root.clone(),
             name: host_name(),
             relay,
             port: Cell::new(config.lan_port),
@@ -351,20 +367,20 @@ fn notice_loss(s: &TcpStream) {
     set(libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, 25_000);
 }
 
-async fn recv(s: &mut TcpStream) -> io::Result<Vec<u8>> {
+pub(crate) async fn recv(s: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let n = s.read_u16().await?;
     let mut b = vec![0; n as usize];
     s.read_exact(&mut b).await?;
     Ok(b)
 }
 
-async fn send(s: &mut TcpStream, frame: &[u8]) -> io::Result<()> {
+pub(crate) async fn send(s: &mut (impl tokio::io::AsyncWrite + Unpin), frame: &[u8]) -> io::Result<()> {
     let mut b = (frame.len() as u16).to_be_bytes().to_vec();
     b.extend_from_slice(frame);
     s.write_all(&b).await
 }
 
-async fn tell(s: &mut TcpStream, ch: &mut Channel, m: &ToPhone) -> Result<(), String> {
+pub(crate) async fn tell(s: &mut TcpStream, ch: &mut Channel, m: &ToPhone) -> Result<(), String> {
     let f = ch.seal(m).map_err(|e| e.to_string())?;
     send(s, &f).await.map_err(|e| e.to_string())
 }
@@ -461,6 +477,21 @@ impl Shared {
                         (Err(e), _) => e,
                     };
                     let _ = tx.send(Msg::SoundOver(d, id.clone(), why)).await;
+                }
+                return;
+            }
+            if let (ToLaptop::View { id, screen, picture }, Some(d)) = (&m, self.device(&key)) {
+                let (otx, orx) = oneshot::channel();
+                let _ = tx.send(Msg::View(d.clone(), *picture, otx)).await;
+                let Ok(names) = orx.await else { return };
+                let slow = "This way is too slow for a live picture. Use the same Wi-Fi or the cable.";
+                let r = if peer.via == Via::Bluetooth && *picture { Err(slow.to_string()) } else { names };
+                let (ok, msg) = r.as_ref().map_or_else(|e| (false, e.clone()), |_| (true, String::new()));
+                let told = tell(&mut s, &mut ch, &ToPhone::Result { id: id.clone(), ok, msg, ask: None }).await;
+                if let (Ok(names), Ok(())) = (r, told) {
+                    let want = crate::live::Wanted { screen: screen.clone(), picture: *picture };
+                    let why = crate::live::serve(&mut s, &mut ch, &self.root, self.dry, &names, want, || self.device(&key).is_some()).await;
+                    let _ = tx.send(Msg::ViewOver(d, why)).await;
                 }
                 return;
             }

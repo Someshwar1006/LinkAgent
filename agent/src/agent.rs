@@ -104,6 +104,11 @@ pub enum Next {
     /// The phone's hotspot: on, off, or how it is.
     Spot(Option<bool>),
     SpotAuto(bool),
+    Auto(Option<(String, bool)>),
+    Quiet(Option<i64>),
+    Ring,
+    /// The laptop's notifications: read them out, or with true forget them.
+    Notices(bool),
     Jobs,
     Job(JobAct, String),
     After(Option<Power>),
@@ -134,6 +139,11 @@ impl Answer {
 
     pub fn extra(&self) -> Extra {
         Extra { ask: self.reply.ask.clone(), card: self.card.clone(), buttons: self.buttons.clone() }
+    }
+
+    /// The log and the conversation's file only get to know that it was about `what`.
+    pub fn hide(&mut self, what: &'static str) {
+        self.instead = Some(what);
     }
 
     /// Not for the conversation's file either.
@@ -440,7 +450,7 @@ impl Agent {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
                     Ok(Outcome::Show(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
                         later.push(n);
                         continue;
                     }
@@ -558,6 +568,10 @@ impl Agent {
             let bin = self.paths.root.join("linkagent").display().to_string();
             return self.exec.open(&apps::App::new("Phone camera".into(), vec![bin, "webcam".into()])).map(Outcome::Done);
         }
+        if let Some(id) = crate::mirror::whole_id(&name) {
+            let bin = self.paths.root.join("linkagent").display().to_string();
+            return self.exec.open(&apps::App::new(name, vec![bin, "app".into(), id.into()])).map(Outcome::Done);
+        }
         if let Some(chosen) = self.choices().get(&name.to_lowercase()) {
             if let Some(app) = apps::named(chosen).await {
                 return self.exec.open(&app).map(Outcome::Done);
@@ -584,6 +598,10 @@ impl Agent {
             Action::Phone(act) => Next::Phones(act),
             Action::Spot(on) => Next::Spot(on),
             Action::SpotAuto(on) => Next::SpotAuto(on),
+            Action::Notices(clear) => Next::Notices(clear),
+            Action::Auto(what) => Next::Auto(what),
+            Action::Quiet(secs) => Next::Quiet(secs),
+            Action::Ring => Next::Ring,
             Action::Jobs => Next::Jobs,
             Action::Job(what, words) => Next::Job(what, words),
             Action::After(p) => Next::After(p),
@@ -695,6 +713,10 @@ impl Agent {
             | Action::Phone(_)
             | Action::Spot(_)
             | Action::SpotAuto(_)
+            | Action::Notices(_)
+            | Action::Auto(_)
+            | Action::Quiet(_)
+            | Action::Ring
             | Action::Jobs
             | Action::Job(..)
             | Action::After(_)

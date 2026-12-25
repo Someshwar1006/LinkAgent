@@ -206,6 +206,30 @@ impl Handshake {
 /// First byte of a frame of live sound: an Opus packet follows. Any other byte means the phone ended it.
 pub const SOUND: u8 = 0;
 
+/// First byte of a frame of the live screen: a piece of one H.264 picture follows, or its last one. A frame with any other
+/// first byte is a message.
+pub const VIDEO: u8 = 0;
+pub const VIDEO_END: u8 = 1;
+
+/// What a phone does with the laptop while it shows the live screen or is its touchpad.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Input {
+    /// The pointer goes to this place on the screen that is shown, as a share of it.
+    To { x: f32, y: f32 },
+    /// The pointer goes this much further.
+    By { x: f32, y: f32 },
+    /// 1 is the left button, 2 the middle one, 3 the right one.
+    Button { n: u8, down: bool },
+    Scroll { x: f32, y: f32 },
+    Text { s: String },
+    /// Such as "enter" or "ctrl+c".
+    Key { name: String },
+    /// Show this monitor instead.
+    Screen { name: String },
+    End,
+}
+
 pub struct Channel(TransportState);
 
 impl Channel {
@@ -338,6 +362,15 @@ pub enum ToLaptop {
     /// Starts the other direction: after "ok" the laptop only sends sound frames, with its own sound as samples.
     /// Only over the local network.
     Hear { id: String },
+    /// Starts the live screen on this connection. After "ok" the laptop sends pictures, see `VIDEO`, and the phone sends
+    /// `Input`. Without `picture` the phone is only a mouse and a keyboard. Only over the local network.
+    View {
+        id: String,
+        #[serde(default)]
+        screen: String,
+        #[serde(default = "yes")]
+        picture: bool,
+    },
     /// A notification on the phone, to show it here too. Only over the local network. The same id replaces it.
     Note {
         id: String,
@@ -428,6 +461,9 @@ pub enum PhoneAct {
     /// The phone's hotspot. It ends by itself if the laptop does not show up in it.
     SpotOn,
     SpotOff,
+    /// Do not disturb on the phone.
+    QuietOn,
+    QuietOff,
 }
 
 /// A file the laptop has for a phone.
@@ -476,6 +512,16 @@ pub enum ToPhone {
     Chat {
         id: String,
         news: chat::News,
+    },
+    /// The live screen: the monitors, and the one that is shown with its size. `asking` while the user has to allow it on the
+    /// laptop first.
+    Live {
+        screens: Vec<String>,
+        shown: String,
+        w: u32,
+        h: u32,
+        #[serde(default)]
+        asking: bool,
     },
     /// A new picture of the screen. Its parts are asked for with Picture.
     Look {

@@ -9,27 +9,70 @@ Item {
     readonly property var link: core?.link ?? null
     readonly property bool small: width < 340 || height < 420
     property bool open: false
-    // Where the card is in the window, taken when it opens.
+    property double shut: 0
+    // Where the card is in the window, and where the conversation goes. Both are taken when it opens.
     property rect from: Qt.rect(0, 0, 0, 0)
+    property rect to: Qt.rect(0, 0, 0, 0)
     readonly property Item ground: Window.contentItem
     function focusInput() { if (small) grow(); else whole.item?.focusInput() }
     function grow() {
         if (!ground || !link) return
         const p = card.mapToItem(ground, 0, 0)
         from = Qt.rect(p.x, p.y, card.width, card.height)
+        to = room()
         open = true
         big.item?.focusInput()
     }
     onSmallChanged: open = false
+
+    // The other widgets on this desktop. Each is in a frame of KDE's, which knows its "applet".
+    function others() {
+        let frame = face
+        while (frame && frame.applet === undefined) frame = frame.parent
+        if (!frame?.parent) return []
+        const l = []
+        for (const c of frame.parent.children)
+            if (c !== frame && c.applet && c.visible && c.width > 0) { const p = c.mapToItem(ground, 0, 0); l.push(Qt.rect(p.x, p.y, c.width, c.height)) }
+        return l
+    }
+    // The largest free place beside the card, so that nothing else gets covered. The bars at the top and bottom stay free too.
+    function room() {
+        const gap = 14, top = 64, end = ground.height - 58, wide = ground.width
+        const taken = others()
+        taken.push(from)
+        const clear = (x, y, w, h) => x >= 16 && y >= top && x + w <= wide - 16 && y + h <= end
+            && !taken.some(o => x < o.x + o.width + gap && x + w > o.x - gap && y < o.y + o.height + gap && y + h > o.y - gap)
+        let best = null, most = 0
+        const bottom = Math.min(from.y + from.height, end)
+        for (const w of [480, 440, 400, 360]) {
+            // The best place always touches the edge of something.
+            const xs = [from.x, from.x + from.width - w]
+            for (const o of taken) xs.push(o.x + o.width + gap, o.x - gap - w)
+            for (let h = 790; h >= 400; h -= 39) {
+                const ys = [bottom - h, end - h, from.y, top]
+                for (const o of taken) ys.push(o.y + o.height + gap, o.y - gap - h)
+                for (const x of xs) for (const y of ys) {
+                    // Near is worth a little more than large, and level with the card looks best.
+                    const far = Math.abs(x + w / 2 - from.x - from.width / 2) + Math.abs(y + h - bottom)
+                    const worth = w * h - far * 60
+                    if (worth > most && clear(x, y, w, h)) { most = worth; best = Qt.rect(x, y, w, h) }
+                }
+            }
+        }
+        if (best) return best
+        // No room at all on this desktop: then it opens where the card is.
+        const w = Math.min(480, wide - 32), h = Math.min(790, end - top)
+        return Qt.rect(Math.max(16, Math.min(from.x, wide - w - 16)), Math.max(top, Math.min(bottom - h, end - h)), w, h)
+    }
 
     Loader { id: whole; anchors.fill: parent; active: !face.small && face.link !== null; sourceComponent: Chat { link: face.link; onStartWanted: face.core.start() } }
     Card {
         id: card
         anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 4; bottomMargin: 4 }
         visible: face.small && face.link !== null
-        opacity: 1 - over.t
         link: face.link
-        onOpened: face.grow()
+        // The click that closed it does not open it again.
+        onOpened: if (Date.now() - face.shut > 600) face.grow()
     }
 
     // Lies over everything on this desktop, but only while it is open.
@@ -41,20 +84,16 @@ Item {
         visible: t > 0
         property real t: face.open ? 1 : 0
         Behavior on t { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-        readonly property real w: Math.min(480, width - 32)
-        readonly property real h: Math.min(790, height - 128)
-        // It grows upwards from the card and stays clear of the bars at the top and bottom.
-        readonly property real x1: Math.max(16, Math.min(face.from.x, width - w - 16))
-        readonly property real y1: Math.max(64, Math.min(face.from.y + face.from.height - h, height - h - 58))
         function mix(a, b) { return a + (b - a) * t }
 
-        MouseArea { anchors.fill: parent; enabled: face.open; acceptedButtons: Qt.AllButtons; onPressed: m => { face.open = false; m.accepted = false } }
+        MouseArea { anchors.fill: parent; enabled: face.open; acceptedButtons: Qt.AllButtons; onPressed: m => { face.shut = Date.now(); face.open = false; m.accepted = false } }
         Rectangle {
             id: panel
-            x: over.mix(face.from.x, over.x1)
-            y: over.mix(face.from.y, over.y1)
-            width: over.mix(face.from.width, over.w)
-            height: over.mix(face.from.height, over.h)
+            x: over.mix(face.from.x, face.to.x)
+            y: over.mix(face.from.y, face.to.y)
+            width: over.mix(face.from.width, face.to.width)
+            height: over.mix(face.from.height, face.to.height)
+            opacity: Math.min(1, over.t * 3)
             radius: over.mix(26, 32)
             color: Style.deep
             border { width: 1; color: Style.edge }
@@ -67,8 +106,8 @@ Item {
                 // Made when the mouse comes near, so that it opens at once.
                 active: face.small && face.link !== null && (face.open || over.t > 0 || card.near)
                 anchors { left: parent.left; bottom: parent.bottom }
-                width: over.w
-                height: over.h
+                width: face.to.width || 480
+                height: face.to.height || 790
                 opacity: Math.max(0, over.t * 1.5 - 0.5)
                 sourceComponent: Chat {
                     link: face.link

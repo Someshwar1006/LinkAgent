@@ -35,10 +35,11 @@ shows the phone and how it is connected, a running download, the last question a
 - The panel is up to 480 wide and 790 high, and at least 360 x 400.
 - It lies above the wallpaper, inside the desktop's own window. It is not a window of its own, so it is always below
   normal windows and has no entry in the task bar.
-- Planned: it only uses free room. It looks at where the other widgets are at that moment and takes the largest free place
-  beside the card: right of it first, then left, above and below. It may cover the wallpaper's clock while it is open, but no
-  other widget. Today it still grows upwards over the cards above it.
-- It closes on a click elsewhere, on Esc, when another window becomes active, or after a minute without use. It stays open
+- It only uses free room. When it opens, it looks at where the other widgets of this desktop are and takes the largest free
+  place near the card, with 14 pixels between them. With today's layout that is x 462 to 942, y 90 to 880. It may cover the
+  wallpaper's clock while it is open, but no other widget. The card stays where it is.
+- Only if there is no free place of 360 x 400 on the whole desktop, it opens over the card and what lies around it.
+- It closes on a click elsewhere or on the card, on Esc, when another window becomes active, or after a minute without use. It stays open
   while something is half written or a file is being chosen.
 
 **Phone apps** (planned): a row of the most used phone apps on the card. One click opens the app in a window.

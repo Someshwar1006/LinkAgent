@@ -20,7 +20,7 @@ use linkagent_core::chat::{Button, Card, Job as Task, JobAct, Laptop, Line, News
 use linkagent_core::intent::{Media, Power};
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
-use linkagent_core::{unhex, Kind, PhoneAct, ToLaptop, ToPhone};
+use linkagent_core::{unhex, Ask, Kind, PhoneAct, ToLaptop, ToPhone};
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -169,15 +169,38 @@ async fn press(s: &mut Option<MessageStream>) -> Option<Press> {
     }
 }
 
-async fn serve(stream: UnixStream, tx: mpsc::Sender<Msg>) -> io::Result<()> {
+/// What a program on this laptop sends.
+#[derive(serde::Deserialize)]
+struct Local {
+    /// It only wants to see what would happen.
+    #[serde(default)]
+    dry: bool,
+    #[serde(flatten)]
+    req: Request,
+}
+
+async fn serve(stream: UnixStream, tx: mpsc::Sender<Msg>, dry: bool) -> io::Result<()> {
     let (r, mut w) = stream.into_split();
     let mut line = String::new();
-    BufReader::new(r.take(MAX_REQUEST)).read_line(&mut line).await?;
-    let reply = match serde_json::from_str::<Request>(&line) {
-        Ok(req) => {
+    let mut r = BufReader::new(r.take(MAX_REQUEST));
+    r.read_line(&mut line).await?;
+    let reply = match serde_json::from_str::<Local>(&line) {
+        Ok(l) if l.dry && !dry && !matches!(l.req, Request::Status) => {
+            let msg = "The agent is running and does everything for real, so nothing was done. To only try something, stop it first.";
+            Reply { ask: None, ok: false, msg: msg.into() }
+        }
+        Ok(Local { req, .. }) => {
             let (otx, orx) = oneshot::channel();
+            // Only a question takes so long that whoever asked it may be gone before the answer comes.
+            let patient = matches!(req, Request::Ask { .. });
             let _ = tx.send(Msg::Call(req, "cli".into(), otx)).await;
-            orx.await.unwrap_or(Reply { ask: None, ok: false, msg: "The agent is stopping.".into() })
+            tokio::select! {
+                reply = orx => reply.unwrap_or(Reply { ask: None, ok: false, msg: "The agent is stopping.".into() }),
+                _ = r.read_u8(), if patient => {
+                    let _ = tx.send(Msg::Unasked).await;
+                    return Ok(());
+                }
+            }
         }
         Err(e) => Reply { ask: None, ok: false, msg: format!("Bad request: {e}") },
     };
@@ -362,9 +385,28 @@ const COUNTDOWN: Duration = Duration::from_secs(60);
 /// How often a phone far away hears about progress.
 const PROGRESS: Duration = Duration::from_secs(180);
 
+/// A question from another program on this laptop, which waits for what somebody taps.
+struct Asked {
+    id: String,
+    /// Where it is in the conversation.
+    line: String,
+    from: String,
+    back: oneshot::Sender<Reply>,
+}
+
+/// Who says something, and what.
+fn said(from: &str, text: &str) -> String {
+    if from.is_empty() {
+        text.into()
+    } else {
+        format!("{from}: {text}")
+    }
+}
+
 /// The parts of the agent that deal with phones.
 struct Phones {
     agent: Rc<Agent>,
+    asked: Vec<Asked>,
     chat: Chat,
     jobs: Jobs,
     /// The program that tells about KDE's jobs.
@@ -962,6 +1004,14 @@ impl Phones {
 
     /// Starts a command. It runs beside everything else, and `finish` gets what came of it.
     fn begin(&mut self, work: Work, req: Request) {
+        if let Request::Pick { ask, n } = &req {
+            if let Some(r) = self.answered(ask, *n, "Not now") {
+                if let Some(key) = &work.key {
+                    self.seen.answered(key, &r);
+                }
+                return self.hand_back(work.back, r);
+            }
+        }
         let (agent, tx) = (self.agent.clone(), self.tx.clone());
         tokio::task::spawn_local(async move {
             let a = agent.handle(req, &work.source).await;
@@ -971,6 +1021,9 @@ impl Phones {
 
     /// A sentence or an answer in the conversation: shown as received at once, and with what is being done.
     fn converse(&mut self, id: &str, from: &str, req: Request, work: Work) {
+        if matches!(&req, Request::Pick { ask, .. } if self.asked.iter().any(|a| a.id == *ask)) {
+            return self.begin(work, req);
+        }
         let at = Zoned::now().timestamp().as_second();
         let blank = Line {
             id: id.into(),
@@ -1151,19 +1204,82 @@ impl Phones {
             });
             self.urgent = true;
         }
-        match w.back {
+        self.hand_back(w.back, a.reply);
+        self.glance();
+    }
+
+    fn hand_back(&self, to: Back, r: Reply) {
+        match to {
             Back::None => {}
-            Back::Cli(b) => drop(b.send(a.reply)),
-            Back::Widget(b) => drop(b.send((a.reply.ok, a.reply.msg))),
+            Back::Cli(b) => drop(b.send(r)),
+            Back::Widget(b) => drop(b.send((r.ok, r.msg))),
             b => {
                 let id = match &b {
                     Back::Phone(_, id) | Back::Mail(_, id) => id.clone(),
                     _ => String::new(),
                 };
-                self.reply(b, ToPhone::Result { id, ok: a.reply.ok, msg: a.reply.msg, ask: a.reply.ask });
+                self.reply(b, ToPhone::Result { id, ok: r.ok, msg: r.msg, ask: r.ask });
             }
         }
-        self.glance();
+    }
+
+    /// Puts another program's question into the conversation. The answer goes to `back`, perhaps much later.
+    fn ask(&mut self, text: &str, options: Vec<String>, from: &str, wait: u64, back: oneshot::Sender<Reply>) {
+        let why = if self.agent.devices.borrow().list.is_empty() && self.widget.is_none() {
+            "No phone is paired. Pair one with: ./linkagent pair"
+        } else if text.trim().is_empty() || text.len() > 2000 {
+            "The question is empty or too long."
+        } else if !(1..=6).contains(&options.len()) || options.iter().any(|o| o.trim().is_empty() || o.chars().count() > 60) {
+            "Give one to six answers to choose from, each up to 60 characters."
+        } else if self.asked.len() >= 10 {
+            "Ten questions are open already. Wait until they are answered."
+        } else {
+            ""
+        };
+        if !why.is_empty() {
+            let _ = back.send(Reply { ask: None, ok: false, msg: why.into() });
+            return;
+        }
+        let (id, now) = (self.new_id(), Zoned::now().timestamp().as_second());
+        let wait = wait.clamp(10, 86_400);
+        self.announce(&said(from, text), State::Done, None, Vec::new());
+        let line = self.chat.lines.last().map(|l| l.id.clone()).unwrap_or_default();
+        let ask = Ask { id: id.clone(), options, until: now + wait as i64 };
+        self.chat.change(&line, |l| l.ask = Some(ask));
+        self.agent.log("cli", &format!("ask: {}", said(from, text)), true, "waiting for an answer");
+        self.asked.push(Asked { id: id.clone(), line, from: from.into(), back });
+        let tx = self.tx.clone();
+        tokio::task::spawn_local(async move {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let _ = tx.send(Msg::Late(id)).await;
+        });
+    }
+
+    /// Closes the questions of programs that have ended.
+    fn unasked(&mut self) {
+        let gone: Vec<String> = self.asked.iter().filter(|a| a.back.is_closed()).map(|a| a.id.clone()).collect();
+        for id in gone {
+            self.answered(&id, None, "No longer needed");
+        }
+    }
+
+    /// Somebody tapped an answer, or it ends for another reason. Returns what to say to who tapped it, or nothing if the
+    /// question is not from another program.
+    fn answered(&mut self, ask: &str, n: Option<usize>, otherwise: &str) -> Option<Reply> {
+        let i = self.asked.iter().position(|a| a.id == ask)?;
+        let a = self.asked.remove(i);
+        let mut picked = None;
+        self.chat.change(&a.line, |l| {
+            picked = l.ask.take().and_then(|q| q.options.get(n?).cloned());
+            l.picked = Some(picked.clone().unwrap_or_else(|| otherwise.into()));
+        });
+        self.urgent = true;
+        let ok = picked.is_some();
+        let msg = picked.unwrap_or_else(|| otherwise.into());
+        self.agent.log("cli", "answer to a question", ok, &msg);
+        let there = a.back.send(Reply { ask: None, ok, msg }).is_ok();
+        let who = if a.from.is_empty() { "The program that asked" } else { &a.from };
+        Some(Reply { ask: None, ok: there, msg: format!("{who} {}", if there { "has your answer." } else { "is no longer waiting for it." }) })
     }
 
     fn reply(&self, b: Back, m: ToPhone) {
@@ -1869,7 +1985,8 @@ impl Phones {
         self.handle(&d, letter.msg, Err((letter.at, letter.ttl)), |id| Back::Mail(to, id)).await;
     }
 
-    fn tell(&mut self, text: &str) -> Reply {
+    fn tell(&mut self, text: &str, from: &str) -> Reply {
+        let text = &said(from, text);
         let list = self.agent.devices.borrow().list.clone();
         if list.is_empty() {
             return Reply { ask: None, ok: false, msg: "No phone is paired. Pair one with: ./linkagent pair".into() };
@@ -1885,8 +2002,11 @@ impl Phones {
             }
         }
         if self.relay.is_none() {
-            let msg = "The phone is not connected right now. Reaching it anywhere needs the relay, see README.md.";
-            return Reply { ask: None, ok: false, msg: msg.into() };
+            // It is in the conversation, which the phone asks for as soon as it is back.
+            self.announce(text, State::Done, None, Vec::new());
+            let msg = "Your phone is not connected right now. It shows there as soon as it is back.";
+            self.agent.log("cli", "tell", true, msg);
+            return Reply { ask: None, ok: true, msg: msg.into() };
         }
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(32);
@@ -1944,6 +2064,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         laptop_rev: chat.rev,
         announced: chat.rev,
         chat,
+        asked: Vec::new(),
         heard: HashMap::new(),
         follows: Vec::new(),
         orders: Vec::new(),
@@ -2061,7 +2182,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
             _ = alarm.ring() => {}
             c = listener.accept() => {
                 if let Ok((stream, _)) = c {
-                    tokio::task::spawn_local(serve(stream, tx.clone()));
+                    tokio::task::spawn_local(serve(stream, tx.clone(), agent.exec.dry));
                 }
             }
             _ = lan.accept(&tx) => {}
@@ -2186,6 +2307,14 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         p.reply(b, m);
                         continue;
                     }
+                    Msg::Late(id) => {
+                        p.answered(&id, None, "No answer in time");
+                        continue;
+                    }
+                    Msg::Unasked => {
+                        p.unasked();
+                        continue;
+                    }
                     Msg::Look => {
                         p.soon = p.soon.or(Some(tokio::time::Instant::now() + SOON));
                         continue;
@@ -2228,7 +2357,11 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 let reply = match req {
                     Request::Status => Reply { ask: None, ok: true, msg: status(&p.agent, &p.lan, p.relay_state(), since, &p.ways()) },
                     Request::Stop => Reply { ask: None, ok: true, msg: "Stopped".into() },
-                    Request::Tell { text } => p.tell(&text),
+                    Request::Tell { text, from } => p.tell(&text, &from),
+                    Request::Ask { text, options, from, wait } => {
+                        p.ask(&text, options, &from, wait, back);
+                        continue;
+                    }
                     Request::Pair => match lan.start_pairing().await {
                         Ok(msg) => Reply { ask: None, ok: true, msg },
                         Err(msg) => Reply { ask: None, ok: false, msg },
@@ -2295,4 +2428,38 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     }
     let _ = std::fs::remove_file(sock);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a program gets back, and what reached the agent's loop.
+    async fn sent(line: &str, dry: bool) -> (Reply, bool) {
+        let (mut here, there) = UnixStream::pair().unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        here.write_all(line.as_bytes()).await.unwrap();
+        let (_, reply, asked) = tokio::join!(
+            serve(there, tx, dry),
+            async {
+                let mut s = String::new();
+                here.read_to_string(&mut s).await.unwrap();
+                serde_json::from_str(&s).unwrap()
+            },
+            async {
+                let Some(Msg::Call(_, _, back)) = rx.recv().await else { return false };
+                back.send(Reply { ask: None, ok: true, msg: "Done".into() }).is_ok()
+            }
+        );
+        (reply, asked)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn trying_out_is_never_for_real() {
+        let (just, trying) = ("{\"cmd\":\"do\",\"text\":\"lock\"}\n", "{\"cmd\":\"do\",\"text\":\"lock\",\"dry\":true}\n");
+        for (line, dry, done) in [(just, false, true), (trying, true, true), (trying, false, false), ("{\"cmd\":\"status\",\"dry\":true}\n", false, true)] {
+            let (reply, asked) = sent(line, dry).await;
+            assert_eq!((reply.ok, asked), (done, done), "{line} {}", reply.msg);
+        }
+    }
 }

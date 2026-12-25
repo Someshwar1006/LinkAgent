@@ -52,9 +52,19 @@ pub enum Request {
     Revoke {
         which: String,
     },
-    /// Shows a message on every paired phone.
+    /// Shows a message on every paired phone. `from` says who has something to say, if it is another program.
     Tell {
         text: String,
+        #[serde(default)]
+        from: String,
+    },
+    /// A question of another program. Answered when somebody has tapped one of the options, at the latest after `wait` seconds.
+    Ask {
+        text: String,
+        options: Vec<String>,
+        #[serde(default)]
+        from: String,
+        wait: u64,
     },
     /// Starts pairing and returns the code.
     Pair,
@@ -312,6 +322,7 @@ impl Agent {
                 return Answer::new(ok, msg, format!("revoke {which}"));
             }
             Request::Tell { .. }
+            | Request::Ask { .. }
             | Request::SendFile { .. }
             | Request::Pair
             | Request::PairWait

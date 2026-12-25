@@ -261,12 +261,16 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** For a broadcast, which only lives as long as its thread works: returns when the command is on its way. */
-    fun sendNow(text: String) {
-        val e = entry(text)
+    fun sendNow(text: String) = now(entry(text))
+
+    private fun now(e: Entry) {
         store.add(e)
         CheckReceiver.at(context, e.until + AFTER)
         runCatching { deliver(e) }.onFailure { store.settle(e.id, false, it.message ?: "$it") }
     }
+
+    /** The same for an answer that was tapped in a notification. */
+    fun pickNow(ask: String, n: Int) = talk.lines.mapNotNull { it.ask }.find { it.id == ask }?.let { now(picked(it, n)) }
 
     /** Sends a command and settles its entry in the history, now or later. */
     fun send(text: String, then: ((Entry) -> Unit)? = null) {
@@ -300,10 +304,12 @@ class Laptop private constructor(private val context: Context) {
     }
 
     /** Answers the laptop's question: the number of an option, or null for "no". */
-    fun pick(ask: Question, n: Int?) {
+    fun pick(ask: Question, n: Int?) = start(picked(ask, n))
+
+    private fun picked(ask: Question, n: Int?): Entry {
         store.entries().find { it.ask?.optString("id") == ask.id }?.let { it.ask = null; store.save() }
         talk.picked(ask.id, if (n == null) context.getString(R.string.not_now) else ask.options[n])
-        start(entry("").apply { msg = JSONObject().put("t", "pick").put("id", id).put("ask", ask.id).put("n", n).put("chat", true) })
+        return entry("").apply { msg = JSONObject().put("t", "pick").put("id", id).put("ask", ask.id).put("n", n).put("chat", true) }
     }
 
     fun sendClipboard(text: String) = start(entry(context.getString(R.string.clip_send)).apply {

@@ -118,6 +118,10 @@ pub enum Msg {
     Glance(linkagent_core::chat::Laptop),
     /// A player or a volume has changed, so it is time for another look.
     Look,
+    /// Nobody has answered the question with this id in time.
+    Late(String),
+    /// A program that asked something has ended.
+    Unasked,
 }
 
 struct Pairing {

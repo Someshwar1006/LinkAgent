@@ -80,7 +80,7 @@ fn a_phone_that_leaves() {
     let t = Instant::now();
     until("noticed", || l.cli(&["status"]).contains("Note: not connected"));
     assert!(t.elapsed() > Duration::from_secs(8), "a short gap is no goodbye");
-    assert!(l.cli(&["tell", "Hello?"]).contains("not connected right now"));
+    assert!(l.cli(&["tell", "Hello?"]).contains("as soon as it is back"));
 }
 
 #[test]

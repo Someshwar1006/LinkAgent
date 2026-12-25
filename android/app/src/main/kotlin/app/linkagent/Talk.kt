@@ -166,6 +166,8 @@ class Talk private constructor(private val context: Context) {
                 if (old != null && old.optLong("rev") >= l.getLong("rev")) continue
                 raw[id] = l
                 val now = line(l)
+                // Answered somewhere else, so there is nothing left to tap here.
+                if (old?.has("ask") == true && now.ask == null) Progress.gone(context, id)
                 if (!now.me && now.state != "working" && (old == null || old.optString("state") == "working")) fresh += now
             }
             while (raw.size > KEEP) raw.remove(raw.keys.first())
@@ -196,7 +198,8 @@ class Talk private constructor(private val context: Context) {
         if (n.optBoolean("files")) Laptop.pool.execute { runCatching { Laptop.get(context).offers() } }
         if (n.has("jobs") && !n.isNull("jobs")) Progress.show(context, this)
         Widget.update(context)
-        if (watchers == 0) for (l in fresh) if (System.currentTimeMillis() / 1000 - l.at < 3600 && worth(l)) Progress.say(context, l)
+        // After a while without a connection only the newest, instead of a pile.
+        if (watchers == 0) for (l in fresh.filter { System.currentTimeMillis() / 1000 - it.at < 12 * 3600 && worth(it) }.takeLast(5)) Progress.say(context, l)
     }
 
     /** Answers to what somebody said on the laptop itself are not news here. */
@@ -378,12 +381,20 @@ object Progress {
             .setContentTitle(Talk.get(c).laptop.name.ifEmpty { "LinkAgent" }).setContentText(l.text).setStyle(Notification.BigTextStyle().bigText(l.text))
             .setContentIntent(open).setAutoCancel(true).setWhen(l.at * 1000).setShowWhen(true)
         val base = l.id.hashCode() and 0xffff0
-        l.buttons.take(2).forEachIndexed { i, b -> n.addAction(Notification.Action.Builder(null, b.label, act(c, base + i, Intent().putExtra("say", b.say).putExtra("note", l.id))).build()) }
+        // Whoever finds the locked phone must not answer for its owner.
+        fun Notification.Action.Builder.mine() = apply { if (Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
+        l.buttons.take(2).forEachIndexed { i, b -> n.addAction(Notification.Action.Builder(null, b.label, act(c, base + i, Intent().putExtra("say", b.say).putExtra("note", l.id))).mine()) }
+        val q = l.ask?.takeIf { it.open }
+        q?.options?.take(3)?.forEachIndexed { i, o ->
+            n.addAction(Notification.Action.Builder(null, o, act(c, base + i, Intent().putExtra("ask", q.id).putExtra("n", i).putExtra("note", l.id))).mine())
+        }
         val reply = Intent().putExtra("note", l.id).setClass(c, ActReceiver::class.java)
         val p = PendingIntent.getBroadcast(c, base + 5, reply, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        n.addAction(Notification.Action.Builder(null, "Reply", p).addRemoteInput(RemoteInput.Builder("text").setLabel(c.getString(R.string.hint)).build()).build())
+        if (q == null) n.addAction(Notification.Action.Builder(null, "Reply", p).addRemoteInput(RemoteInput.Builder("text").setLabel(c.getString(R.string.hint)).build()).mine())
         c.notes().notify(l.id, 1, n.build())
     }
+
+    fun gone(c: Context, id: String) = c.notes().cancel(id, 1)
 }
 
 /** The buttons of notifications and of the home screen widget. */
@@ -397,6 +408,7 @@ class ActReceiver : BroadcastReceiver() {
                 val lap = Laptop.get(c)
                 i.getStringExtra("job")?.let { lap.quiet(JSONObject().put("t", "job").put("id", "j").put("job", it).put("act", i.getStringExtra("act"))) }
                 if (!text.isNullOrBlank()) lap.sendNow(text)
+                i.getStringExtra("ask")?.let { lap.pickNow(it, i.getIntExtra("n", 0)) }
                 i.getStringExtra("quiet")?.let(lap::command)
                 if (Talk.get(c).watchers == 0) lap.follow(true)
             } catch (e: Exception) {

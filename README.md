@@ -63,7 +63,8 @@ could cost you something, such as cancelling a download, it asks "Did you mean .
 If two apps match, it asks which one and remembers the answer. `"forget chrome"` makes it ask again.
 
 Also: `./linkagent remind "in 1h" "text"`, `status`, `logs`, `stop`, `help`.
-`LINKAGENT_DRY_RUN=1 ./linkagent do "lock"` shows what would happen without doing it.
+`LINKAGENT_DRY_RUN=1 ./linkagent do "lock"` shows what would happen without doing it. It refuses while the agent is running,
+because the agent does everything for real.
 
 ## The widget on the desktop
 

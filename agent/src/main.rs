@@ -51,7 +51,9 @@ const HELP: &str = "LinkAgent
   linkagent pair                      show a code to scan with the phone app
   linkagent devices                   paired phones
   linkagent revoke <id | name>        stop trusting a phone
-  linkagent tell \"<text>\"             show a message on the phone, wherever it is
+  linkagent tell \"<text>\"             show a message on the phone. With --from <who> it says who it is from
+  linkagent ask \"<question>\" \"<answer>\" [\"<answer>\" ...]
+                                      ask on the phone and wait until an answer is tapped, or for --wait <minutes>
   linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
   linkagent do \"find my phone\"        ring it at full volume. Also \"stop alarm\", \"snooze\", \"mute my phone\"
   linkagent app <package>             show an app of the phone in a window, such as: app com.whatsapp
@@ -64,7 +66,7 @@ const HELP: &str = "LinkAgent
   linkagent install-autostart         start at login. Shows what it writes and asks first
   linkagent remove-autostart
 
-LINKAGENT_DRY_RUN=1 shows what would happen without doing it.";
+LINKAGENT_DRY_RUN=1 shows what would happen without doing it, while the agent is stopped.";
 
 /// Socket paths are limited to 107 bytes, so deep folders go through /proc/self/fd.
 /// Keep the returned file open while the path is in use.
@@ -90,7 +92,11 @@ fn block_on<T>(f: impl std::future::Future<Output = T>) -> io::Result<T> {
 fn ask_daemon(paths: &Paths, req: &Request) -> io::Result<Reply> {
     let (_dir, path) = short_path(&paths.socket())?;
     let mut s = UnixStream::connect(path)?;
-    s.write_all(format!("{}\n", serde_json::to_string(req)?).as_bytes())?;
+    let mut m = serde_json::to_value(req)?;
+    if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
+        m["dry"] = true.into();
+    }
+    s.write_all(format!("{m}\n").as_bytes())?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line)?;
     Ok(serde_json::from_str(&line)?)
@@ -253,6 +259,26 @@ fn shown(r: Result<(), String>) -> Reply {
     Reply { ask: None, ok: false, msg: e }
 }
 
+/// What is left without `--from <who>` and `--wait <minutes>`, and these two.
+fn named<'a>(a: &[&'a str]) -> (Vec<&'a str>, String, u64) {
+    let (mut rest, mut from, mut wait, mut i) = (Vec::new(), String::new(), 10, 0);
+    while i < a.len() {
+        match (a[i], a.get(i + 1)) {
+            ("--from", Some(w)) => {
+                from = w.chars().filter(|c| !c.is_control()).take(40).collect();
+                i += 1;
+            }
+            ("--wait", Some(w)) if w.parse::<u64>().is_ok() => {
+                wait = w.parse().unwrap();
+                i += 1;
+            }
+            (w, _) => rest.push(w),
+        }
+        i += 1;
+    }
+    (rest, from, wait)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -291,7 +317,17 @@ fn main() -> ExitCode {
         ["pair", "--text"] => go(&|p| pair(p, true)),
         ["devices" | "list-devices"] => go(&|p| command(p, Request::Devices)),
         ["revoke", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Revoke { which: rest.join(" ") })),
-        ["tell", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Tell { text: rest.join(" ") })),
+        ["tell", rest @ ..] if !rest.is_empty() => {
+            let (rest, from, _) = named(rest);
+            go(&|p| command(p, Request::Tell { text: rest.join(" "), from: from.clone() }))
+        }
+        ["ask", rest @ ..] if rest.len() > 1 => {
+            let (rest, from, wait) = named(rest);
+            go(&|p| {
+                let (text, options) = rest.split_first().map_or((String::new(), Vec::new()), |(q, o)| (q.to_string(), o.iter().map(|o| o.to_string()).collect()));
+                command(p, Request::Ask { text, options, from: from.clone(), wait: wait * 60 })
+            })
+        }
         ["send", file, to @ ..] => go(&|p| {
             let to = (!to.is_empty()).then(|| to.join(" "));
             command(p, Request::SendFile { path: std::fs::canonicalize(file)?, to })

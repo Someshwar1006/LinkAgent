@@ -70,5 +70,5 @@ fn wakes_a_phone_that_android_put_to_sleep() {
     assert!(l.cli(&["do", "find my phone"]).contains("Note is ringing"));
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     until("gone", || l.cli(&["status"]).contains("Note: not connected"));
-    assert!(l.cli(&["tell", "Hello?"]).contains("not connected right now"));
+    assert!(l.cli(&["tell", "Hello?"]).contains("as soon as it is back"));
 }

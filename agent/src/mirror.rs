@@ -335,11 +335,15 @@ fn shape(monitor: Option<(f32, f32)>) -> (u32, u32, u32) {
     (even(wide), even(high), (wide * 160.0 / 391.0).round() as u32)
 }
 
+/// Decoding on the graphics card leaves the window black where that card does not draw the desktop, as in many laptops with
+/// two of them. The processor always manages, and a window of this size is little work.
+const SAFE: &str = "--hwdec=disabled";
+
 /// How scrcpy shows one app in a window of its own, on a screen that exists only for it. The phone's own screen is dark
 /// meanwhile, and stays so afterwards.
 fn window(serial: &str, package: &str, name: &str, quiet: bool, (wide, high, dpi): (u32, u32, u32)) -> Vec<String> {
     let mut a = vec![format!("--new-display={wide}x{high}/{dpi}")];
-    let same = ["--flex-display", "--keep-active", "--turn-screen-off", "--no-cleanup", "--no-vd-destroy-content", "--display-ime-policy=hide"];
+    let same = ["--flex-display", "--keep-active", "--turn-screen-off", "--no-cleanup", "--no-vd-destroy-content", "--display-ime-policy=hide", SAFE];
     a.extend(same.map(String::from));
     a.push(format!("--serial={serial}"));
     a.push(format!("--start-app={package}"));
@@ -357,7 +361,7 @@ fn whole(serial: &str, control: bool, quiet: bool) -> Vec<String> {
         // To the phone these are a real mouse and a real keyboard, so its own pointer appears and nothing has to be shown here.
         &["--no-video", "--no-audio", "--keyboard=uhid", "--mouse=uhid", "--window-width=460", "--window-height=120", "--window-title=Phone has the mouse. Left Alt gives it back"]
     } else {
-        &["--window-title=Phone screen", "--keep-active"]
+        &["--window-title=Phone screen", "--keep-active", SAFE]
     };
     let mut a: Vec<String> = a.iter().map(|s| s.to_string()).collect();
     a.push(format!("--serial={serial}"));

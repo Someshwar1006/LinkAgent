@@ -82,7 +82,7 @@ fn what_messages_say() {
     assert!(!l.log().contains("when will you be home") && !l.log().contains("Rs 450"));
     let r = c.ask(&say("sms ravi kumar: happy birthday")).unwrap();
     let ToPhone::Result { ask: Some(a), msg: q, .. } = r else { panic!("{r:?}") };
-    assert!(q.starts_with("Send this to ravi kumar as an SMS from your phone?"), "{q}");
+    assert!(q.starts_with("Send this to ravi kumar as an SMS?"), "{q}");
     assert!(result(c.ask(&ToLaptop::Pick { id: "p2".into(), ask: a.id, n: Some(0), chat: false })).0);
     assert!(news(&mut c).orders.iter().any(|o| o.act == linkagent_core::PhoneAct::Text && o.ring == "ravi kumar" && o.text == "happy birthday"));
 }
@@ -355,25 +355,6 @@ fn buttons_on_a_real_bus() {
 }
 
 #[test]
-fn routines() {
-    let l = Laptop::start("routines");
-    assert!(l.cli(&["do", "my routines"]).contains("Movie mode: brightness 35, volume 60, mute my phone"));
-    // What works is done, although no phone is there to be muted.
-    let out = l.cli(&["do", "movie mode"]);
-    assert!(out.contains("No phone is paired") && out.lines().count() == 3, "{out}");
-    let out = l.cli(&["do", "When I say wind down, volume 10, brightness 20 and pause the music"]);
-    assert!(out.contains("Okay. When you say \"wind down\": volume 10, brightness 20, pause the music."), "{out}");
-    let out = l.cli(&["do", "wind down"]);
-    assert_eq!(out.lines().count(), 3, "{out}");
-    // Turning the laptop off is asked about, as always.
-    l.cli(&["do", "when i say end of day, volume 10 and shut down"]);
-    let out = l.cli(&["do", "end of day"]);
-    assert!(out.contains("End of day? It does this:\n1. volume 10\n2. shut down") && out.contains("Nothing was done"), "{out}");
-    assert!(l.cli(&["do", "forget routine wind down"]).contains("Wind down is gone."));
-    assert!(l.cli(&["webcam"]).contains("modprobe") || l.cli(&["webcam"]).contains("--v4l2-sink"));
-}
-
-#[test]
 fn messy_typing() {
     let l = Laptop::start("messy");
     let tell = |s: &str| l.cli(&["do", s]);
@@ -391,12 +372,11 @@ fn messy_typing() {
 }
 
 #[test]
-fn rules_and_lists() {
-    use linkagent_core::lists::Item;
+fn rules() {
     let l = Laptop::start("rules");
     let (key, code) = l.paired("Note");
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
-    assert!(l.cli(&["do", "when my phone starts charging add tea to my shopping list"]).contains("Okay. When your phone starts charging: add tea to my shopping list"));
+    assert!(l.cli(&["do", "when my phone starts charging remind me in 2 hours to unplug it"]).contains("Okay. When your phone starts charging: remind me in 2 hours to unplug it"));
     assert!(l.cli(&["do", "when i leave home blorf the wumpus"]).contains("I do not understand \"blorf the wumpus\""));
     assert!(l.cli(&["do", "every day at 10pm volume 20"]).contains("Every day at 22:00: volume 20"));
     let mut news = |charging: bool| {
@@ -406,22 +386,12 @@ fn rules_and_lists() {
     };
     let n = news(false);
     assert!(n.auto.unwrap().iter().any(|a| a.name == "rule 1" && a.on && a.text.starts_with("When your phone")));
-    assert_eq!(l.cli(&["do", "shopping list"]).trim(), "Shopping list is empty.");
-    let old = n.lists;
     news(true);
-    until("the rule has run", || l.cli(&["do", "shopping list"]).contains("• tea"));
+    until("the rule has run", || l.cli(&["reminders"]).contains("unplug it"));
     let n = news(true);
-    assert!(n.lists > old && n.lines.iter().any(|x| x.from == "Automation"), "{:?}", n.lines);
+    assert!(n.lines.iter().any(|x| x.from == "Automation"), "{:?}", n.lines);
     assert!(l.cli(&["do", "auto rule 1 off"]).contains("is off."));
     assert!(l.cli(&["do", "delete automation 2"]).contains("Gone."));
-
-    // The phone brings its own entries and takes the laptop's.
-    let mine = Item { id: "p1".into(), list: "shopping".into(), text: "Bread".into(), done: false, gone: false, at: now() * 1000 };
-    let ToPhone::Lists { items, .. } = c.ask(&ToLaptop::Lists { id: "l".into(), items: vec![mine], from: 0 }).unwrap() else { panic!() };
-    let mut names: Vec<_> = items.iter().map(|i| i.text.as_str()).collect();
-    names.sort();
-    assert_eq!(names, ["Bread", "tea"]);
-    assert!(l.cli(&["do", "take bread off the shopping list"]).contains("Took Bread off shopping list."));
 
     // A newer app for the phone.
     let mut got = Vec::new();
@@ -439,7 +409,7 @@ fn everyday_sentences() {
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     let say = |s: &str| l.cli(&["do", s]);
     assert!(say("what's 15% of 2300").contains("= 345"));
-    assert!(say("set a timer for 5 minutes").contains("The timer is over"));
+    assert!(say("set a timer for 5 minutes").contains("in 5 minutes. It rings here and on your phone"));
     assert!(say("google cheap flights").contains("https://www.google.com/search?q=cheap+flights"));
     assert!(say("open wikipedia.org").contains("https://wikipedia.org"));
     assert!(say("play zorbix lullaby remix").contains("on YouTube"));
@@ -462,4 +432,117 @@ fn everyday_sentences() {
     let ToPhone::Result { ok, msg, .. } = c.ask(&ToLaptop::Tune { id: "t".into(), on: true, name: "Note".into() }).unwrap() else { panic!() };
     assert!(ok && msg.contains("would play Note"), "{msg}");
     assert!(say("phone sound off").contains("would play the phone's sound here: false"));
+}
+
+/// Asks for news as an app of today does, and says what it was told to do.
+fn orders(c: &mut Conn, app: u32) -> Vec<(linkagent_core::PhoneAct, String, String)> {
+    let phone = linkagent_core::chat::Phone { app, ..Default::default() };
+    let ToPhone::Chat { news, .. } = c.ask(&ToLaptop::Chat { id: "q".into(), since: 0, wait: false, hold: 0, calm: true, phone }).unwrap() else { panic!() };
+    news.orders.into_iter().map(|o| (o.act, o.ring, o.text)).collect()
+}
+
+/// Says a sentence as the phone does, and gives the question that comes back.
+fn asked(c: &mut Conn, id: &str, text: &str) -> (String, linkagent_core::Ask) {
+    let ToPhone::Result { msg, ask: Some(ask), .. } = c.ask(&ToLaptop::Do { id: id.into(), text: text.into(), at: now(), chat: false }).unwrap() else { panic!("no question to {text}") };
+    (msg, ask)
+}
+
+fn pick(c: &mut Conn, id: &str, ask: &linkagent_core::Ask, n: Option<usize>) -> (bool, String, Option<linkagent_core::Ask>) {
+    let ToPhone::Result { ok, msg, ask, .. } = c.ask(&ToLaptop::Pick { id: id.into(), ask: ask.id.clone(), n, chat: false }).unwrap() else { panic!() };
+    (ok, msg, ask)
+}
+
+#[test]
+fn people() {
+    use linkagent_core::{Person, PhoneAct};
+    let l = Laptop::start("people");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    orders(&mut c, 25);
+    let one = |name: &str, whats| Person { name: name.into(), whats, star: false };
+    let list = vec![one("Aakash Rao", true), one("Priya", true), one("Ravi Kumar", true), one("Ravi Gym", true), one("Plumber", false)];
+    assert!(result(c.ask(&ToLaptop::People { id: "p".into(), first: true, last: true, list })).0);
+    assert!(!l.log().contains("Aakash"));
+
+    // WhatsApp unless something else was asked for, and never without a yes.
+    let (q, a) = asked(&mut c, "a1", "text aaksh im late");
+    assert_eq!(q, "Send this to Aakash Rao in WhatsApp?\n\u{201c}im late\u{201d}");
+    assert!(orders(&mut c, 25).is_empty());
+    let r = pick(&mut c, "a2", &a, Some(0));
+    assert!(r.0 && r.1.contains("sends it to Aakash Rao in WhatsApp"), "{}", r.1);
+    assert_eq!(orders(&mut c, 25), [(PhoneAct::Whats, "Aakash Rao".into(), "im late".into())]);
+    assert!(asked(&mut c, "a3", "sms priya hello").0.contains("to Priya as an SMS"));
+    assert!(asked(&mut c, "a4", "text plumber the tap drips").0.contains("because they have no WhatsApp"));
+
+    // Of several, one has to be chosen.
+    let (q, a) = asked(&mut c, "b1", "text ravi call me");
+    assert!(q.contains("to which ravi?") && a.options.len() == 2, "{q}");
+    let n = a.options.iter().position(|o| o == "Ravi Gym");
+    assert!(pick(&mut c, "b2", &a, n).0);
+    assert_eq!(orders(&mut c, 25), [(PhoneAct::Whats, "Ravi Gym".into(), "call me".into())]);
+
+    // A call: where to speak is asked.
+    let (q, a) = asked(&mut c, "c1", "call priya");
+    assert_eq!((q.as_str(), a.options.as_slice()), ("Call Priya. Where do you want to speak?", &["On the phone".to_string(), "On the laptop".into()][..]));
+    assert!(pick(&mut c, "c2", &a, Some(0)).1.contains("Speak on your phone"));
+    assert_eq!(orders(&mut c, 25), [(PhoneAct::Call, "Priya".into(), "".into())]);
+    let (_, a) = asked(&mut c, "c3", "call aakash");
+    assert!(pick(&mut c, "c4", &a, Some(1)).1.contains("Speak here"));
+    assert_eq!(orders(&mut c, 25), [(PhoneAct::Call, "Aakash Rao".into(), "laptop".into())]);
+    let ToPhone::Result { ok, msg, .. } = c.ask(&ToLaptop::Do { id: "d".into(), text: "call zorbix".into(), at: now(), chat: false }).unwrap() else { panic!() };
+    assert!(!ok && msg.contains("nobody called \"zorbix\""), "{msg}");
+
+    // An app that cannot do it yet is not asked to.
+    orders(&mut c, 24);
+    let (_, a) = asked(&mut c, "e1", "call priya");
+    assert!(pick(&mut c, "e2", &a, Some(0)).1.contains("too old"));
+}
+
+#[test]
+fn alarms_and_quiet() {
+    let l = Laptop::start("alarms");
+    let say = |s: &str| l.cli(&["do", s]);
+    assert!(say("stop ringing").contains("Nothing rings"));
+    assert!(say("wake me up at 7am").contains("Alarm set for"));
+    assert!(say("set an alarm for 6:30 pm for the gym").contains("gym"));
+    let all = say("my alarms");
+    assert_eq!(all.lines().count(), 2, "{all}");
+    let said = say("cancel the 7am alarm");
+    assert!(said.contains("Cancelled") || said.contains("Alarm"), "{said}");
+    assert_eq!(say("my alarms").lines().count(), 1);
+    // One that rings here stops here.
+    assert!(say("set an alarm in 1 second").contains("Alarm set for"));
+    until("it rings", || std::fs::read_to_string(l.home.join("logs/agent.log")).is_ok_and(|s| s.contains("[dry run] ring")));
+    let said = say("stop ringing");
+    assert!(said.contains("The alarm is off."), "{said}");
+    assert!(say("stop ringing").contains("Nothing rings"));
+}
+
+#[test]
+fn steps() {
+    let l = Laptop::with_env("steps", &[("config.json", r#"{"lan_port":0}"#)], &[("HOME", &format!("{}/steps/me", env!("CARGO_TARGET_TMPDIR")))]);
+    let down = l.home.join("me/Downloads");
+    std::fs::create_dir_all(&down).unwrap();
+    std::fs::write(down.join("camera_front.log"), "x").unwrap();
+    std::fs::write(down.join("camera_back.log"), "xx").unwrap();
+    std::fs::write(down.join("Report May.pdf"), "x").unwrap();
+    std::fs::write(down.join("setup.sh"), "x").unwrap();
+    let say = |s: &str| l.cli(&["do", s]);
+    let out = say("find the camera logs i downloaded today");
+    assert!(out.contains("Which one?") && out.contains("camera_front.log") && out.contains("camera_back.log") && !out.contains("Report"), "{out}");
+    let out = say("find the latest pdf and open it");
+    assert!(out.contains("Report May.pdf") && out.contains("Open it: It is on the laptop's screen"), "{out}");
+    // "It" stays what was found.
+    assert!(say("open it").contains("It is on the laptop's screen"));
+    let out = say("find setup.sh and open it");
+    assert!(out.contains("could run something"), "{out}");
+    let out = say("find the latest pdf on my phone, send it to the laptop and open it");
+    assert!(out.contains("\u{2717} Find the") && out.contains("\u{2022} Open it"), "{out}");
+
+    // Works of other programs.
+    assert!(l.cli(&["report", "--from", "Claude", "--task", "Website", "--progress", "40", "Writing tests"]).contains("Shown on your phone"));
+    assert!(say("what is claude doing").contains("Claude, Website: 40%"), "{}", say("what is claude doing"));
+    assert!(l.cli(&["report", "--from", "Claude", "--task", "Website", "--done", "All tests pass"]).contains("Told your phone"));
+    assert!(say("is the build done").contains("Claude, Website: done"));
+    assert!(say("what's in my downloads").contains("Downloads has 4 files"));
 }

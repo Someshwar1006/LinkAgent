@@ -23,10 +23,10 @@ mod devices;
 mod exec;
 mod files;
 mod games;
+mod hunt;
 mod inbox;
 mod jobs;
 mod lan;
-mod lists;
 mod live;
 mod mind;
 mod mirror;
@@ -34,15 +34,19 @@ mod near;
 mod notices;
 mod paper;
 mod paths;
+mod people;
+mod pieces;
 mod players;
 mod relay;
 mod reminders;
-mod routines;
 mod seen;
 mod sound;
 mod spot;
+mod steps;
 mod transfer;
 mod triggers;
+mod vitals;
+mod works;
 
 use agent::{Agent, Reply, Request};
 use linkagent_core::{fuzzy, intent, timeparse};
@@ -70,6 +74,9 @@ const HELP: &str = "LinkAgent
   linkagent devices                   paired phones
   linkagent revoke <id | name>        stop trusting a phone
   linkagent tell \"<text>\"             show a message on the phone. With --from <who> it says who it is from
+  linkagent report --from <who> --task \"<work>\" --progress <0-100> [\"<what is happening>\"]
+                                      show how far some work is, on the phone and in the widget. --done, --failed or
+                                      --waiting instead of --progress ends it and tells the phone
   linkagent ask \"<question>\" \"<answer>\" [\"<answer>\" ...]
                                       ask on the phone and wait until an answer is tapped, or for --wait <minutes>
   linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
@@ -321,6 +328,32 @@ fn named<'a>(a: &[&'a str]) -> (Vec<&'a str>, String, u64) {
     (rest, from, wait)
 }
 
+/// How far some work is: `--task`, `--progress <percent>`, `--done`, `--failed`, `--waiting`, and a sentence.
+fn report(a: &[&str]) -> (linkagent_core::chat::Report, String) {
+    use linkagent_core::chat::Phase;
+    let (a, from, _) = named(a);
+    let (mut r, mut text, mut i) = (linkagent_core::chat::Report::default(), Vec::new(), 0);
+    while i < a.len() {
+        match (a[i], a.get(i + 1)) {
+            ("--task", Some(w)) => {
+                r.task = w.to_string();
+                i += 1;
+            }
+            ("--progress", Some(w)) if w.trim_end_matches('%').parse::<u8>().is_ok() => {
+                r.percent = w.trim_end_matches('%').parse().ok();
+                i += 1;
+            }
+            ("--done", _) => r.phase = Phase::Done,
+            ("--failed", _) => r.phase = Phase::Failed,
+            ("--waiting", _) => r.phase = Phase::Paused,
+            (w, _) => text.push(w),
+        }
+        i += 1;
+    }
+    r.text = text.join(" ");
+    (r, from)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -362,6 +395,10 @@ fn main() -> ExitCode {
         ["tell", rest @ ..] if !rest.is_empty() => {
             let (rest, from, _) = named(rest);
             go(&|p| command(p, Request::Tell { text: rest.join(" "), from: from.clone() }))
+        }
+        ["report", rest @ ..] if !rest.is_empty() => {
+            let (r, from) = report(rest);
+            go(&|p| command(p, Request::Report { from: from.clone(), task: r.task.clone(), text: r.text.clone(), phase: r.phase, percent: r.percent }))
         }
         ["ask", rest @ ..] if rest.len() > 1 => {
             let (rest, from, wait) = named(rest);

@@ -123,6 +123,8 @@ pub enum Msg {
     RelayEmpty,
     /// A command has run.
     Done(crate::daemon::Work, crate::agent::Answer),
+    /// A step of a request that has several was done.
+    Step(crate::daemon::Work, crate::agent::Answer, Box<crate::steps::Run>, Result<crate::steps::Did, String>),
     /// A download can start: the server was asked how large it is.
     Fetch(crate::daemon::Work, crate::agent::Answer, crate::jobs::Start),
     /// An answer that took a moment.

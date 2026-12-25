@@ -61,12 +61,20 @@ object Ringing {
         // The network needs a moment to take an SMS.
         if (what == "text") return Laptop.pool.execute { say(c, Sms.send(c, m.getString("ring"), m.optString("text"))) }
         if (what == "dial") return Laptop.pool.execute { Sms.dial(c, m.getString("ring"))?.let { say(c, it) } }
+        if (what == "awake") return Awake.hold(c, m.optString("text").toLongOrNull() ?: 0)
+        if (what == "launch") return launch(c, m.getString("ring"), m.optString("text"))
         if (what == "link") return Handoff.open(c, m.getString("ring"), m.optString("text"))
         // The hotspot takes some seconds, and the line to the laptop does not wait for it.
         if (what.startsWith("spot")) return Laptop.pool.execute { val (ok, text) = run(c, what); if (!ok) say(c, text) else Talk.get(c).poke() }
         val (ok, text) = run(c, what, m.getString("ring"))
         // Good news about ringing arrives there by itself.
         if (!ok || what == "mute" || what == "unmute") say(c, text)
+    }
+
+    /** An app that was asked for in the conversation. While LinkAgent is on the screen it may open one, otherwise a tap does. */
+    private fun launch(c: Context, app: String, name: String) {
+        val i = c.packageManager.getLaunchIntentForPackage(app) ?: return say(c, "$name is not on this phone any more.")
+        Handoff.show(c, "Open $name", "Tap to open it", i)
     }
 
     fun say(c: Context, text: String) = Laptop.pool.execute {
@@ -390,4 +398,18 @@ object Told {
     fun gone(c: Context, key: String): String? = of(c, key)?.takeIf { it.id.isNotEmpty() }?.let { put(c, key, One("", 0, it.at)); it.id }
 
     fun clear(c: Context) = p(c).edit().clear().apply()
+}
+
+/**
+ * While an app of this phone is in a window on the laptop, the phone must not go to sleep: it would lock itself, and Android
+ * shows no apps of a locked phone. The screen gets dim after its usual time, and a touch makes it bright again.
+ */
+object Awake {
+    private var lock: android.os.PowerManager.WakeLock? = null
+    @Suppress("DEPRECATION")
+    @Synchronized fun hold(c: Context, seconds: Long) {
+        val l = lock ?: c.getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK, "LinkAgent:window").apply { setReferenceCounted(false) }.also { lock = it }
+        if (seconds > 0) l.acquire(seconds.coerceAtMost(600) * 1000) else if (l.isHeld) l.release()
+    }
 }

@@ -33,6 +33,20 @@ pub enum Card {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         screens: Vec<Screen>,
     },
+    /// A request with several steps, and how far it is.
+    Steps { list: Vec<Step> },
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub text: String,
+    /// None until its turn has come.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+    /// What came of it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// One monitor in a picture of all of them. Its place is a share of the whole picture, from 0 to 1.
@@ -159,8 +173,9 @@ pub struct Laptop {
     pub players: Vec<Player>,
     /// What the headphones are called, if sound goes to some.
     pub headphones: String,
-    /// Names of the user's routines.
-    pub routines: Vec<String>,
+    /// How hot, how busy and how full it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vitals: Option<Vitals>,
     /// Nobody wants to be disturbed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
@@ -170,6 +185,41 @@ pub struct Laptop {
     /// The picture on its desktop, by name and size, if it is one. The phone asks for it like for any picture.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paper: Option<(String, u64)>,
+}
+
+/// The laptop's own values. Only measured while somebody looks at them.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vitals {
+    /// In °C: the processor, the graphics card if it is awake, and the drive.
+    pub cpu: Option<i16>,
+    pub gpu: Option<i16>,
+    pub drive: Option<i16>,
+    /// Turns per minute, for each fan that can be read.
+    pub fans: Vec<u32>,
+    /// How busy the processor is, in percent.
+    pub load: Option<u8>,
+    /// In MB.
+    pub memory: u32,
+    pub of: u32,
+    /// Seconds since it was started.
+    pub up: u64,
+    /// The Wi-Fi's name, and how strong it is in percent.
+    pub wifi: String,
+    pub signal: Option<u8>,
+}
+
+/// What another program, such as an AI agent, says about its work.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    /// Who works, and on what. A new report of the same two replaces the last one.
+    pub from: String,
+    pub task: String,
+    pub text: String,
+    pub phase: Phase,
+    pub percent: Option<u8>,
+    pub at: i64,
 }
 
 /// Something the laptop does without being asked.
@@ -199,6 +249,17 @@ pub struct Phone {
     pub dead: bool,
     /// The app has just started, so it only knows what it had written down.
     pub fresh: bool,
+    /// The app's version there. An old one does not know every order.
+    pub app: u32,
+    /// How strong its Wi-Fi is, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<u8>,
+    /// What the user has not allowed there yet, in plain words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// When its own clock rings next, in seconds since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alarm: Option<i64>,
 }
 
 /// Something for a phone that is listening right now.
@@ -254,9 +315,9 @@ pub struct News {
     /// What was copied on the laptop, for the phone's clipboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip: Option<String>,
-    /// Grows with every change to the notes and lists. The phone asks for them when it is near.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub lists: u64,
+    /// What other programs say about their work, all of it, when something about that changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reports: Option<Vec<Report>>,
     /// The version of the app that the laptop has ready, for a phone with an older one.
     #[serde(skip_serializing_if = "is_zero")]
     pub app: u64,

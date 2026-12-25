@@ -27,7 +27,7 @@ object Update {
     /** The version that the laptop has ready. */
     fun waits(c: Context) = (Store.get(c)["app_there"]?.toLongOrNull() ?: 0) > mine(c)
 
-    private fun mine(c: Context) = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
+    fun mine(c: Context) = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
 
     fun allowed(c: Context) = c.packageManager.canRequestPackageInstalls()
 

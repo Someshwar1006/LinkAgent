@@ -31,6 +31,12 @@ enum Line {
     Undone { undone: String },
 }
 
+/// Whether opening it only shows it, so that nothing runs.
+pub fn only_shows(p: &Path) -> bool {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    matches!(kind(&ext), "Images" | "Videos" | "Audio" | "Documents") || matches!(ext.as_str(), "log" | "json" | "xml" | "yaml" | "yml" | "toml" | "ini" | "conf" | "srt" | "ics" | "vcf")
+}
+
 fn kind(ext: &str) -> &'static str {
     match ext {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" | "heic" | "avif" | "tif" | "tiff" | "ico" => "Images",

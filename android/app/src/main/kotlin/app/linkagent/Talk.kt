@@ -261,6 +261,8 @@ class Talk private constructor(private val context: Context) {
 
     private fun write(s: String) { runCatching { File(file.path + ".new").let { it.writeText(s); it.renameTo(file) } }.onFailure { Log.w("LinkAgent", "talk: $it") } }
 
+    private val version = Update.mine(context)
+
     /** How long the laptop may keep an answer back while there is no news, in seconds. In a pocket the phone sleeps meanwhile. */
     fun hold() = when { watchers > 0 -> 25; LinkService.lit(context) -> 60; else -> POCKET }
 
@@ -275,7 +277,7 @@ class Talk private constructor(private val context: Context) {
         if (b != null) phone.put("battery", b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / b.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1))
             .put("charging", b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
         phone.put("locked", LinkService.locked(context)).put("door", LinkService.door).put("nap", Step.AWAKE.missing(context))
-            .put("spot", Hotspot.state(context) ?: JSONObject.NULL).put("dead", Hotspot.dead(context)).put("fresh", auto.isEmpty())
+            .put("spot", Hotspot.state(context) ?: JSONObject.NULL).put("dead", Hotspot.dead(context)).put("fresh", auto.isEmpty()).put("app", version)
         calm = hold == POCKET
         return JSONObject().put("t", "chat").put("id", "s").put("since", synchronized(this) { synced }).put("wait", hold > 0).put("hold", hold)
             .put("calm", calm).put("phone", phone)

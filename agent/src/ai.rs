@@ -2,7 +2,7 @@
 //! steps. It never acts: every step must be something this program already knows, and the user approves the list.
 //! Only the sentence itself is sent. No file names, clipboard, screenshots or reminders.
 use crate::files::{By, FOLDERS};
-use crate::intent::{self, Action, Intent, ListAct};
+use crate::intent::{self, Action, Intent};
 use crate::paths::Paths;
 use jiff::Zoned;
 use serde::{Deserialize, Serialize};
@@ -85,7 +85,11 @@ pub fn allowed(text: &str, now: &Zoned) -> Option<Action> {
             | Action::Phone(_)
             | Action::Fetch(_)
             | Action::Text(..)
-            | Action::List(ListAct::Clear(_) | ListAct::Drop(..))
+            | Action::Sms(..)
+            | Action::Call(..)
+            | Action::Dial(_)
+            | Action::Plan(_)
+            | Action::Who
             | Action::Help,
         ) => None,
         Intent::Do(Action::Look(l)) if !l.harmless() => None,
@@ -226,6 +230,23 @@ impl Ai {
             "AI: {state}\nToday: {} of {} requests, {} tokens, {} failed, {} answered from memory\nLast {} days with use: {all} requests",
             today.requests, self.settings.per_day, today.tokens, today.failed, today.from_cache, days.len()
         )
+    }
+
+    /// Which AI does what, for the one who asks.
+    pub fn who(&self, root: &std::path::Path) -> String {
+        let far = match (self.settings.enabled, self.key()) {
+            (true, Some(_)) => {
+                let days: BTreeMap<String, Day> = self.load("ai-usage.json");
+                let n = days.get(&Zoned::now().date().to_string()).map_or(0, |d| d.requests);
+                format!("Gemini ({}) helps when the rules don't. I asked it {n} of {} times today.", self.settings.model, self.settings.per_day)
+            }
+            _ => "Gemini is switched off, because there is no key for it.".to_string(),
+        };
+        let near = match crate::mind::Mind::find(root) {
+            Some(m) => format!("A small AI on this laptop ({}) sums up long chats, so they never leave it.", m.name()),
+            None => "No AI runs on this laptop itself.".to_string(),
+        };
+        format!("I am LinkAgent. Most of what you say I understand by rules on this laptop, without any AI.\n{far}\n{near}")
     }
 
     /// `patience` is how long the agent can be spared; reminders wait meanwhile.

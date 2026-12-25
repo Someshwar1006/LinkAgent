@@ -41,7 +41,7 @@ impl Phone {
 }
 
 fn reminder(id: &str, text: &str, due: i64) -> Reminder {
-    Reminder { id: id.into(), text: text.into(), due, rule: None }
+    Reminder { id: id.into(), text: text.into(), due, rule: None, ring: false }
 }
 
 /// Scenario 1, the laptop's half: made on the phone, rings on the laptop, dismissed on the phone.

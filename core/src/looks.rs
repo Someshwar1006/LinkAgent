@@ -23,6 +23,8 @@ pub enum Look {
     Bills,
     /// The last messages of somebody.
     From(String),
+    /// What came in one app. "mail" is every app for mails.
+    App(String),
     /// The same in a sentence.
     Short(String),
     /// Whether somebody matters enough for a reminder.
@@ -158,6 +160,7 @@ pub(crate) fn text(raw: &[&str], t: &[&str]) -> Option<Action> {
         ["tell" | "ask", _, _, ..] => (1, true),
         _ => return None,
     };
+    let asked = t[..skip].contains(&"sms");
     let (raw, t) = (&raw[skip..], &t[skip..]);
     // "tell me when it is done", "text messages from mum", "ask the laptop"
     let no = ["me", "us", "him", "her", "them", "you", "the", "a", "an", "it", "this", "laptop", "phone", "from", "messages", "message", "my", "about", "if", "when", "what", "all", "everyone", "gemini", "ai"];
@@ -177,11 +180,23 @@ pub(crate) fn text(raw: &[&str], t: &[&str]) -> Option<Action> {
             None => (&raw[from..from + 1], from + 1),
         },
     };
-    let body = raw.get(rest..)?.join(" ");
+    // "on whatsapp" and "by sms" at the end say how it is to go.
+    let mut end = raw.len();
+    let mut sms = false;
+    let low: Vec<&str> = t.iter().map(|w| w.trim_matches(['.', '!'])).collect();
+    if end > rest + 2 && matches!(low[end - 2], "on" | "via" | "by" | "over" | "through" | "in" | "as" | "using") {
+        let how = low[end - 1];
+        if matches!(how, "whatsapp" | "wa" | "whatsap" | "watsapp" | "sms" | "text") {
+            sms = matches!(how, "sms" | "text");
+            end -= 2;
+        }
+    }
+    let body = raw.get(rest..end)?.join(" ");
     let name = name.join(" ");
     let name = name.trim_matches(|c: char| matches!(c, ':' | ',' | '"')).to_string();
     let body = body.trim().trim_matches('"').trim().to_string();
-    (!name.is_empty() && !body.is_empty() && body.len() <= 1000 && name.len() <= 60).then_some(Action::Text(name, body))
+    let good = !name.is_empty() && !body.is_empty() && body.len() <= 1000 && name.len() <= 60;
+    good.then_some(if sms || asked { Action::Sms(name, body) } else { Action::Text(name, body) })
 }
 
 /// "continue this on my phone", "open this page on my phone", "send the video to my phone".
@@ -216,7 +231,7 @@ mod tests {
             ("did I miss anything important?", "Missed"),
             ("what's new", "Missed"),
             ("any new messages?", "Missed"),
-            ("check my mails", "Missed"),
+            ("check my mails", "App(\"mail\")"),
             ("did anyone text me", "Missed"),
             ("summarize my messages", "Missed"),
             ("show my phone notifications", "Missed"),
@@ -266,6 +281,10 @@ mod tests {
             assert!(!matches!(parse(q, &now), Intent::Do(Action::Handoff)), "{q}");
         }
         // A message is never sent in words that were guessed.
-        assert!(!matches!(understand("txet mum im late", &now), Intent::Do(Action::Text(..))));
+        // The words stay as they were typed, and it is asked before anything is sent.
+        assert_eq!(understand("txet mum im laet", &now), Intent::Do(Action::Text("mum".into(), "im laet".into())));
+        assert_eq!(understand("text aakash hi there on whatsapp", &now), Intent::Do(Action::Text("aakash".into(), "hi there".into())));
+        assert_eq!(understand("sms aakash hi", &now), Intent::Do(Action::Sms("aakash".into(), "hi".into())));
+        assert_eq!(understand("text aakash im here by sms", &now), Intent::Do(Action::Sms("aakash".into(), "im here".into())));
     }
 }

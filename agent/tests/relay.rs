@@ -296,7 +296,7 @@ fn reminders_both_ways() {
         assert_eq!(p.wait_for(|m| matches!(m, ToPhone::Dismiss { .. })), ToPhone::Dismiss { rid, due });
     }
 
-    let r = Reminder { id: "late1".into(), text: "made offline".into(), due: now() + 7200, rule: None };
+    let r = Reminder { id: "late1".into(), text: "made offline".into(), due: now() + 7200, rule: None, ring: false };
     let late = p.sealed(ToLaptop::Rem { id: "m1".into(), change: Change::Add { r } }, now() - 20 * 3600, 86400);
     let r = p.ask(&late);
     assert!(r.0, "a reminder change keeps for a day: {r:?}");

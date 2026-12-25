@@ -170,6 +170,25 @@ pub async fn tune(name: &str, on: bool) -> Result<String, String> {
     Ok(if on { format!("The sound of {name} plays on this laptop.") } else { format!("The sound of {name} is back on the phone.") })
 }
 
+/// Makes this laptop the phone's headset, so that a call can be spoken here.
+pub async fn speak(name: &str) -> Result<(), String> {
+    /// What a phone offers to headsets.
+    const GATEWAY: &str = "0000111f-0000-1000-8000-00805f9b34fb";
+    let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
+    let c = crate::exec::connect(true).await.map_err(bad)?;
+    let (path, name) = phone(objects(&c).await.map_err(bad)?, name).ok_or("Your phone is not paired with this laptop over Bluetooth yet. In the app: Settings, then \"Bluetooth\".")?;
+    let call = c.call_method(Some(BLUEZ), &path, Some(DEVICE), "ConnectProfile", &(GATEWAY,));
+    match tokio::time::timeout(Duration::from_secs(12), call).await {
+        Err(_) => Err(format!("{name} does not answer over Bluetooth.")),
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(zbus::Error::MethodError(n, ..))) if n.ends_with(".AlreadyConnected") => Ok(()),
+        Ok(Err(e)) => {
+            eprintln!("bluetooth headset: {e}");
+            Err(format!("{name} does not take this laptop as a headset. Its Bluetooth may be off, or \"Calls\" is switched off for the laptop in the phone's Bluetooth settings."))
+        }
+    }
+}
+
 /// Lets a new phone reach the laptop over Bluetooth for three minutes, so that the two can pair. After that, only
 /// devices that are paired can, as before. Returns the laptop's address.
 pub async fn invite() -> Result<String, String> {

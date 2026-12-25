@@ -13,7 +13,9 @@ const WORDS: &str = "shopping grocery automations messages parcel parcels packag
     dimmer darker loud bright dark increase decrease raise lower reduce turn switch power sleep suspend undo find where show \
     what which running memory using check status progress going when after keep awake answer reject decline hang call alarm \
     listen listening microphone webcam camera send routines help forget copy maximum shut down off set make change file \
-    how much long slow left on up me and take doing the please hotspot tethering automatic automatically";
+    how much long slow left on up me and take doing the please hotspot tethering automatic automatically \
+    notification notifications notifs messages mails gmail email emails whatsapp instagram youtube alarm alarms timer cancel temperature temperatures temps \
+    ringing reconnect connection connected connect latency uptime games model yourself monitor second build claude windows close folder documents pictures";
 
 /// Only looked for in reminders, where names of people and things are not to be touched.
 const TIMES: &str = "minutes minute hours hour seconds tomorrow tonight today morning evening afternoon noon midnight every \
@@ -548,6 +550,10 @@ pub(crate) fn guess_general(input: &str, now: &Zoned) -> Option<(String, Action,
                     Intent::Do(a) => Some((t.join(" "), a)),
                     _ => None,
                 })
+                .or_else(|| match crate::asks::read(&whole, &whole, now) {
+                    Some(Intent::Do(a)) if !crate::asks::wordy(&a) => Some((whole.join(" "), a)),
+                    _ => None,
+                })
             })
             .map(|(say, a)| (say, a, *cost))
     });
@@ -663,8 +669,8 @@ mod tests {
     #[test]
     fn other_sentences_stay_unknown() {
         let all = [
-            "look", "clock", "find my keys", "stop the car", "lock the front door", "clean my screen", "turn off", "turn off the lights",
-            "shut down the project", "restart firefox", "play it cool", "send my clipboard to the laptop", "stop", "cancel", "keep", "off",
+            "look", "clock", "stop the car", "lock the front door", "clean my screen", "turn off", "turn off the lights",
+            "shut down the project", "restart firefox", "play it cool", "send my clipboard to the laptop", "cancel", "keep", "off",
             "the space station", "how much is a car", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
             "call me when dinner is done", "shut down when I say so", "how are you", "asdfghjkl", "lol", "?!", "",
             "is the sound of music a good movie", "buy a new battery for the car", "my laptop is old", "next week", "music theory",

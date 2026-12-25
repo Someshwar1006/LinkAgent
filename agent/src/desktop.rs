@@ -1,6 +1,7 @@
 //! Brightness, power, clipboard, screenshots and what is running. All through the desktop's own
 //! D-Bus interfaces, except screenshots, which KDE only lets its own tool take.
 use crate::exec::{turn, user_env, Exec, Res};
+use linkagent_core::asks::Glass;
 use linkagent_core::chat::Screen;
 use linkagent_core::intent::Power;
 use std::collections::HashMap;
@@ -172,13 +173,81 @@ impl Exec {
         if let (true, Some((n, relative))) = (self.dry, change) {
             return Ok(format!("[dry run] brightness {}{n}%", if relative { "by " } else { "" }));
         }
+        let newest = self.wish(change.is_some_and(|c| !c.1));
         let _turn = turn(&self.screen, "The screen's brightness control").await?;
+        if !newest(self) {
+            // A slider that moved on already.
+            return Ok(format!("Brightness {}%", change.map_or(0, |c| c.0)));
+        }
         let all = self.set_brightness(change);
         // KDE's service was seen to hang for twenty seconds.
         tokio::time::timeout(Duration::from_secs(4), all)
             .await
             .unwrap_or_else(|_| Err("The screen's brightness control is not answering right now. Try again in a moment.".into()))
             .map(|n| format!("Brightness {n}%"))
+    }
+
+    /// Counts a wish for a certain brightness. What it returns says whether no newer one has come since.
+    fn wish(&self, counts: bool) -> impl Fn(&Exec) -> bool {
+        let n = self.wishes.get().wrapping_add(u32::from(counts));
+        self.wishes.set(n);
+        move |e| !counts || e.wishes.get() == n
+    }
+
+    /// The brightness of one monitor, or of all.
+    pub async fn glow(&self, which: Glass, n: i32, relative: bool) -> Res<String> {
+        if self.dry {
+            return Ok(format!("[dry run] brightness of {which:?} {}{n}%", if relative { "by " } else { "" }));
+        }
+        let newest = self.wish(!relative);
+        let _turn = turn(&self.screen, "The brightness control").await?;
+        if !newest(self) {
+            return Ok(format!("Brightness {n}%"));
+        }
+        let all = async {
+            const TO: &str = "org.kde.ScreenBrightness";
+            const ONE: &str = "org.kde.ScreenBrightness.Display";
+            let bus = self.bus().await?;
+            let gone = |e: String| format!("Could not reach the brightness control: {e}");
+            let get = async |path: &str, of: &str, name: &str| -> Res<zbus::zvariant::OwnedValue> {
+                let m = bus.call_method(Some(TO), path, Some("org.freedesktop.DBus.Properties"), "Get", &(of, name)).await.map_err(|e| gone(e.to_string()))?;
+                m.body().deserialize::<zbus::zvariant::OwnedValue>().map_err(|e| gone(e.to_string()))
+            };
+            let names: Vec<String> = get("/org/kde/ScreenBrightness", TO, "DisplaysDBusNames").await?.try_into().map_err(|e: zbus::zvariant::Error| gone(e.to_string()))?;
+            let mut said = Vec::new();
+            for d in names {
+                let path = format!("/org/kde/ScreenBrightness/{d}");
+                let inner: bool = get(&path, ONE, "IsInternal").await?.try_into().unwrap_or(false);
+                if which != Glass::Both && inner != (which == Glass::Inner) {
+                    continue;
+                }
+                let max: i32 = get(&path, ONE, "MaxBrightness").await?.try_into().unwrap_or(0);
+                if max <= 0 {
+                    continue;
+                }
+                let now: i32 = get(&path, ONE, "Brightness").await?.try_into().unwrap_or(max);
+                let part = (i64::from(max) * i64::from(n) / 100) as i32;
+                let to = (if relative { now + part } else { part }).clamp((max / 50).max(1), max);
+                bus.call_method(Some(TO), path.as_str(), Some(ONE), "SetBrightness", &(to, 0u32)).await.map_err(|e| gone(e.to_string()))?;
+                said.push(format!("{} {}%", if inner { "Laptop screen" } else { "Monitor" }, (i64::from(to) * 100 + i64::from(max) / 2) / i64::from(max)));
+            }
+            match said.is_empty() {
+                true if which == Glass::Outer => Err("No monitor is connected whose brightness I can change.".into()),
+                true => Err("This screen's brightness cannot be changed.".into()),
+                false => Ok(said.join(", ")),
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(4), all).await.unwrap_or_else(|_| Err("The brightness control is not answering right now. Try again in a moment.".into()))
+    }
+
+    /// Songs in Spotify: a search, or the ones the user liked.
+    pub async fn spotify(&self, what: &str) -> Res<String> {
+        let url = if what.is_empty() { "spotify:collection:tracks".to_string() } else { format!("spotify:search:{}", linkagent_core::daily::escape(what)) };
+        if self.dry {
+            return Ok(format!("[dry run] open {url}"));
+        }
+        self.visit("Spotify", &url)?;
+        Ok(if what.is_empty() { "Your liked songs are open in Spotify.".into() } else { format!("Spotify shows what it has for \u{201c}{what}\u{201d}.") })
     }
 
     /// Changes it if asked to, and says how bright it is in percent.
@@ -308,8 +377,8 @@ impl Exec {
         self.bus().await?.call_method(to, "/org/freedesktop/Notifications", to, "UnInhibit", &(n,)).await.map(|_| ()).map_err(|e| e.to_string())
     }
 
-    /// Rings loudly for a while, until what this returns is dropped.
-    pub async fn ring(&self) -> Res<Option<tokio::process::Child>> {
+    /// Rings for a while, or until what this returns is asked to end. To be found it is loud, as an alarm at least audible.
+    pub async fn ring(&self, loud: bool) -> Res<Option<tokio::process::Child>> {
         if self.dry {
             println!("[dry run] ring");
             return Ok(None);
@@ -319,10 +388,11 @@ impl Exec {
         // Out loud, whatever the volume was, and as it was before afterwards.
         let script = "v=$(pactl get-sink-volume @DEFAULT_SINK@ | grep -o '[0-9]*%' | head -1); m=$(pactl get-sink-mute @DEFAULT_SINK@ | grep -c yes); \
             back() { pactl set-sink-volume @DEFAULT_SINK@ $v; [ $m = 1 ] && pactl set-sink-mute @DEFAULT_SINK@ 1; exit; }; trap back TERM INT; \
-            pactl set-sink-mute @DEFAULT_SINK@ 0; pactl set-sink-volume @DEFAULT_SINK@ 85%; \
-            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do pw-play \"$0\" & wait $!; done; back";
+            pactl set-sink-mute @DEFAULT_SINK@ 0; [ ${v%\\%} -lt $1 ] && pactl set-sink-volume @DEFAULT_SINK@ $1%; \
+            for i in $(seq $2); do pw-play \"$0\" & wait $!; done; back";
         let mut c = std::process::Command::new("bash");
-        c.args(["-c", script, &sound]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).env("LC_ALL", "C");
+        let (level, times) = if loud { ("85", "15") } else { ("60", "40") };
+        c.args(["-c", script, &sound, level, times]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).env("LC_ALL", "C");
         user_env(&mut c);
         Command::from(c).spawn().map(Some).map_err(|e| e.to_string())
     }

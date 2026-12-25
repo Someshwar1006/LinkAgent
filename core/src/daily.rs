@@ -1,5 +1,5 @@
 //! Everyday sentences beyond the laptop's own controls: timers, sums, dates, looking things up, closing programs.
-use crate::intent::{Action, Intent, ListAct, Look, Net, Power, Span};
+use crate::intent::{Action, Intent, Look, Net, Power, Span};
 use crate::timeparse::{self, When};
 use jiff::Zoned;
 
@@ -257,59 +257,6 @@ fn clock(t: &[&str], now: &Zoned) -> Option<Intent> {
     })
 }
 
-/// "set a timer for 5 minutes", "pasta timer 10 min", "wake me up at 7". They ring as reminders do, on both devices.
-fn timer(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Intent> {
-    let wake = t.windows(2).any(|w| w == ["wake", "me"]) || t.windows(2).any(|w| w == ["wake", "up"]) && t[0] == "wake";
-    let timer = t.iter().any(|w| matches!(*w, "timer" | "countdown"));
-    let alarm = t.contains(&"alarm") && matches!(t[0], "set" | "make" | "create" | "put" | "add" | "alarm" | "new" | "start");
-    if !(wake || timer || alarm) || t.len() > 14 {
-        return None;
-    }
-    if t.iter().any(|w| matches!(*w, "stop" | "cancel" | "delete" | "remove" | "off" | "clear")) {
-        return timer.then(|| Intent::Do(Action::CancelReminder("timer".into())));
-    }
-    if t.iter().any(|w| matches!(*w, "snooze" | "dismiss" | "ringing" | "when" | "laptop" | "how")) {
-        return None;
-    }
-    // Nobody wants to be woken at five in the afternoon by accident.
-    let late = t.iter().any(|w| matches!(*w, "evening" | "tonight" | "afternoon" | "pm"));
-    let mut words: Vec<String> = t.iter().map(|w| w.to_string()).collect();
-    for i in 1..words.len() {
-        let hour = words[i].split(':').next().and_then(|h| h.parse::<u8>().ok()).is_some_and(|h| (3..=11).contains(&h));
-        let unit = words.get(i + 1).is_some_and(|w| w.starts_with("min") || w.starts_with("hour") || w.starts_with("hr") || w.starts_with("sec") || w == "am");
-        if !timer && !late && hour && !unit && matches!(words[i - 1].as_str(), "at" | "for" | "by" | "alarm" | "up") {
-            words[i].push_str("am");
-        }
-    }
-    // "alarm for 6 30"
-    let mut i = 1;
-    while !timer && i + 1 < words.len() {
-        let two = |w: &str, most: u8| w.len() <= 2 && w.parse::<u8>().is_ok_and(|n| n <= most);
-        let hour = words[i].trim_end_matches("am").to_string();
-        if two(&hour, 23) && words[i + 1].len() == 2 && two(&words[i + 1], 59) {
-            let m = words.remove(i + 1);
-            words[i] = format!("{hour}:{m}{}", if words[i].ends_with("am") { "am" } else { "" });
-        }
-        i += 1;
-    }
-    // "for" stands where the time parser wants "at".
-    for i in 0..words.len().saturating_sub(1) {
-        if words[i] == "for" && !timer && words[i + 1].starts_with(|c: char| c.is_ascii_digit()) {
-            words[i] = "at".into();
-        }
-    }
-    let t: Vec<&str> = words.iter().map(String::as_str).collect();
-    let (i, when, n) = (0..t.len()).find_map(|i| match timeparse::parse(&t[i..], now, true) {
-        Some(Ok((when, n))) => Some((i, when, n)),
-        _ => None,
-    })?;
-    let small = ["set", "a", "an", "the", "my", "for", "of", "timer", "countdown", "alarm", "start", "make", "create", "put", "add", "new", "me", "please", "wake", "up", "to", "called", "named", "on", "and", "give", "with", "at", "in", "it"];
-    let label: Vec<&str> = (0..t.len()).filter(|k| (*k < i || *k >= i + n) && !small.contains(&t[*k])).map(|k| raw[k].trim_matches([',', '.', '"'])).collect();
-    let what = if timer { "Timer" } else if wake { "Wake up" } else { "Alarm" };
-    let text = if label.is_empty() { if timer { "The timer is over".into() } else { what.to_string() } } else { format!("{what}: {}", label.join(" ")) };
-    Some(Intent::Do(Action::Remind { when, text }))
-}
-
 /// Letters and digits stay, everything else is written so that an address can hold it.
 pub fn escape(s: &str) -> String {
     let mut out = String::new();
@@ -401,7 +348,6 @@ fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
             act(Action::Look(Look::From(raw[1 + usize::from(t[1] == "my")].to_string())))
         }
         ["did", "anyone" | "someone" | "anybody", "text" | "message" | "write" | "reply" | "call", ..] => act(Action::Look(Look::Missed)),
-        ["what's" | "whats", "on" | "in", "my" | "the", "list" | "lists"] | ["what", "is", "on" | "in", "my" | "the", "list" | "lists"] => act(Action::List(ListAct::All)),
         ["how", "much", "did", "i", "spend", "on" | "at", ..] | ["what", "did", "i", "spend", ..] => act(Action::Look(Look::Spent(Span::Month))),
         ["send" | "say", "hi" | "hello" | "hey" | "thanks" | "ok" | "yes" | "no", "to", who @ ..] if (1..=3).contains(&who.len()) && !t.contains(&"phone") => act(Action::Text(rest(3), raw[1].to_string())),
         ["show" | "open", "my" | "the" | "me", "photos" | "pictures" | "gallery"] => act(Action::Open("photos".into())),
@@ -411,19 +357,6 @@ fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
             let name = raw.get(from..end)?.join(" ").trim_matches(['.', '!', '?']).to_string();
             (!name.is_empty() && !["everything", "all", "it", "this", "that"].contains(&name.to_lowercase().as_str())).then(|| Intent::Do(Action::Close(name)))
         }
-        ["find" | "search", "for", "file" | "files", _, ..] | ["search", "for", "my" | "the", _, ..] => act(Action::Find(rest(3))),
-        ["find" | "search", "file" | "files", _, ..] => act(Action::Find(rest(2))),
-        ["find" | "search", "the" | "my" | "a", "file", _, ..] => act(Action::Find(rest(3 + usize::from(matches!(t[3], "named" | "called"))))),
-        ["where's" | "wheres", "the" | "my", ..] | ["where", "is", "the" | "my", ..]
-            if t.last().is_some_and(|w| matches!(*w, "file" | "pdf" | "document" | "doc" | "photo" | "picture" | "video" | "folder" | "sheet" | "presentation" | "resume")) || t.iter().any(|w| w.rsplit_once('.').is_some_and(|(a, b)| !a.is_empty() && (2..=4).contains(&b.len()))) =>
-        {
-            let from = if t[0] == "where" { 3 } else { 2 };
-            let end = t.len() - usize::from(t.len() > from + 1 && t[t.len() - 1] == "file");
-            act(Action::Find(raw[from..end].join(" ").trim_matches(['?', '.', ' ']).to_string()))
-        }
-        ["call" | "dial" | "ring", rest_ @ ..] if (1..=3).contains(&rest_.len()) && !rest_.iter().any(|w| matches!(*w, "me" | "phone" | "laptop" | "back" | "off" | "it" | "is" | "alarm" | "the" | "bell" | "them" | "him" | "her" | "a" | "again" | "when" | "my" if *w != "my" || rest_.len() == 1)) => {
-            act(Action::Dial(rest(1 + usize::from(t[1] == "my"))))
-        }
         ["play", w, ..] if t.len() <= 10 && !matches!(*w, "music" | "song" | "songs" | "video" | "it" | "again" | "next" | "previous" | "something" | "anything" | "pause" | "the" | "my" | "last" | "sound" | "phone" | "some" | "this" | "that" | "on" | "now" | "spotify" | "youtube") => {
             let n = t.len();
             let end = if n > 3 && t[n - 2] == "on" && matches!(t[n - 1], "spotify" | "steam" | "laptop") { n - 2 } else { n };
@@ -432,7 +365,6 @@ fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
         ["play", "something" | "anything" | "some", ..] if t.len() <= 4 => act(Action::Media(crate::intent::Media::Play)),
         ["pause" | "stop", "everything" | "all"] | ["pause" | "stop", "all", "music" | "media" | "sound"] => act(Action::Media(crate::intent::Media::Pause)),
         ["show" | "see", .., "desktop"] | ["minimize" | "minimise", "everything" | "all" | "windows"] | ["minimize" | "minimise", "all", ..] | ["hide", "all" | "everything", ..] if t.len() <= 5 => act(Action::Desk),
-        _ if (has("temperature") || has("hot") || has("temp") || has("temps") || has("overheating") || has("heat")) && t.len() <= 7 && (has("laptop") || has("cpu") || has("gpu") || has("pc") || has("computer") || has("it") || t.len() <= 2) => act(Action::Heat),
         _ if has("phone") && t.len() <= 9 && t.iter().any(|w| matches!(*w, "battery" | "charge" | "charging" | "charged")) && !t.iter().any(|w| matches!(*w, "when" | "if" | "low" | "send" | "turn" | "tell" | "remind" | "text" | "auto" | "warn")) => act(Action::PhoneBattery),
         _ => None,
     }
@@ -465,7 +397,7 @@ pub(crate) fn read(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Intent> {
     // Here a % says something.
     let signs: Vec<String> = raw.iter().map(|w| w.to_lowercase().trim_matches([',', '.', '!', '?', ';', '"', '=']).to_string()).filter(|w| !w.is_empty()).collect();
     let signs: Vec<&str> = signs.iter().map(String::as_str).collect();
-    timer(raw, t, now).or_else(|| clock(t, now)).or_else(|| convert(&signs)).or_else(|| sums(&signs)).or_else(|| web(raw, t)).or_else(|| net(t)).or_else(|| wants(raw, t))
+    clock(t, now).or_else(|| convert(&signs)).or_else(|| sums(&signs)).or_else(|| web(raw, t)).or_else(|| net(t)).or_else(|| wants(raw, t))
 }
 
 #[cfg(test)]
@@ -482,16 +414,20 @@ mod tests {
             ("what time is it?", r#"Say("It is 21:00.")"#), ("whats the date", r#"Say("It is Friday, 25 December 2026.")"#), ("how many days until new year", r#"Say("7 days, until Friday, 1 January.")"#),
             ("google best biryani near me", r#"Web("https://www.google.com/search?q=best+biryani+near+me")"#), ("search youtube for lofi & rain", r#"Web("https://www.youtube.com/results?search_query=lofi+%26+rain")"#),
             ("open github.com/rust-lang", r#"Web("https://github.com/rust-lang")"#), ("go to youtube", r#"Web("https://www.youtube.com")"#), ("open spotify", r#"Open("spotify")"#),
-            ("close chrome", r#"Close("chrome")"#), ("quit the spotify app", r#"Close("spotify")"#), ("find file resume", r#"Find("resume")"#), ("where is my resume pdf?", r#"Find("resume pdf")"#),
+            ("close chrome", r#"Close("chrome")"#), ("quit the spotify app", r#"Close("spotify")"#), ("find file resume", r#"Find(file called "resume")"#), ("where is my resume pdf?", r#"Find(PDF called "resume")"#),
             ("call mom", r#"Dial("mom")"#), ("call my dad", r#"Dial("dad")"#), ("play despacito", r#"Play("despacito")"#), ("play gta 5", r#"Play("gta 5")"#), ("play something", "Media(Play)"), ("pause everything", "Media(Pause)"),
             ("turn off wifi", "Net(Wifi(false))"), ("bluetooth on", "Net(Blue(true))"), ("whats my ip", "Net(Status)"), ("is the internet working", "Net(Status)"),
             ("sleep in 30 min", "Later(Sleep, 2026-12-25T21:30:00+05:30[Asia/Kolkata])"), ("turn off the pc at 11pm", "Later(Shutdown, 2026-12-25T23:00:00+05:30[Asia/Kolkata])"),
-            ("how hot is my laptop", "Heat"), ("did mom text?", r#"Look(From("mom"))"#), ("whats on my list", "List(All)"), ("what did i copy", "ClipboardGet"), ("show my photos", r#"Open("photos")"#), ("is it raining", r#"Web("https://www.google.com/search?q=weather")"#), ("send hi to mom", r#"Text("mom", "hi")"#), ("increase brightness to 80", "BrightnessSet(80)"), ("turn the volume up to 70", "VolumeSet(70)"), ("how is my phone battery", "PhoneBattery"), ("show me my desktop", "Desk"),
+            ("how hot is my laptop", "Vital(Heat)"), ("did mom text?", r#"Look(From("mom"))"#), ("what did i copy", "ClipboardGet"), ("show my photos", r#"Open("photos")"#), ("is it raining", r#"Web("https://www.google.com/search?q=weather")"#), ("send hi to mom", r#"Text("mom", "hi")"#), ("increase brightness to 80", "BrightnessSet(80)"), ("turn the volume up to 70", "VolumeSet(70)"), ("how is my phone battery", "PhoneBattery"), ("show me my desktop", "Desk"),
         ] {
-            assert_eq!(format!("{:?}", understand(s, &now)), format!("Do({want})"), "{s}");
+            let got = match understand(s, &now) {
+                Intent::Do(crate::intent::Action::Find(q)) => format!("Do(Find({}))", q.describe()),
+                i => format!("{i:?}"),
+            };
+            assert_eq!(got, format!("Do({want})"), "{s}");
         }
         for (s, when, text) in [
-            ("set a timer for 5 minutes", "2026-12-25T21:05", "The timer is over"), ("pasta timer 10 min", "2026-12-25T21:10", "Timer: pasta"),
+            ("set a timer for 5 minutes", "2026-12-25T21:05", "Timer"), ("pasta timer 10 min", "2026-12-25T21:10", "Timer: pasta"),
             ("wake me up at 5", "2026-12-26T05:00", "Wake up"), ("set an alarm for 7:30", "2026-12-26T07:30", "Alarm"), ("remind me to call mom at 5", "2026-12-26T17:00", "call mom"),
             ("rmnd me 2 cal mom @ 5", "2026-12-26T17:00", "cal mom"), ("set alarm for 6 30", "2026-12-26T06:30", "Alarm"), ("alarm at 6 15 pm", "2026-12-26T18:15", "Alarm"), ("remind me to sleep at 11", "2026-12-25T23:00", "sleep"),
         ] {
@@ -501,7 +437,7 @@ mod tests {
         // Nothing to do with these.
         for s in ["play", "call me when it is done", "24/7", "555-1234", "i am hot", "what is love", "close the deal with ravi tomorrow at the office", "my phone is great", "stop the alarm"] {
             let i = understand(s, &now);
-            assert!(!matches!(i, Intent::Do(crate::intent::Action::Say(_) | crate::intent::Action::Dial(_) | crate::intent::Action::Close(_) | crate::intent::Action::PhoneBattery | crate::intent::Action::Heat | crate::intent::Action::Remind { .. })), "{s}: {i:?}");
+            assert!(!matches!(i, Intent::Do(crate::intent::Action::Say(_) | crate::intent::Action::Dial(_) | crate::intent::Action::Close(_) | crate::intent::Action::PhoneBattery | crate::intent::Action::Vital(_) | crate::intent::Action::Alarm { .. } | crate::intent::Action::Remind { .. })), "{s}: {i:?}");
         }
     }
 }

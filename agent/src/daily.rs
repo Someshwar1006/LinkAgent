@@ -58,15 +58,6 @@ fn network(wifi: &str, dev: &str, state: &str) -> String {
     }
 }
 
-fn feels(c: i64) -> &'static str {
-    match c {
-        95.. => "That is very hot.",
-        85.. => "That is hot, but normal while it works hard.",
-        70.. => "That is warm.",
-        _ => "That is fine.",
-    }
-}
-
 impl Exec {
     pub fn visit(&self, name: &str, what: &str) -> Result<String, String> {
         self.open(&App::new(name.into(), vec!["xdg-open".into(), what.into()]))
@@ -92,20 +83,6 @@ impl Exec {
                 Ok(network(&wifi.unwrap_or_default(), &ip, &state.unwrap_or_default()))
             }
         }
-    }
-
-    /// How hot the processor and the graphics card are. A sleeping card is not woken for that.
-    pub async fn hot(&self) -> Result<String, String> {
-        let cpu = crate::alerts::hottest(Path::new("/sys")).ok_or("I cannot see how hot the laptop is.")? / 1000;
-        let mut say = format!("The processor is at {cpu} °C. {}", feels(cpu));
-        let cards = std::fs::read_dir("/sys/bus/pci/drivers/nvidia").into_iter().flatten().flatten();
-        let awake = cards.map(|c| c.path().join("power/runtime_status")).any(|p| std::fs::read_to_string(p).is_ok_and(|s| s.trim() == "active"));
-        if awake {
-            if let Ok(t) = tool(&["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"]).await {
-                say.push_str(&format!(" The graphics card is at {t} °C."));
-            }
-        }
-        Ok(say)
     }
 
     /// Shows the desktop, or brings the windows back.

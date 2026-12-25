@@ -17,12 +17,15 @@ pub struct Exec {
     /// Commands run side by side, but those for the same thing take turns, in the order they came.
     pub sound: Mutex<()>,
     pub screen: Mutex<()>,
+    /// Counts the wishes for a brightness. A slider makes many, and only the newest one matters.
+    pub wishes: Cell<u32>,
     pub player: Mutex<()>,
     /// Which players were told to pause, so that the same ones go on.
     pub held: RefCell<Vec<String>>,
 }
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+const LOUDEST: &str = "1.5";
 /// A frozen desktop service must not hold up reminders and phones for longer than this.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -95,6 +98,7 @@ impl Exec {
             shown: Cell::new(1_000_000),
             sound: Mutex::new(()),
             screen: Mutex::new(()),
+            wishes: Cell::new(0),
             player: Mutex::new(()),
             held: RefCell::new(Vec::new()),
         }
@@ -144,10 +148,8 @@ impl Exec {
                 return Ok(format!("[dry run] volume {v}"));
             }
             let _turn = turn(&self.sound, "The sound system").await?;
-            // KDE can go past 100%. Capping there must not turn "volume up" into a drop.
-            if !(v.ends_with('+') && self.level().await?.0 >= 1.0) {
-                self.wpctl(&["set-volume", "-l", "1.0", SINK, v]).await?;
-            }
+            // As far as KDE's own slider goes.
+            self.wpctl(&["set-volume", "-l", LOUDEST, SINK, v]).await?;
         }
         let (v, out) = self.level().await?;
         let muted = if out.contains("MUTED") { " (muted)" } else { "" };

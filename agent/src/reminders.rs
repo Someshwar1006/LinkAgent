@@ -34,6 +34,8 @@ pub struct Fired {
     pub text: String,
     pub due: i64,
     pub missed: bool,
+    /// Rings aloud until somebody stops it.
+    pub ring: bool,
 }
 
 #[cfg(test)]
@@ -150,6 +152,14 @@ impl Store {
         Ok(r)
     }
 
+    /// One that rings aloud until somebody stops it.
+    pub fn add_alarm(&mut self, when: When, text: String, now: &Zoned) -> io::Result<Reminder> {
+        let r = Reminder { ring: true, ..Reminder::new(new_id()?, text, when, now) };
+        self.write(&Event::Add(r.clone()))?;
+        self.list.push(r.clone());
+        Ok(r)
+    }
+
     pub fn remove(&mut self, id: &str, why: &str) -> io::Result<()> {
         self.write(&Event::Gone { id: id.into(), why: why.into() })?;
         self.list.retain(|r| r.id != id);
@@ -203,7 +213,7 @@ impl Store {
             .list
             .iter()
             .filter(|r| r.due <= now)
-            .map(|r| Fired { id: r.id.clone(), text: r.text.clone(), due: r.due, missed: now - r.due > MISSED_AFTER })
+            .map(|r| Fired { id: r.id.clone(), text: r.text.clone(), due: r.due, missed: now - r.due > MISSED_AFTER, ring: r.ring })
             .collect();
         v.sort_by_key(|f| f.due);
         v
@@ -299,7 +309,7 @@ mod tests {
     fn copies_from_phones() {
         let mut s = store("insert");
         let t = now().timestamp().as_second();
-        let r = Reminder { id: "p1".into(), text: "tea".into(), due: t + 600, rule: None };
+        let r = Reminder { id: "p1".into(), text: "tea".into(), due: t + 600, rule: None, ring: false };
         assert!(s.insert(r.clone(), &now()).unwrap().is_some());
         assert!(s.insert(r.clone(), &now()).unwrap().is_none(), "twice");
         s.cancel("tea").unwrap().unwrap();

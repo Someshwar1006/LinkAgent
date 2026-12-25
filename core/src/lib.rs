@@ -3,6 +3,7 @@
 //! Pairing uses Noise XKpsk3: the phone already knows the laptop's public key from the QR code, sends its
 //! own key encrypted, and proves with the one-time secret that it saw the code. Every later connection uses
 //! Noise XK with the stored keys. Both give fresh keys per connection, so recorded traffic cannot be replayed.
+pub mod asks;
 pub mod chat;
 pub mod daily;
 pub mod client;
@@ -10,12 +11,13 @@ mod code;
 pub mod fuzzy;
 pub mod insight;
 pub mod intent;
-pub mod lists;
 pub mod looks;
 pub mod mail;
 pub mod messy;
+pub mod plan;
 pub mod programs;
 pub mod remind;
+pub mod seek;
 pub mod timeparse;
 
 pub use code::PairCode;
@@ -444,14 +446,8 @@ pub enum ToLaptop {
         #[serde(default)]
         name: String,
     },
-    /// Notes and lists that changed on the phone, or none to say hello. Answered with what the laptop has, starting
-    /// with number `from`.
-    Lists {
-        id: String,
-        items: Vec<lists::Item>,
-        #[serde(default)]
-        from: usize,
-    },
+    /// Part of the names in the phone's contacts, without any number. Only over the local network.
+    People { id: String, first: bool, last: bool, list: Vec<Person> },
     /// Something to show on the laptop, such as how an Act went.
     Said { id: String, text: String },
     /// The offered file arrived, or is not wanted.
@@ -531,6 +527,30 @@ pub enum PhoneAct {
     Link,
     /// Shows the number of the person in `ring`, ready to be called.
     Dial,
+    /// Calls the person in `ring` right away.
+    Call,
+    /// Sends `text` to the person in `ring` with WhatsApp.
+    Whats,
+    /// Gives the offered file with the id `text` to the person in `ring` with WhatsApp.
+    Share,
+    /// Opens the app `ring` on the phone itself. `text` is its name.
+    Launch,
+    /// For so many seconds as `text` says the phone does not go to sleep, because one of its apps is in a window on the
+    /// laptop. Its screen gets dim as usual, and nothing else about it changes.
+    Awake,
+}
+
+/// Somebody in the phone's contacts.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Person {
+    pub name: String,
+    /// WhatsApp knows them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whats: bool,
+    /// A favourite.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub star: bool,
 }
 
 /// A file the laptop has for a phone.
@@ -598,8 +618,6 @@ pub enum ToPhone {
         list: Vec<Entry>,
         more: bool,
     },
-    /// Notes and lists, including the deleted ones. There may be `more`.
-    Lists { id: String, items: Vec<lists::Item>, more: bool },
     /// A file goes over this connection now, from `at` on.
     Flow {
         id: String,

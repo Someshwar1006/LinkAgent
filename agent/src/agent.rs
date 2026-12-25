@@ -12,14 +12,20 @@ use linkagent_core::messy;
 use crate::lan::Config;
 use crate::paths::{append, Paths};
 use crate::reminders::{pretty, Store};
-use crate::routines::{Routines, Said};
+use crate::hunt::{self, Thing};
+use crate::people::People;
+use crate::steps::Run;
 use crate::transfer;
+use crate::works::Works;
 use jiff::Zoned;
 use linkagent_core::chat::{Button, Card, JobAct};
-use linkagent_core::intent::{Knob, ListAct, Look, Media, Power};
+use linkagent_core::intent::{Knob, Look, Media, Power};
+use linkagent_core::plan;
+use linkagent_core::remind::Reminder;
+use linkagent_core::seek::Query;
 use linkagent_core::{Ask, PhoneAct};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -58,6 +64,23 @@ pub enum Request {
         #[serde(default)]
         from: String,
     },
+    /// The phone must not go to sleep for so many seconds, because one of its apps is in a window here. No answer in words.
+    Awake {
+        secs: u64,
+    },
+    /// How far another program is with its work. Shows on the phone and in the widget, and makes no sound until it is over.
+    Report {
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        task: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        phase: linkagent_core::chat::Phase,
+        #[serde(default)]
+        percent: Option<u8>,
+    },
     /// A question of another program. Answered when somebody has tapped one of the options, at the latest after `wait` seconds.
     Ask {
         text: String,
@@ -91,9 +114,18 @@ pub struct Agent {
     pub devices: Rc<RefCell<Devices>>,
     waiting: RefCell<Vec<Waiting>>,
     ai: Ai,
-    pub routines: Routines,
     /// Who can be answered through a notification of the phone, the newest first, and in which app.
     pub people: RefCell<Vec<(String, String)>>,
+    /// The names in the phone's contacts.
+    pub contacts: RefCell<People>,
+    /// What other programs said about their work.
+    pub works: RefCell<Works>,
+    /// The file that was found last: "it" in the next request.
+    pub it: RefCell<Option<Thing>>,
+    /// The program that was opened last, for "close it".
+    last: RefCell<String>,
+    /// When the phone's own clock rings next.
+    pub clock: Cell<Option<i64>>,
 }
 
 /// What only the daemon can finish.
@@ -110,19 +142,32 @@ pub enum Next {
     Quiet(Option<i64>),
     Ring,
     Look(Look),
-    List(ListAct),
     /// The phone's sound over Bluetooth.
     Tune(bool),
-    /// To call somebody, on the phone.
-    Dial(String),
+    /// Calls somebody. With true it is spoken here.
+    Call(String, bool),
+    /// Whatever rings goes quiet.
+    Hush,
+    /// A notification on the phone.
+    Ping(String),
+    /// How the phone is connected. True connects it anew.
+    Link(bool),
+    /// A request with several steps, from where it is.
+    Plan(Box<Run>),
+    /// This file goes to somebody, with WhatsApp.
+    Give(PathBuf, String),
+    /// The laptop is set up as the phone's headset now, or why not. Then the call begins.
+    Speak(String, Result<(), String>),
+    /// Opens an app on the phone itself: package and name.
+    Launch(String, String),
     PhoneBattery,
     Later(Power, Zoned),
     /// Something about what happens by itself, already understood.
     Rule(crate::triggers::Said),
     /// The page or video that is open, for the phone.
     Handoff,
-    /// To whom, and what. The way is found when it is sent.
-    Text(String, String),
+    /// To whom, and what. The way is found when it is sent, unless it has to be an SMS.
+    Text(String, String, bool),
     /// The laptop's notifications: read them out, or with true forget them.
     Notices(bool),
     Jobs,
@@ -142,7 +187,7 @@ pub struct Answer {
     pub next: Option<Next>,
     pub card: Option<Card>,
     pub buttons: Vec<Button>,
-    input: String,
+    pub input: String,
     /// What the log says instead of the answer.
     instead: Option<&'static str>,
     /// Lists and the like are not worth a line in the log.
@@ -177,7 +222,7 @@ struct Waiting {
     then: Then,
 }
 
-enum Then {
+pub enum Then {
     /// Open the chosen one, and remember that this is what `query` means.
     Open(String),
     Do(Action),
@@ -185,13 +230,23 @@ enum Then {
     /// Send the chosen one.
     Send(Vec<PathBuf>),
     /// One of these files, that is to be opened or sent.
-    Found(Vec<PathBuf>),
+    Found(Vec<Thing>),
     /// This file: open it here, or send it.
-    File(PathBuf),
+    File(Thing),
+    /// This text goes to the chosen one, with true as an SMS.
+    Whom(Vec<String>, String, bool),
+    /// The chosen one is called.
+    Who(Vec<String>),
+    /// Where to speak with them: on the phone, or here.
+    Place(String),
+    /// These alarms, one of which is cancelled.
+    Alarms(Vec<String>),
+    /// The request goes on with the chosen file, or with what it is about to do.
+    Steps(Box<Run>, Vec<Thing>),
 }
 
 /// One approved step of an AI plan. The files are fixed when the question is asked, so what runs is what was shown.
-enum Job {
+pub enum Job {
     Do(Action),
     Tidy(Tidy),
 }
@@ -207,24 +262,35 @@ Spotify volume 30
 pause YouTube
 send the trip plan to my phone
 find my phone
-movie mode
+find the camera logs I downloaded last Tuesday
+find the latest PDF on my phone, send it to the laptop and open it
 volume 40 and pause the music
-what is using memory
+how hot is my laptop
+what is claude doing
 what did I miss
 how much did I spend this week
 text mum I'm late
+call dad
+wake me up at 7
 do not disturb for an hour
 what do you do by yourself";
 
 /// How the source of a command from the conversation begins.
 pub const CHAT: &str = "chat, ";
 
+/// Whether a phone has said it, not the widget or the command line.
+pub fn from_phone(source: &str) -> bool {
+    source.contains("phone:")
+}
+
 /// How long a question stays open.
 const PATIENCE: i64 = 300;
 
 /// How a command ended, short of an error.
-enum Outcome {
+pub enum Outcome {
     Done(String),
+    /// With something to press.
+    Offer(String, Vec<Button>),
     Ask(String, Vec<String>, Then),
     /// The daemon goes on from here.
     Next(Next, String),
@@ -232,10 +298,14 @@ enum Outcome {
 }
 
 /// A friendly word back, also without the AI.
-fn found(p: PathBuf) -> Outcome {
-    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let dir = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
-    Outcome::Ask(format!("Found {name}, in {dir}."), vec!["Open it here".into(), "Send it to my phone".into()], Then::File(p))
+fn found(t: Thing, now: &Zoned) -> Outcome {
+    let options = if t.on_phone() { vec!["Open it on the laptop".into(), "Only copy it here".into()] } else { vec!["Open it here".into(), "Send it to my phone".into()] };
+    let whose = if t.on_phone() { "On your phone: " } else { "Found " };
+    Outcome::Ask(format!("{whose}{}", t.label(now)), options, Then::File(t))
+}
+
+pub fn button(label: &str, say: &str) -> Button {
+    Button { label: label.into(), say: say.into() }
 }
 
 /// What to offer somebody who goes.
@@ -294,8 +364,21 @@ impl Agent {
         let dry = std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1");
         let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
         let store = RefCell::new(store);
-        let routines = Routines::new(paths.root.join("data/routines.json"));
-        Ok(Agent { ai, routines, paths, store, exec: Exec::new(dry), devices, waiting: RefCell::new(Vec::new()), people: Default::default() })
+        let contacts = RefCell::new(People::load(paths.root.join("data/phone/people.json")));
+        Ok(Agent {
+            ai,
+            paths,
+            store,
+            exec: Exec::new(dry),
+            devices,
+            waiting: RefCell::new(Vec::new()),
+            people: Default::default(),
+            contacts,
+            works: Default::default(),
+            it: Default::default(),
+            last: Default::default(),
+            clock: Default::default(),
+        })
     }
 
     fn device_list(&self) -> String {
@@ -319,7 +402,6 @@ impl Agent {
     /// What to say at once, while the command runs.
     pub fn doing(&self, req: &Request) -> &'static str {
         match req {
-            Request::Do { text } if self.routines.understand_only(text) => "On it",
             Request::Do { text } => match intent::understand(text, &Zoned::now()) {
                 Intent::Do(a) => a.doing(),
                 Intent::Unknown if !text.trim().is_empty() => "Thinking about it",
@@ -352,15 +434,17 @@ impl Agent {
                     let res = bad.map_or(Ok(Outcome::Next(Next::Rule(s), String::new())), Err);
                     return self.answer(res, text, source, &now);
                 }
-                if let Some(said) = self.routines.understand(&text, &now) {
-                    let res = self.routine(said, source, &now).await;
-                    return self.answer(res, text, source, &now);
+                // "open it", "send it to aakash": what was found just now.
+                let it = self.it.borrow().as_ref().map(Thing::on_phone);
+                if let Some(steps) = it.and_then(|p| plan::after(&text, &now, Some(p))) {
+                    let run = Run::new(steps, self.it.borrow().clone());
+                    return self.answer(Ok(Outcome::Next(Next::Plan(Box::new(run)), String::new())), text, source, &now);
                 }
                 // A whole reminder may contain an "and"; the name of an app or a file is cut if both sides are commands.
                 let whole = intent::parse(&text, &now);
                 if !matches!(whole, Intent::Do(ref a) if !matches!(a, Action::Open(_) | Action::SendFile(_))) {
-                    if let Some(steps) = crate::routines::several(&text, &now) {
-                        let res = self.routine(Said::Run(String::new(), steps), source, &now).await;
+                    if let Some(steps) = crate::pieces::several(&text, &now) {
+                        let res = self.several(steps, source, &now).await;
                         return self.answer(res, text, source, &now);
                     }
                 }
@@ -396,6 +480,8 @@ impl Agent {
                 return Answer::new(ok, msg, format!("revoke {which}"));
             }
             Request::Tell { .. }
+            | Request::Awake { .. }
+            | Request::Report { .. }
             | Request::Ask { .. }
             | Request::SendFile { .. }
             | Request::Pair
@@ -408,8 +494,19 @@ impl Agent {
         };
         // The clipboard often holds passwords, so its text stays out of the log.
         let private = matches!(intent, Intent::Do(Action::ClipboardGet));
+        let intent = match intent {
+            Intent::Do(Action::CloseLast) if !self.last.borrow().is_empty() => Intent::Do(Action::Close(self.last.borrow().clone())),
+            Intent::Do(Action::CloseLast) => Intent::Ask("Close what? For example: close Chrome.".into()),
+            i => i,
+        };
         let res = match intent {
-            Intent::Do(Action::Text(who, text)) => self.letter(who, text),
+            Intent::Do(Action::Text(who, text)) => self.letter(who, text, false),
+            Intent::Do(Action::Sms(who, text)) => self.letter(who, text, true),
+            Intent::Do(Action::Dial(who)) => self.whom(&who).map(|l| self.dial(l)),
+            Intent::Do(Action::Call(who, here)) => self.whom(&who).map(|l| match l.as_slice() {
+                [one] => Outcome::Next(Next::Call(one.clone(), here), String::new()),
+                _ => Outcome::Ask(format!("Which {who}?"), l.clone(), Then::Who(l)),
+            }),
             Intent::Do(Action::Close(name)) => match self.exec.windows(&name).await {
                 l if l.is_empty() => Err(format!("I see no window of \"{name}\".")),
                 l => {
@@ -441,7 +538,7 @@ impl Agent {
             }
             Intent::Unknown if small_talk(&input).is_some() => Ok(Outcome::Done(small_talk(&input).unwrap_or_default().into())),
             Intent::Unknown => match self.app_called(&input).await {
-                Some(app) => self.exec.open(&app).map(Outcome::Done),
+                Some(app) => self.start(&app, source),
                 None => self.ask_ai(&input, source, &now).await,
             },
         };
@@ -501,17 +598,13 @@ impl Agent {
         Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)))
     }
 
-    async fn routine(&self, said: Said, source: &str, now: &Zoned) -> Result<Outcome, String> {
-        let (name, steps) = match said {
-            Said::Say(r) => return r.map(Outcome::Done),
-            Said::Run(name, steps) => (name, steps),
-        };
+    /// Several commands in one message.
+    async fn several(&self, steps: Vec<(String, Action)>, source: &str, now: &Zoned) -> Result<Outcome, String> {
         let risky = steps.iter().any(|s| s.1.confirm().is_some());
         let list: Vec<_> = steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.0)).collect();
         let jobs = steps.into_iter().map(|s| Job::Do(s.1)).collect();
         if risky {
-            let title = if name.is_empty() { "Do all of this?".into() } else { format!("{name}? It does this:") };
-            return Ok(Outcome::Ask(format!("{title}\n{}", list.join("\n")), vec!["Yes".into()], Then::Plan(jobs)));
+            return Ok(Outcome::Ask(format!("Do all of this?\n{}", list.join("\n")), vec!["Yes".into()], Then::Plan(jobs)));
         }
         self.run_plan(jobs, source, now, true).await
     }
@@ -527,8 +620,8 @@ impl Agent {
                 Job::Do(a) => match self.run(a, source, now).await {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
-                    Ok(Outcome::Show(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::List(_) | Next::Tune(_) | Next::Dial(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
+                    Ok(Outcome::Show(m, _) | Outcome::Offer(m, _)) => Ok(m),
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::Tune(_) | Next::Hush | Next::Ping(_) | Next::Link(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
                         later.push(n);
                         continue;
                     }
@@ -556,9 +649,10 @@ impl Agent {
         }
     }
 
-    fn answer(&self, res: Result<Outcome, String>, input: String, source: &str, now: &Zoned) -> Answer {
+    pub fn answer(&self, res: Result<Outcome, String>, input: String, source: &str, now: &Zoned) -> Answer {
         match res {
             Ok(Outcome::Done(msg)) => Answer::new(true, msg, input),
+            Ok(Outcome::Offer(msg, buttons)) => Answer { buttons, ..Answer::new(true, msg, input) },
             Ok(Outcome::Next(n, msg)) => Answer { next: Some(n), ..Answer::new(true, msg, input) },
             Ok(Outcome::Show(msg, card)) => Answer { card: Some(card), ..Answer::new(true, msg, input) },
             Ok(Outcome::Ask(msg, options, then)) => {
@@ -604,25 +698,39 @@ impl Agent {
                     let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());
                     Ok(Outcome::Next(Next::Send(p), msg))
                 }
-                (Some(_), Then::Found(mut l)) => Ok(found(l.swap_remove(n))),
-                (Some(_), Then::File(p)) if n == 0 => {
-                    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    self.exec.visit(&name, &p.display().to_string()).map(Outcome::Done)
+                (Some(_), Then::Found(mut l)) => {
+                    let t = l.swap_remove(n);
+                    *self.it.borrow_mut() = Some(t.clone());
+                    Ok(found(t, now))
                 }
-                (Some(_), Then::File(p)) => {
-                    let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());
-                    Ok(Outcome::Next(Next::Send(p), msg))
+                (Some(_), Then::File(t)) => {
+                    use plan::Step::{Bring, Open, Phone};
+                    let steps = match (t.on_phone(), n) {
+                        (true, 0) => vec![Bring, Open],
+                        (true, _) => vec![Bring],
+                        (false, 0) => vec![Open],
+                        (false, _) => vec![Phone],
+                    };
+                    Ok(Outcome::Next(Next::Plan(Box::new(Run::new(steps, Some(t)))), String::new()))
+                }
+                (Some(_), Then::Whom(mut l, text, sms)) => Ok(Outcome::Next(Next::Text(l.swap_remove(n), text, sms), String::new())),
+                (Some(_), Then::Who(mut l)) => Ok(self.dial(vec![l.swap_remove(n)])),
+                (Some(_), Then::Place(who)) => Ok(Outcome::Next(Next::Call(who, n == 1), String::new())),
+                (Some(_), Then::Alarms(mut l)) => self.act(Action::CancelReminder(l.swap_remove(n)), source, now).await.map(Outcome::Done),
+                (Some(_), Then::Steps(mut run, mut l)) => {
+                    run.go_on((!l.is_empty()).then(|| l.swap_remove(n)));
+                    Ok(Outcome::Next(Next::Plan(run), String::new()))
                 }
                 (Some(name), Then::Open(query)) => match apps::named(name).await {
                     None => Err(format!("{name} is no longer installed.")),
                     Some(app) => {
-                        let r = self.exec.open(&app);
+                        let r = self.start(&app, source);
                         if r.is_ok() {
                             if let Err(e) = self.remember(&query, Some(name)) {
                                 eprintln!("choices: {e}");
                             }
                         }
-                        r.map(Outcome::Done)
+                        r
                     }
                 },
             },
@@ -649,7 +757,18 @@ impl Agent {
         Ok(before.is_some())
     }
 
-    async fn open(&self, name: String) -> Result<Outcome, String> {
+    /// An app of the phone opens where the wish came from: on the phone itself, or in a window here.
+    fn start(&self, app: &apps::App, source: &str) -> Result<Outcome, String> {
+        match app.argv.last() {
+            Some(package) if app.phone && from_phone(source) => Ok(Outcome::Next(Next::Launch(package.clone(), app.name.clone()), String::new())),
+            _ => {
+                *self.last.borrow_mut() = app.name.clone();
+                self.exec.open(app).map(Outcome::Done)
+            }
+        }
+    }
+
+    async fn open(&self, name: String, source: &str) -> Result<Outcome, String> {
         // Works before the phone's apps are in the menu, where it has an entry too.
         if ["phone camera", "webcam"].contains(&name.to_lowercase().as_str()) {
             let bin = self.paths.root.join("linkagent").display().to_string();
@@ -665,11 +784,11 @@ impl Agent {
         }
         if let Some(chosen) = self.choices().get(&name.to_lowercase()) {
             if let Some(app) = apps::named(chosen).await {
-                return self.exec.open(&app).map(Outcome::Done);
+                return self.start(&app, source);
             }
         }
         match apps::look_up(&name).await {
-            Found::One(app) => self.exec.open(&app).map(Outcome::Done),
+            Found::One(app) => self.start(&app, source),
             Found::Many(l) => Ok(Outcome::Ask(format!("Which one do you mean by \"{name}\"?"), l, Then::Open(name))),
             Found::None => match linkagent_core::daily::site(&name) {
                 Some(url) => self.exec.visit(&name, &url).map(Outcome::Done),
@@ -680,36 +799,83 @@ impl Agent {
 
     /// Whether a sentence is a command as it stands, without guessing.
     pub fn knows(&self, text: &str, now: &Zoned) -> bool {
-        matches!(self.routines.understand(text, now), Some(Said::Run(..))) || matches!(intent::parse(text, now), Intent::Do(_)) || crate::routines::several(text, now).is_some()
+        matches!(intent::parse(text, now), Intent::Do(_)) || crate::pieces::several(text, now).is_some()
+    }
+
+    /// The names somebody may mean. One if there is no doubt, and what was typed if the phone has not told its contacts.
+    pub fn whom(&self, who: &str) -> Result<Vec<String>, String> {
+        let low = who.to_lowercase();
+        let digits = who.chars().filter(char::is_ascii_digit).count();
+        if digits >= 3 && who.chars().all(|c| c.is_ascii_digit() || " +-()".contains(c)) {
+            return Ok(vec![who.into()]);
+        }
+        // Somebody who wrote just now is meant before others of that name.
+        let wrote: Vec<String> = self.people.borrow().iter().map(|p| p.0.clone()).filter(|n| n.to_lowercase() == low).collect();
+        if let [one, ..] = wrote.as_slice() {
+            return Ok(vec![one.clone()]);
+        }
+        let c = self.contacts.borrow();
+        let mut l: Vec<String> = c.find(who).into_iter().map(|p| p.name.clone()).collect();
+        for (n, _) in self.people.borrow().iter() {
+            if !l.contains(n) && n.to_lowercase().split_whitespace().any(|w| w == low) {
+                l.push(n.clone());
+            }
+        }
+        match l.is_empty() {
+            true if c.list.is_empty() => Ok(vec![who.into()]),
+            true => Err(format!("I find nobody called \"{who}\" in your phone's contacts.")),
+            false => Ok(l),
+        }
+    }
+
+    /// Asks where to speak, once it is clear with whom.
+    fn dial(&self, l: Vec<String>) -> Outcome {
+        match l.as_slice() {
+            [one] => Outcome::Ask(format!("Call {one}. Where do you want to speak?"), vec!["On the phone".into(), "On the laptop".into()], Then::Place(one.clone())),
+            _ => Outcome::Ask("Which one?".into(), l.clone(), Then::Who(l)),
+        }
     }
 
     /// Asks before a message goes out, with the name and the way it takes.
-    fn letter(&self, who: String, text: String) -> Result<Outcome, String> {
-        let people = self.people.borrow();
+    fn letter(&self, who: String, text: String, sms: bool) -> Result<Outcome, String> {
         if who.is_empty() {
+            let people = self.people.borrow();
             let Some((who, app)) = people.first() else { return Err("Nobody wrote to you just now. Say to whom, for example \"text mum I'm late\".".into()) };
-            return Ok(Outcome::Ask(format!("Send this to {who} in {app}?\n\u{201c}{text}\u{201d}"), vec!["Yes".into()], Then::Do(Action::Text(who.clone(), text))));
+            return Ok(Outcome::Ask(format!("Send this to {who} in {app}?\n\u{201c}{text}\u{201d}"), vec!["Yes".into()], Then::Whom(vec![who.clone()], text, false)));
         }
         // "text ravi kumar see you": the name may be longer than one word.
         let whole = format!("{who} {text}").to_lowercase();
-        let longer = people.iter().find(|(n, _)| n.contains(' ') && whole.strip_prefix(&n.to_lowercase()).is_some_and(|r| r.starts_with(' ') && r.len() > 1));
-        if let Some((n, app)) = longer {
-            let words = n.split_whitespace().count() - who.split_whitespace().count();
-            let rest = text.split_whitespace().skip(words).collect::<Vec<_>>().join(" ");
-            return Ok(Outcome::Ask(format!("Send this to {n} in {app}?\n\u{201c}{rest}\u{201d}"), vec!["Yes".into()], Then::Do(Action::Text(n.clone(), rest))));
-        }
-        let low = who.to_lowercase();
-        let fits = |n: &str| n.to_lowercase() == low || n.to_lowercase().split_whitespace().any(|w| w == low);
-        let (who, way) = match people.iter().find(|(n, _)| fits(n)) {
-            Some((n, app)) => (n.clone(), format!("in {app}")),
-            None => (who, "as an SMS from your phone".into()),
+        let known: Vec<String> = self.people.borrow().iter().map(|p| p.0.clone()).chain(self.contacts.borrow().list.iter().map(|p| p.name.clone())).collect();
+        let longer = known.iter().filter(|n| n.contains(' ') && whole.strip_prefix(&n.to_lowercase()).is_some_and(|r| r.starts_with(' ') && r.len() > 1)).max_by_key(|n| n.len());
+        let (names, text) = match longer {
+            Some(n) => {
+                let words = n.split_whitespace().count().saturating_sub(who.split_whitespace().count());
+                (vec![n.clone()], text.split_whitespace().skip(words).collect::<Vec<_>>().join(" "))
+            }
+            None => (self.whom(&who)?, text),
         };
-        Ok(Outcome::Ask(format!("Send this to {who} {way}?\n\u{201c}{text}\u{201d}"), vec!["Yes".into()], Then::Do(Action::Text(who, text))))
+        let [one] = names.as_slice() else {
+            return Ok(Outcome::Ask(format!("Send \u{201c}{text}\u{201d} to which {who}?"), names.clone(), Then::Whom(names, text, sms)));
+        };
+        let way = self.way(one, sms);
+        Ok(Outcome::Ask(format!("Send this to {one} {way}?\n\u{201c}{text}\u{201d}"), vec!["Yes".into()], Then::Whom(names, text, sms)))
     }
 
-    async fn run(&self, a: Action, source: &str, now: &Zoned) -> Result<Outcome, String> {
+    /// How a message gets there: in the app they wrote with last, or with WhatsApp unless they have none.
+    fn way(&self, who: &str, sms: bool) -> String {
+        let app = self.people.borrow().iter().find(|p| p.0 == who).map(|p| p.1.clone());
+        let without = self.contacts.borrow().get(who).is_some_and(|p| !p.whats);
+        match app {
+            _ if sms => "as an SMS".into(),
+            Some(app) => format!("in {app}"),
+            None if without => "as an SMS, because they have no WhatsApp".into(),
+            None => "in WhatsApp".into(),
+        }
+    }
+
+    pub async fn run(&self, a: Action, source: &str, now: &Zoned) -> Result<Outcome, String> {
         if let Action::Open(name) = a {
-            return self.open(name).await;
+            return self.open(name, source).await;
         }
         if let Action::SendFile(words) = a {
             return self.find_file(&words);
@@ -724,14 +890,36 @@ impl Agent {
             Action::Notices(clear) => Next::Notices(clear),
             Action::Look(l) => Next::Look(l),
             Action::Handoff => Next::Handoff,
-            Action::List(l) => Next::List(l),
             Action::Tune(on) => Next::Tune(on),
-            Action::Dial(who) => Next::Dial(who),
+            Action::Dial(who) => return self.whom(&who).map(|l| self.dial(l)),
+            Action::Call(who, here) => Next::Call(who, here),
+            Action::Hush => Next::Hush,
+            Action::Ping(text) => Next::Ping(text),
+            Action::Link(on) => Next::Link(on),
+            Action::Plan(steps) => Next::Plan(Box::new(Run::new(steps, None))),
             Action::PhoneBattery => Next::PhoneBattery,
             Action::Later(p, at) => Next::Later(p, at),
-            Action::Find(words) => return self.look_for(&words),
+            Action::Find(q) => return self.look_for(&q, now).await,
+            Action::Folder(name) => {
+                let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+                let (said, _) = hunt::folder(&home, &name, now)?;
+                return Ok(Outcome::Offer(said, vec![button("Open the folder", &format!("open {name}"))]));
+            }
+            Action::Games => {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+                let mut l: Vec<String> = crate::games::installed(&home).into_iter().map(|a| a.name).collect();
+                l.sort_by_key(|n| n.to_lowercase());
+                l.dedup();
+                if l.is_empty() {
+                    return Err("I find no games in Steam, Heroic or Lutris.".into());
+                }
+                let b = l.iter().take(4).map(|n| button(n, &format!("open {n}"))).collect();
+                return Ok(Outcome::Offer(l.iter().map(|n| format!("\u{2022} {n}")).collect::<Vec<_>>().join("\n"), b));
+            }
+            Action::CancelAlarm(what) => return self.cancel_alarm(&what, source, now).await,
             Action::Play(name) => return self.play(name).await,
-            Action::Text(who, text) => Next::Text(who, text),
+            Action::Text(who, text) => Next::Text(who, text, false),
+            Action::Sms(who, text) => Next::Text(who, text, true),
             Action::Auto(what) => Next::Auto(what),
             Action::Quiet(secs) => Next::Quiet(secs),
             Action::Ring => Next::Ring,
@@ -759,10 +947,15 @@ impl Agent {
         if knob != Knob::Media(Media::Play) {
             return gone();
         }
-        let Found::One(app) = apps::look_up(name).await else { return gone() };
-        if app.phone {
-            return gone();
-        }
+        let app = match apps::look_up(name).await {
+            Found::One(app) if !app.phone => app,
+            // YouTube and the like are pages here.
+            _ => match linkagent_core::daily::site(name) {
+                Some(url) => return self.exec.visit(name, &url).map(|_| format!("Nothing of {name} was open, so I opened it.")),
+                None => return gone(),
+            },
+        };
+        *self.last.borrow_mut() = app.name.clone();
         self.exec.open(&app)?;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -775,6 +968,9 @@ impl Agent {
 
     /// A game or program if one is really called that, or else a search for the song.
     async fn play(&self, name: String) -> Result<Outcome, String> {
+        if let Some(what) = (name == "liked songs").then_some("").or(name.strip_suffix(" on spotify")) {
+            return self.exec.spotify(what).await.map(Outcome::Done);
+        }
         match apps::look_up(&name).await {
             Found::One(app) if name_score(&name, &app.name) >= 85.0 => return self.exec.open(&app).map(Outcome::Done),
             Found::Many(l) if l.iter().any(|n| name_score(&name, n) >= 85.0) => {
@@ -787,16 +983,43 @@ impl Agent {
         Ok(Outcome::Done(format!("Here is \"{name}\" on YouTube.")))
     }
 
-    /// A file that is wanted here or on the phone.
-    fn look_for(&self, words: &str) -> Result<Outcome, String> {
-        match self.find_file(words)? {
-            Outcome::Ask(_, options, Then::Send(mut l)) if l.len() == 1 => {
-                let p = l.remove(0);
-                let _ = options;
-                Ok(found(p))
+    /// Files that fit, here or on the phone.
+    pub async fn hunt(&self, q: &Query) -> Result<Vec<Thing>, String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+        let (root, q) = (self.paths.root.clone(), q.clone());
+        let dry = self.exec.dry;
+        let go = move || {
+            if !q.phone {
+                return Ok(hunt::laptop(&home, &root.join("data"), &q));
             }
-            Outcome::Ask(q, options, Then::Send(l)) => Ok(Outcome::Ask(q, options, Then::Found(l))),
-            o => Ok(o),
+            if dry { Err("[dry run] look on the phone".into()) } else { hunt::phone(&root, &q) }
+        };
+        tokio::task::spawn_blocking(go).await.map_err(|e| e.to_string())?
+    }
+
+    /// A file that is wanted here or on the phone.
+    async fn look_for(&self, q: &Query, now: &Zoned) -> Result<Outcome, String> {
+        let mut l = self.hunt(q).await?;
+        let nothing = format!("I find no {} on the {}.", q.describe(), if q.phone { "phone" } else { "laptop" });
+        // It may be on the other device.
+        if l.is_empty() && !q.phone && !self.exec.dry && !self.devices.borrow().list.is_empty() {
+            l = self.hunt(&Query { phone: true, ..q.clone() }).await.map_err(|_| nothing.clone())?;
+        }
+        if q.newest {
+            l.truncate(1);
+        }
+        let more = l.len() > 6;
+        l.truncate(6);
+        match l.as_slice() {
+            [] => Err(nothing),
+            [one] => {
+                *self.it.borrow_mut() = Some(one.clone());
+                Ok(found(l.remove(0), now))
+            }
+            _ => {
+                let q = if more { "Which one? These fit best." } else { "Which one?" };
+                Ok(Outcome::Ask(q.into(), l.iter().map(|t| t.label(now)).collect(), Then::Found(l)))
+            }
         }
     }
 
@@ -820,6 +1043,42 @@ impl Agent {
                 let q = if more { "Which file? These are the newest that match." } else { "Which file?" };
                 Ok(Outcome::Ask(q.into(), l.iter().map(label).collect(), Then::Send(l)))
             }
+        }
+    }
+
+    /// The alarms that wait here, the next one first.
+    fn alarms(&self) -> Vec<Reminder> {
+        let mut l: Vec<Reminder> = self.store.borrow().list.iter().filter(|r| r.ring).cloned().collect();
+        l.sort_by_key(|r| r.due);
+        l
+    }
+
+    async fn cancel_alarm(&self, what: &str, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        let all = self.alarms();
+        let time = |r: &Reminder| linkagent_core::remind::zoned(r.due, now.time_zone());
+        let hits: Vec<Reminder> = match what {
+            "" | "all" => all.clone(),
+            w => {
+                // By its time, "7am" or "6:30", or else by its name.
+                let words: Vec<&str> = std::iter::once("at").chain(w.split_whitespace()).collect();
+                let at = match linkagent_core::timeparse::parse(&words, now, true) {
+                    Some(Ok((crate::timeparse::When::At(z), _))) => Some((z.hour(), z.minute())),
+                    _ => None,
+                };
+                all.iter().filter(|r| at.is_some_and(|(h, m)| (time(r).hour() % 12, time(r).minute()) == (h % 12, m)) || r.text.to_lowercase().contains(w)).cloned().collect()
+            }
+        };
+        match hits.as_slice() {
+            [] if all.is_empty() => Err("No alarm is set here. Alarms of the phone's own clock are changed there.".into()),
+            [] => Err(format!("No alarm matches \"{what}\". Say \"alarms\" to see them.")),
+            [one] => self.act(Action::CancelReminder(one.id.clone()), source, now).await.map(Outcome::Done),
+            l if what == "all" => {
+                for r in l {
+                    self.act(Action::CancelReminder(r.id.clone()), source, now).await?;
+                }
+                Ok(Outcome::Done(format!("Cancelled {} alarms.", l.len())))
+            }
+            l => Ok(Outcome::Ask("Which alarm?".into(), l.iter().take(6).map(|r| r.describe(now)).collect(), Then::Alarms(l.iter().take(6).map(|r| r.id.clone()).collect()))),
         }
     }
 
@@ -867,6 +1126,42 @@ impl Agent {
                     l => format!("Cancelled {} reminders", l.len()),
                 })
             }
+            Action::Alarm { when, text } => {
+                let r = self.store.borrow_mut().add_alarm(when, text, now).map_err(io)?;
+                let repeat = r.rule.as_ref().map(|x| format!(" ({})", x.describe())).unwrap_or_default();
+                let left = r.due - now.timestamp().as_second();
+                let soon = if r.rule.is_none() && left < 12 * 3600 { format!(", in {}", crate::care::long(left)) } else { String::new() };
+                let what = if r.text.starts_with("Timer") { "Timer" } else { "Alarm" };
+                let name = r.text.split_once(": ").map(|x| format!(" for \u{201c}{}\u{201d}", x.1)).unwrap_or_default();
+                Ok(format!("{what}{name} set for {}{repeat}{soon}. It rings here and on your phone until you stop it on one of them.", pretty(r.due, now)))
+            }
+            Action::ListAlarms => {
+                let mut l: Vec<String> = self.alarms().iter().map(|r| format!("\u{2022} {}", r.describe(now))).collect();
+                if let Some(at) = self.clock.get().filter(|t| *t > now.timestamp().as_second()) {
+                    l.push(format!("\u{2022} {}: the phone's own clock", pretty(at, now)));
+                }
+                Ok(if l.is_empty() { "No alarm is set.".into() } else { l.join("\n") })
+            }
+            Action::Vital(v) => {
+                let l = crate::vitals::look(Path::new("/")).await;
+                Ok(crate::vitals::say(&l, v))
+            }
+            Action::Glow(which, n, step) => self.exec.glow(which, n, step).await,
+            Action::PhoneWindows => {
+                if self.exec.dry {
+                    return Ok("[dry run] close the phone's windows".into());
+                }
+                match crate::mirror::close_all() {
+                    0 => Ok("No window here shows your phone.".into()),
+                    _ => Ok("Closed. Your phone is only yours again.".into()),
+                }
+            }
+            Action::Work(what) => {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+                Ok(crate::works::say(&self.works.borrow(), &what, &home, now.timestamp().as_second()))
+            }
+            Action::Who => Ok(self.ai.who(&self.paths.root)),
+            Action::CloseLast => Err("Close what? For example: close Chrome.".into()),
             Action::Open(_)
             | Action::Program(..)
             | Action::SendFile(_)
@@ -877,9 +1172,17 @@ impl Agent {
             | Action::Look(_)
             | Action::Text(..)
             | Action::Handoff
-            | Action::List(_)
+            | Action::Sms(..)
             | Action::Tune(_)
             | Action::Dial(_)
+            | Action::Call(..)
+            | Action::Hush
+            | Action::Ping(_)
+            | Action::Link(_)
+            | Action::Plan(_)
+            | Action::Folder(_)
+            | Action::Games
+            | Action::CancelAlarm(_)
             | Action::PhoneBattery
             | Action::Later(..)
             | Action::Find(_)
@@ -902,7 +1205,6 @@ impl Agent {
             Action::Net(n) => self.exec.net(n).await,
             Action::Close(name) => self.exec.shut(&name).await,
             Action::Desk => self.exec.desk().await,
-            Action::Heat => self.exec.hot().await,
             Action::VolumeGet => self.exec.volume(None).await,
             Action::VolumeSet(n) => self.exec.volume(Some(&format!("{:.2}", n as f64 / 100.0))).await,
             Action::VolumeStep(n) => {

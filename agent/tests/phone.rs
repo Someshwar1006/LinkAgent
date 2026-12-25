@@ -240,8 +240,8 @@ fn a_hostile_phone_cannot_stop_it() {
         for (i, t) in texts.iter().enumerate() {
             let num = nums[(i + shift) % nums.len()];
             let (text, big) = (t.to_string(), num as u64);
-            let r = Reminder { id: text.clone(), text: text.clone(), due: num, rule: None };
-            let every = |rule| Reminder { id: format!("r{num}"), text: "x".into(), due: num, rule: Some(rule) };
+            let r = Reminder { id: text.clone(), text: text.clone(), due: num, rule: None, ring: false };
+            let every = |rule| Reminder { id: format!("r{num}"), text: "x".into(), due: num, rule: Some(rule), ring: false };
             let interval = every(Rule::Interval { secs: num });
             let days = every(Rule::Days { mask: num as u8, hour: num as i8, minute: num as i8 });
             let all = [

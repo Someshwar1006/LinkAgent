@@ -34,6 +34,10 @@ impl Mind {
         Some(Mind { program, model })
     }
 
+    pub fn name(&self) -> String {
+        self.model.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
     fn start(&self, port: u16, key: &str) -> std::io::Result<tokio::process::Child> {
         let mut c = tokio::process::Command::new(&self.program);
         c.arg("-m").arg(&self.model);

@@ -1,6 +1,8 @@
 //! Deterministic text-to-action parser. No network, no AI.
+use crate::asks::{Glass, Vital};
+use crate::plan::Step;
+use crate::seek::Query;
 use crate::looks::look;
-pub use crate::lists::ListAct;
 pub use crate::looks::{Look, Span};
 use crate::chat::JobAct;
 use crate::fuzzy::{command_word, distance};
@@ -15,6 +17,14 @@ pub enum Action {
         text: String,
     },
     ListReminders,
+    /// Rings aloud, on the phone and the laptop, until somebody stops it.
+    Alarm {
+        when: When,
+        text: String,
+    },
+    ListAlarms,
+    /// Some words or the time of it, "all", or nothing if there is only one.
+    CancelAlarm(String),
     /// An id, some words of the text, or "all".
     CancelReminder(String),
     Open(String),
@@ -59,8 +69,6 @@ pub enum Action {
     Look(Look),
     /// The phone's sound comes out of the laptop, over Bluetooth.
     Tune(bool),
-    /// Notes and lists that the laptop and the phone share.
-    List(ListAct),
     /// Go on with this page or video on the phone.
     Handoff,
     /// Send a message to somebody. Without a name it goes to whoever wrote last.
@@ -88,14 +96,39 @@ pub enum Action {
     /// Closes the windows of a program. Asked first.
     Close(String),
     /// Looks for a file, to open or to send it.
-    Find(String),
-    /// Gets the phone ready to call somebody. The call itself starts there.
+    Find(Query),
+    /// Several steps, in which one needs what another one found.
+    Plan(Vec<Step>),
+    /// What is in one of the user's folders.
+    Folder(String),
+    /// Calls somebody. Asked first where to speak.
     Dial(String),
+    /// With true it is spoken on the laptop, otherwise on the phone.
+    Call(String, bool),
+    /// Whatever rings goes quiet.
+    Hush,
+    /// Sent as an SMS, because that was asked for.
+    Sms(String, String),
+    /// A notification on the phone with these words.
+    Ping(String),
+    /// Closes the windows that show the phone and its apps.
+    PhoneWindows,
+    /// Closes what was opened last.
+    CloseLast,
+    /// The brightness of one monitor: a number, and whether it is a step.
+    Glow(Glass, i32, bool),
+    Games,
+    Vital(Vital),
+    /// How far a build, a program or another agent is. Empty for all.
+    Work(String),
+    /// Which AI answers here.
+    Who,
+    /// How the phone is connected. True connects it anew.
+    Link(bool),
     /// A game or program with that name, or else a song or video.
     Play(String),
     /// Shows the desktop.
     Desk,
-    Heat,
     PhoneBattery,
     /// Off, asleep or restarted at that time.
     Later(Power, Zoned),
@@ -181,11 +214,20 @@ impl Action {
                 | Say(_)
                 | Net(crate::intent::Net::Status)
                 | Find(_)
-                | Heat
+                | Folder(_)
+                | Alarm { .. }
+                | ListAlarms
+                | Glow(..)
+                | Games
+                | Vital(_)
+                | Work(_)
+                | Who
+                | Link(_)
+                | Hush
                 | PhoneBattery
+                | Auto(None)
                 | Desk
         ) || matches!(self, Look(l) if l.harmless())
-            || matches!(self, List(ListAct::Show(_) | ListAct::All))
     }
 
     /// Whether it may be done although the sentence had to be guessed. What asks by itself is fine too.
@@ -193,7 +235,7 @@ impl Action {
         use Action::*;
         self.harmless()
             || self.confirm().is_some()
-            || matches!(self, Phone(_) | Handoff | Lock | Screenshot | SendFile(_) | ClipboardGet | After(None))
+            || matches!(self, Phone(_) | Dial(_) | Ring | PhoneWindows | Handoff | Lock | Screenshot | SendFile(_) | ClipboardGet | After(None))
             || matches!(self, Job(JobAct::Pause | JobAct::Resume, _))
     }
 
@@ -202,6 +244,16 @@ impl Action {
         use Action::*;
         match self {
             Remind { .. } | CancelReminder(_) => "Changing your reminders",
+            Alarm { .. } | CancelAlarm(_) => "Setting your alarms",
+            ListAlarms => "Looking at your alarms",
+            Vital(_) => "Asking the laptop's sensors",
+            Work(_) => "Looking at what is running",
+            Plan(_) => "Planning the steps",
+            Folder(_) => "Looking into the folder",
+            Link(_) => "Checking the connection",
+            Glow(..) => "Setting the brightness",
+            Call(..) => "Calling",
+            Ping(_) | Sms(..) => "Sending it to your phone",
             ListReminders => "Looking at your reminders",
             Open(_) => "Opening it",
             VolumeGet | VolumeSet(_) | VolumeStep(_) | Mute(_) => "Setting the volume",
@@ -218,7 +270,6 @@ impl Action {
             Look(_) => "Looking at your messages",
             Text(..) => "Sending it",
             Handoff => "Looking at what is open",
-            List(_) => "Looking at your lists",
             Tune(_) => "Calling the phone over Bluetooth",
             Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
@@ -226,7 +277,7 @@ impl Action {
             Web(_) => "Opening the page",
             Net(_) => "Looking at the network",
             Find(_) => "Looking for the file",
-            Dial(_) => "Calling the phone",
+            Dial(_) => "Looking for the number",
             _ => "On it",
         }
     }
@@ -262,6 +313,9 @@ const MAX: usize = 2000;
 
 /// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
 pub fn understand(input: &str, now: &Zoned) -> Intent {
+    if let Some(l) = crate::plan::read(input, now) {
+        return Intent::Do(Action::Plan(l));
+    }
     let strict = parse(input, now);
     match &strict {
         Intent::Unknown | Intent::Ask(_) => {}
@@ -274,9 +328,9 @@ pub fn understand(input: &str, now: &Zoned) -> Intent {
         _ => return strict,
     }
     match crate::messy::guess(input, now) {
-        Some((_, a, off)) if !matches!(a, Action::Text(..)) && a.fine_as_a_guess() && off <= 5.0 => Intent::Do(a),
+        Some((_, a, off)) if !matches!(a, Action::Text(..) | Action::Sms(..)) && a.fine_as_a_guess() && off <= 5.0 => Intent::Do(a),
         // A message is only sent in the words that were typed.
-        Some((_, Action::Text(..), _)) => strict,
+        Some((_, Action::Text(..) | Action::Sms(..), _)) => strict,
         Some((say, a, _)) => Intent::Maybe(say, a),
         None => strict,
     }
@@ -306,8 +360,9 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
         low.pop();
     }
     if let Some(first) = low.first_mut() {
-        for want in ["remind", "reminders", "open", "launch", "volume", "cancel", "unmute", "lock"] {
-            if command_word(first, want) && !matches!(first.as_str(), "reminder" | "rewind") {
+        for want in ["remind", "reminders", "open", "launch", "volume", "cancel", "unmute", "lock", "send", "text", "whatsapp", "message", "call", "find", "search", "close", "play"] {
+            let near = command_word(first, want) || want.len() >= 4 && crate::messy::slip(first, want) <= 0.7;
+            if near && !matches!(first.as_str(), "reminder" | "rewind") && (first == want || !crate::messy::plain(first)) {
                 *first = want.into();
                 break;
             }
@@ -321,7 +376,6 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
         ["remind", ..] => remind(&raw[1..], &t[1..], now),
         ["set" | "add" | "create" | "make", "a" | "an", "reminder", ..] => remind(&raw[3..], &t[3..], now),
         ["set" | "add" | "create" | "make", "reminder", ..] => remind(&raw[2..], &t[2..], now),
-        t if crate::lists::read(&raw, t).is_some() => crate::lists::read(&raw, t).map_or(Intent::Unknown, |l| Intent::Do(Action::List(l))),
         ["download" | "get" | "fetch", _] | ["download" | "get" | "fetch", _, "on" | "to", ..]
             if raw[1].starts_with("http://") || raw[1].starts_with("https://") =>
         {
@@ -343,6 +397,9 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
             }
         }
         _ => {
+            if let Some(i) = crate::asks::read(&raw, &t, now) {
+                return i;
+            }
             if let Some(a) = crate::looks::text(&raw, &t) {
                 return Intent::Do(a);
             }
@@ -357,6 +414,20 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
             match simple(&t) {
                 Intent::Unknown => {}
                 i => return i,
+            }
+            // "find my fone", "wher is my phoen"
+            if t.len() <= 4 && matches!(t[0], "find" | "search") && (crate::messy::slip(t[t.len() - 1], "phone") <= 1.3 || matches!(t[t.len() - 1], "fone" | "fon" | "phn" | "fne")) {
+                return Intent::Do(Action::Phone(PhoneAct::Find));
+            }
+            if let Some(q) = crate::plan::find(&raw, &t, now) {
+                return Intent::Do(Action::Find(q));
+            }
+            if matches!(t.as_slice(), ["play", w, "music" | "songs" | "song"] if w.len() <= 4 && !matches!(*w, "rock" | "jazz" | "folk" | "lofi" | "pop" | "rap" | "soul" | "love" | "sad")) {
+                return Intent::Do(Action::Media(Media::Play));
+            }
+            // "play spotfy" is the program and no song.
+            if let ("play", Some((_, a @ Action::Program(..), _))) = (t[0], crate::programs::read(&t, now, false)) {
+                return Intent::Do(a);
             }
             if let Some((_, a, _)) = crate::programs::read(&t, now, true) {
                 return Intent::Do(a);
@@ -548,10 +619,10 @@ fn seek(t: &[&str]) -> Option<Media> {
 /// Phrases that must match as a whole, so extra words never trigger an action by accident.
 pub(crate) fn simple(t: &[&str]) -> Intent {
     // "increase the brightness to 80" is not 80 more.
-    let to = t.windows(2).find(|w| w[0] == "to").and_then(|w| w[1].parse::<u8>().ok()).filter(|n| *n <= 100);
+    let to = t.windows(2).find(|w| w[0] == "to").and_then(|w| w[1].parse::<u8>().ok()).filter(|n| u32::from(*n) <= LOUDEST);
     match (plainly(t), to) {
         (Intent::Do(Action::VolumeStep(_)), Some(n)) => Intent::Do(Action::VolumeSet(n)),
-        (Intent::Do(Action::BrightnessStep(_)), Some(n)) => Intent::Do(Action::BrightnessSet(n)),
+        (Intent::Do(Action::BrightnessStep(_)), Some(n)) if n <= 100 => Intent::Do(Action::BrightnessSet(n)),
         (i, _) => i,
     }
 }
@@ -583,9 +654,10 @@ fn plainly(t: &[&str]) -> Intent {
         let t: Vec<&str> = core.iter().map(|w| if *w == "brightness" { "volume" } else { *w }).collect();
         return match volume(&t) {
             Intent::Do(Action::VolumeGet) => Intent::Do(Action::BrightnessGet),
+            Intent::Do(Action::VolumeSet(n)) if n > 100 => ask("Brightness goes from 0 to 100."),
             Intent::Do(Action::VolumeSet(n)) => Intent::Do(Action::BrightnessSet(n)),
             Intent::Do(Action::VolumeStep(n)) => Intent::Do(Action::BrightnessStep(n)),
-            Intent::Ask(q) => Intent::Ask(q.replace("volume", "brightness").replace("Volume", "Brightness")),
+            Intent::Ask(q) => Intent::Ask(q.replace("volume", "brightness").replace("Volume", "Brightness").replace("150", "100")),
             _ => Intent::Unknown,
         };
     }
@@ -828,6 +900,9 @@ fn whole(t: &[&str]) -> Option<Action> {
     })
 }
 
+/// Up to here the laptop can make its sound stronger.
+pub const LOUDEST: u32 = 150;
+
 fn volume(t: &[&str]) -> Intent {
     let up = |w: &str| matches!(w, "up" | "increase" | "raise" | "louder" | "higher");
     let down = |w: &str| matches!(w, "down" | "decrease" | "lower" | "reduce" | "quieter" | "softer");
@@ -869,7 +944,7 @@ fn volume(t: &[&str]) -> Intent {
         dir = 0;
     }
     match (dir, num) {
-        (_, Some(n)) if n > 100 => ask("Volume goes from 0 to 100."),
+        (_, Some(n)) if n > LOUDEST => ask("Volume goes from 0 to 150."),
         (0, Some(n)) => Intent::Do(Action::VolumeSet(n as u8)),
         (0, None) if set => ask("Set the volume to what? For example: volume 40."),
         (0, None) => Intent::Do(Action::VolumeGet),
@@ -972,7 +1047,7 @@ mod tests {
             ("volume 40", "VolumeSet(40)"),
             ("set the volume to 40 percent", "VolumeSet(40)"),
             ("volume max", "VolumeSet(100)"),
-            ("volume 300", "ask: Volume goes from 0 to 100."),
+            ("volume 300", "ask: Volume goes from 0 to 150."),
             ("volume", "VolumeGet"),
             ("mute", "Mute(Some(true))"),
             ("unmute", "Mute(Some(false))"),
@@ -1073,7 +1148,6 @@ mod tests {
     #[test]
     fn never_guesses() {
         for s in [
-            "find my keys",
             "best hotspot in goa",
             "stop the car",
             "lock the front door",
@@ -1090,7 +1164,6 @@ mod tests {
             "volume of a sphere",
             "call me when dinner is done",
             "shut down when I say so",
-            "stop",
             "cancel",
             "keep",
             "how much is a car",

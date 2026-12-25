@@ -1,10 +1,12 @@
 //! What the laptop shows of the phone: its notifications, its apps in the menu, and an app in a window of its own.
 //! The window is scrcpy's. It needs USB debugging on the phone, by cable or over the Wi-Fi.
+use crate::agent::Request;
 use crate::exec::{user_env, Exec, Res};
+use crate::paths::Paths;
 use linkagent_core::{unbase64, PhoneApp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -298,6 +300,36 @@ fn adb(args: &[&str]) -> Res<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// What a fixed command says on the phone.
+pub fn shell(root: &Path, command: &str) -> Res<String> {
+    let serial = phone(root)?;
+    adb(&["-s", &serial, "shell", command])
+}
+
+/// Copies a file from the phone to `to`.
+pub fn pull(root: &Path, from: &str, to: &Path) -> Res<()> {
+    let serial = phone(root)?;
+    let to = to.to_string_lossy();
+    let said = adb(&["-s", &serial, "pull", from, &to])?;
+    if Path::new(&*to).is_file() { Ok(()) } else { Err(format!("The phone did not give me the file. {}", said.lines().last().unwrap_or_default())) }
+}
+
+/// Closes every window that shows the phone or one of its apps. Says how many there were.
+pub fn close_all() -> usize {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return 0 };
+    let me = format!("Uid:\t{}\t", unsafe { libc::getuid() });
+    let mut n = 0;
+    for p in dir.flatten().map(|p| p.path()) {
+        let Some(pid) = p.file_name().and_then(|n| n.to_str()?.parse::<i32>().ok()) else { continue };
+        let ours = std::fs::read_to_string(p.join("comm")).is_ok_and(|c| c.trim() == "scrcpy") && std::fs::read_to_string(p.join("status")).is_ok_and(|s| s.contains(&me));
+        // SAFETY: only a polite request to end, to a program of this user that shows the phone.
+        if ours && unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+            n += 1;
+        }
+    }
+    n
+}
+
 fn phone(root: &Path) -> Res<String> {
     let kept = root.join("data/phone/serial");
     let serial = std::fs::read_to_string(&kept).unwrap_or_default();
@@ -339,12 +371,15 @@ fn shape(monitor: Option<(f32, f32)>) -> (u32, u32, u32) {
 /// two of them. The processor always manages, and a window of this size is little work.
 const SAFE: &str = "--hwdec=disabled";
 
-/// How scrcpy shows one app in a window of its own, on a screen that exists only for it. The phone's own screen is dark
-/// meanwhile, and stays so afterwards.
-fn window(serial: &str, package: &str, name: &str, quiet: bool, (wide, high, dpi): (u32, u32, u32)) -> Vec<String> {
+/// How scrcpy shows one app in a window of its own, on a screen that exists only for it. The phone's own screen is left
+/// alone: it stays as it is and can be used meanwhile. `held` is true if the app there keeps the phone from sleeping.
+fn window(serial: &str, package: &str, name: &str, quiet: bool, held: bool, (wide, high, dpi): (u32, u32, u32)) -> Vec<String> {
     let mut a = vec![format!("--new-display={wide}x{high}/{dpi}")];
-    let same = ["--flex-display", "--keep-active", "--turn-screen-off", "--no-cleanup", "--no-vd-destroy-content", "--display-ime-policy=hide", SAFE];
+    let same = ["--flex-display", "--no-power-on", "--no-vd-destroy-content", "--display-ime-policy=hide", SAFE];
     a.extend(same.map(String::from));
+    if !held {
+        a.push("--keep-active".into());
+    }
     a.push(format!("--serial={serial}"));
     a.push(format!("--start-app={package}"));
     a.push(format!("--window-title={name}"));
@@ -356,14 +391,17 @@ fn window(serial: &str, package: &str, name: &str, quiet: bool, (wide, high, dpi
 }
 
 /// The phone's own screen, or only a small window that catches the mouse and the keyboard for it.
-fn whole(serial: &str, control: bool, quiet: bool) -> Vec<String> {
+fn whole(serial: &str, control: bool, quiet: bool, held: bool) -> Vec<String> {
     let a: &[&str] = if control {
         // To the phone these are a real mouse and a real keyboard, so its own pointer appears and nothing has to be shown here.
         &["--no-video", "--no-audio", "--keyboard=uhid", "--mouse=uhid", "--window-width=460", "--window-height=120", "--window-title=Phone has the mouse. Left Alt gives it back"]
     } else {
-        &["--window-title=Phone screen", "--keep-active", SAFE]
+        &["--window-title=Phone screen", SAFE]
     };
     let mut a: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+    if !held {
+        a.push("--keep-active".into());
+    }
     a.push(format!("--serial={serial}"));
     if quiet && !control {
         a.push("--no-audio".into());
@@ -435,12 +473,42 @@ fn unlock(serial: &str, name: &str) -> Res<()> {
     }
 }
 
-/// After the last window the phone goes to sleep, which locks it. Not if somebody has switched its screen on meanwhile.
-fn rest(serial: &str) {
-    if windows().is_empty() {
-        let dark = "dumpsys SurfaceFlinger 2>/dev/null | grep -qiE 'powerMode=(Off|0)' && input keyevent KEYCODE_SLEEP";
-        let _ = adb(&["-s", serial, "shell", dark]);
+/// While this lives, LinkAgent on the phone keeps it from sleeping: a sleeping phone locks itself, and then Android shows its
+/// apps nowhere. Its screen gets dim like always, and a touch makes it bright again.
+struct Awake {
+    /// The thread ends when this is dropped.
+    _end: std::sync::mpsc::Sender<()>,
+}
+
+impl Awake {
+    const FOR: u64 = 90;
+
+    /// None if the phone's app is not listening.
+    fn new(root: &Path) -> Option<Awake> {
+        let root = root.to_path_buf();
+        let say = move |secs| crate::ask_daemon(&Paths { root: root.clone() }, &Request::Awake { secs }).is_ok_and(|r| r.ok);
+        if !say(Self::FOR) {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while rx.recv_timeout(Duration::from_secs(Self::FOR / 2)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                say(Self::FOR);
+            }
+        });
+        Some(Awake { _end: tx })
     }
+}
+
+/// The number of the screen that scrcpy has just made for an app.
+fn made(line: &str) -> Option<u32> {
+    line.split_once("New display: ")?.1.split_once("(id=")?.1.split(')').next()?.parse().ok()
+}
+
+/// An app that wants to be upright would turn its wide screen, scrcpy would make the window fit, and that would turn it again,
+/// for ever. So this screen never turns: such an app stands upright in the middle of a wide window, as on a tablet.
+fn steady(serial: &str, screen: u32) {
+    let _ = adb(&["-s", serial, "shell", &format!("wm set-ignore-orientation-request -d {screen} true; wm fixed-to-user-rotation -d {screen} enabled")]);
 }
 
 /// The address of the phone among those that Android's wireless debugging announces on this network.
@@ -487,31 +555,43 @@ pub fn webcam(front: bool) -> Res<()> {
         println!("[dry run] {c:?}");
         return Ok(());
     }
-    c.arg(format!("--serial={}", phone(&root)?));
-    show(c, &format!("{MARK}camera"), "The phone's camera")
+    let serial = phone(&root)?;
+    c.arg(format!("--serial={serial}"));
+    show(c, &format!("{MARK}camera"), "The phone's camera", &root, &serial)
 }
 
-/// Shows an app of the phone until its window is closed. This is what the menu entries start.
+/// Shows an app of the phone until its window is closed. This is what the menu entries and the widget start. Nobody reads
+/// what they print, so a notification says what went wrong.
 pub fn open_app(root: &Path, package: &str) -> Res<()> {
+    let r = open(root, package);
+    if let (Err(e), false, None) = (&r, io::stderr().is_terminal(), std::env::var_os("LINKAGENT_DRY_RUN")) {
+        let name = known(root).into_iter().find(|a| a.package == package).map_or("The phone".to_string(), |a| a.name);
+        let _ = crate::block_on(async { Exec::new(false).notify(&format!("{name} is not open"), e, &[], false).await });
+    }
+    r
+}
+
+fn open(root: &Path, package: &str) -> Res<()> {
     if !package_ok(package) {
         return Err("That is not the name of an app.".into());
     }
     if let Some((id, name, ..)) = WHOLE.iter().find(|w| w.0 == package) {
         let control = *id == "linkagent.control";
         if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
-            println!("[dry run] scrcpy {}", whole("SERIAL", control, false).join(" "));
+            println!("[dry run] scrcpy {}", whole("SERIAL", control, false, true).join(" "));
             return Ok(());
         }
         // This works on a locked phone too: its lock screen is in the window, for the owner's code.
         let serial = phone(root)?;
         adb(&["-s", &serial, "shell", "input keyevent KEYCODE_WAKEUP"])?;
         let mut c = Command::new("scrcpy");
-        c.args(whole(&serial, control, !windows().is_empty()));
-        return show(c, &format!("{MARK}{id}"), name);
+        let awake = Awake::new(root);
+        c.args(whole(&serial, control, !windows().is_empty(), awake.is_some()));
+        return show(c, &format!("{MARK}{id}"), name, root, &serial);
     }
     let name = known(root).into_iter().find(|a| a.package == package).map_or(package.to_string(), |a| a.name);
     if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
-        println!("[dry run] scrcpy {}", window("SERIAL", package, &name, false, shape(None)).join(" "));
+        println!("[dry run] scrcpy {}", window("SERIAL", package, &name, false, true, shape(None)).join(" "));
         return Ok(());
     }
     // An app can only be in one window, so one that is open already comes to the front.
@@ -524,10 +604,9 @@ pub fn open_app(root: &Path, package: &str) -> Res<()> {
     opened(root, package);
     let monitor = crate::block_on(async { Exec::new(false).height().await }).ok().flatten();
     let mut c = Command::new("scrcpy");
-    c.args(window(&serial, package, &name, !windows().is_empty(), shape(monitor)));
-    let r = show(c, &format!("{MARK}{package}"), &name);
-    rest(&serial);
-    r
+    let awake = Awake::new(root);
+    c.args(window(&serial, package, &name, !windows().is_empty(), awake.is_some(), shape(monitor)));
+    show(c, &format!("{MARK}{package}"), &name, root, &serial)
 }
 
 fn counts(p: &Path) -> HashMap<String, u32> {
@@ -568,16 +647,35 @@ pub fn parse_used(text: &str) -> HashMap<String, u32> {
 }
 
 /// Runs scrcpy until its window is closed. `id` ties the window to its entry in the menu, and so to its icon.
-fn show(mut c: Command, id: &str, name: &str) -> Res<()> {
-    c.env("SDL_APP_ID", id).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+/// What it says goes to logs/windows.log.
+fn show(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Res<()> {
+    c.env("SDL_APP_ID", id).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     user_env(&mut c);
     let mut child = c.spawn().map_err(|e| format!("\"scrcpy\" could not be started: {e}. It is in the package scrcpy."))?;
+    let log = root.join("logs/windows.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > 200_000) {
+        let _ = std::fs::remove_file(&log);
+    }
+    let note = move |l: &str| drop(crate::paths::append(&log, &format!("{} {l}", jiff::Zoned::now().strftime("%d.%m. %H:%M:%S"))));
+    note(&format!("{name} on {serial}"));
+    let (out, wide, tell) = (child.stdout.take().unwrap(), serial.to_string(), note.clone());
+    std::thread::spawn(move || {
+        for l in BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(n) = made(&l) {
+                steady(&wide, n);
+            }
+            tell(&l);
+        }
+    });
     let mut why = String::new();
     for l in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
+        if let Some(n) = made(&l) {
+            steady(serial, n);
+        }
         if let Some(e) = l.trim().strip_prefix("ERROR: ").or_else(|| l.trim().strip_prefix("[server] ERROR: ")) {
             why = clean(e, 200);
         }
-        let _ = writeln!(io::stderr(), "{l}");
+        note(&l);
     }
     let done = child.wait().map_err(|e| e.to_string())?;
     // 2 means that the connection to the phone ended, which is what pulling the cable does.
@@ -690,10 +788,21 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_itself_stays_as_it_is() {
+        for held in [true, false] {
+            let a = window("S", "com.a", "A", false, held, shape(None));
+            assert!(!a.iter().any(|a| a.contains("turn-screen-off")), "its own screen must not go dark");
+            assert_eq!(a.iter().any(|a| a == "--keep-active"), !held);
+        }
+        assert_eq!(made("[server] INFO: New display: 440x930/180 (id=12)"), Some(12));
+        assert_eq!(made("[server] INFO: Device: [samsung] SM-N970F (Android 12)"), None);
+    }
+
+    #[test]
     fn the_whole_phone() {
-        let a = whole("S", false, true).join(" ");
+        let a = whole("S", false, true, false).join(" ");
         assert!(a.contains("--serial=S") && a.contains("--no-audio") && !a.contains("--no-video"));
-        let a = whole("S", true, true).join(" ");
+        let a = whole("S", true, true, true).join(" ");
         assert!(a.contains("--mouse=uhid") && a.contains("--no-video") && a.matches("--no-audio").count() == 1);
         assert_eq!(whole_id("phone screen"), Some("linkagent.screen"));
     }

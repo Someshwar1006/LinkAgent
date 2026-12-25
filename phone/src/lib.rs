@@ -6,7 +6,6 @@ use jni::EnvUnowned;
 use linkagent_core::client::{dial, pair};
 use reach::To;
 use linkagent_core::intent::{self, Action, Intent};
-use linkagent_core::lists::{self, Item};
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::Reminder;
 use linkagent_core::{device_id, generate, hex, public, unhex, Error, PairCode, ToLaptop, ToPhone};
@@ -134,18 +133,6 @@ enum Op {
     Parse {
         text: String,
     },
-    /// Does what a sentence says about notes and lists, without the laptop.
-    List {
-        text: String,
-        items: Vec<Item>,
-        now: i64,
-    },
-    /// Takes over what is newer on the laptop.
-    Merge {
-        mine: Vec<Item>,
-        theirs: Vec<Item>,
-        now: i64,
-    },
     /// When a repeating reminder is next, after the time at `due`.
     Next {
         r: Reminder,
@@ -266,7 +253,6 @@ fn run(op: Op) -> Result<Value, Error> {
                 Ok(ToPhone::Chat { news, .. }) => json!({"state": "done", "ok": true, "chat": news, "addr": addr}),
                 Ok(ToPhone::Part { data, .. }) => json!({"state": "done", "ok": true, "data": data, "addr": addr}),
                 Ok(m @ ToPhone::Folder { .. }) => json!({"state": "done", "ok": true, "folder": m, "addr": addr}),
-                Ok(ToPhone::Lists { items, more, .. }) => json!({"state": "done", "ok": true, "items": items, "more": more, "addr": addr}),
                 Ok(m @ ToPhone::Look { .. }) => json!({"state": "done", "ok": true, "look": m, "addr": addr}),
                 Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
@@ -368,29 +354,25 @@ fn run(op: Op) -> Result<Value, Error> {
                     }
                     json!({"state": "remind", "msg": format!("Reminder set for {}", r.describe(&now)), "r": r})
                 }
+                Intent::Do(Action::Alarm { when, text }) => {
+                    let mut id = hex(&linkagent_core::random());
+                    id.truncate(32);
+                    let r = Reminder { ring: true, ..Reminder::new(id, text, when, &now) };
+                    if !r.valid() {
+                        return Ok(state("ask", "That alarm is too far away."));
+                    }
+                    json!({"state": "remind", "msg": format!("Alarm set for {}", r.describe(&now)), "r": r})
+                }
                 Intent::Do(Action::ListReminders) => state("list", ""),
                 // Its answer goes to this phone's clipboard and not into the history.
                 Intent::Do(Action::ClipboardGet) => state("clipboard", ""),
                 // These two work without the laptop when it is away.
-                Intent::Do(Action::List(_)) => state("lists", ""),
                 Intent::Do(Action::Spot(Some(on))) => json!({"state": "spot", "msg": "", "on": on}),
                 Intent::Do(Action::Phone(a)) => json!({"state": "act", "msg": "", "act": a}),
                 // Only reminders are the phone's business; the laptop answers for the rest.
                 Intent::Ask(q) if text.to_lowercase().contains("remind") => state("ask", q),
                 _ => state("other", ""),
             }
-        }
-        Op::List { text, mut items, now } => match intent::understand(&text, &Zoned::now()) {
-            Intent::Do(Action::List(a)) => {
-                let (r, changed) = lists::act(&mut items, a, now);
-                let ok = r.is_ok();
-                json!({"state": "done", "ok": ok, "msg": r.unwrap_or_else(|e| e), "changed": changed, "items": items})
-            }
-            _ => state("other", ""),
-        },
-        Op::Merge { mut mine, theirs, now } => {
-            lists::merge(&mut mine, theirs, now);
-            json!({"state": "done", "items": mine})
         }
         Op::Next { r, due, tz } => {
             let tz = TimeZone::get(&tz).unwrap_or_else(|_| TimeZone::system());
@@ -467,13 +449,10 @@ mod tests {
             ToLaptop::Pick { n: None, .. }
         ));
 
-        // Lists work here as they do on the laptop.
-        assert_eq!(v(json!({"op": "parse", "text": "add milk to my shopping list"}))["state"], "lists");
         assert_eq!(v(json!({"op": "parse", "text": "hotspot on"}))["on"], true);
-        let l = v(json!({"op": "list", "text": "add milk to my shopping list", "items": [], "now": 5}));
-        assert!(l["ok"] == true && l["changed"] == true && l["items"][0]["text"] == "milk" && l["items"][0]["at"] == 5);
-        assert_eq!(v(json!({"op": "merge", "mine": l["items"], "theirs": [], "now": 9}))["items"], l["items"]);
-        assert!(matches!(serde_json::from_value(json!({"t": "lists", "id": "l", "items": l["items"]})).unwrap(), ToLaptop::Lists { from: 0, .. }));
+        // An alarm rings aloud, also without the laptop.
+        let a = v(json!({"op": "parse", "text": "wake me up at 7am"}));
+        assert!(a["state"] == "remind" && a["r"]["ring"] == true && a["msg"].as_str().unwrap().starts_with("Alarm set for"), "{a}");
 
         let daily = v(json!({"op": "parse", "text": "remind me every day at 8am to walk"}));
         let due = daily["r"]["due"].as_i64().unwrap();

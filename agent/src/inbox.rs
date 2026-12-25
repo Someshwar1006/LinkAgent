@@ -380,6 +380,24 @@ impl Inbox {
         format!("{}, {} ({}):\n{said}", t.who, t.name, ago(now - t.last()))
     }
 
+    /// What came in one app, or in any app for mail, who from and when.
+    fn app(&self, name: &str, now: i64) -> String {
+        const MAIL: &[&str] = &["gmail", "outlook", "mail", "email", "yahoo mail", "proton mail", "samsung email", "spark"];
+        let low = name.to_lowercase();
+        let mail = low == "mail";
+        let fits = |t: &&Talk| {
+            let n = t.name.to_lowercase();
+            if mail { MAIL.contains(&n.as_str()) } else { n.contains(&low) }
+        };
+        let l: Vec<&Talk> = self.kept.talks.iter().rev().filter(fits).take(8).collect();
+        let what = if mail { "mail".into() } else { format!("message in {name}") };
+        if l.is_empty() {
+            return format!("No {what} came in the last three days, as far as your phone's notifications tell.");
+        }
+        let one = |t: &&Talk| format!("\u{2022} {}: {} ({})", t.who, cut(t.words(), 140), ago(now - t.last()));
+        l.iter().map(one).collect::<Vec<_>>().join("\n")
+    }
+
     pub fn look(&mut self, what: Look, now: &Zoned) -> (String, Vec<Long>) {
         let at = now.timestamp().as_second();
         self.tidy(at);
@@ -402,6 +420,7 @@ impl Inbox {
                 return (self.from(&who, at), long.into_iter().collect());
             }
             Look::From(who) => self.from(&who, at),
+            Look::App(name) => self.app(&name, at),
             Look::Important(who, yes) => {
                 self.kept.chosen.insert(who.to_lowercase(), yes);
                 if yes { format!("Okay. I remind you when {who} waits for an answer.") } else { format!("Okay, no reminders about {who}.") }

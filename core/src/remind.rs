@@ -18,6 +18,9 @@ pub struct Reminder {
     pub due: i64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub rule: Option<Rule>,
+    /// An alarm: it rings aloud on every device until somebody stops it on one of them.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub ring: bool,
 }
 
 impl Reminder {
@@ -43,7 +46,7 @@ impl Reminder {
             When::At(z) => (z.timestamp().as_second(), None),
             When::Every(r) => (r.next(now).timestamp().as_second(), Some(r)),
         };
-        Reminder { id, text, due, rule }
+        Reminder { id, text, due, rule, ring: false }
     }
 
     /// The time after the one at `due` has fired, or None for a one-shot reminder.
@@ -65,7 +68,7 @@ impl Reminder {
 
     /// The reminder that "Snooze" makes. Both devices derive the same id, so it is never doubled.
     pub fn snoozed(&self, due: i64, until: i64) -> Reminder {
-        Reminder { id: format!("{}-{due}", self.id), text: self.text.clone(), due: until, rule: None }
+        Reminder { id: format!("{}-{due}", self.id), text: self.text.clone(), due: until, rule: None, ring: self.ring }
     }
 
     pub fn describe(&self, now: &Zoned) -> String {
@@ -129,12 +132,12 @@ mod tests {
         assert_eq!(hourly.after(hourly.due, &late), Some(hourly.due + 66 * 3600));
         let once = Reminder { rule: None, ..daily.clone() };
         assert_eq!(once.after(once.due, &late), None);
-        assert_eq!(once.snoozed(5, 605), Reminder { id: "a-5".into(), text: "x".into(), due: 605, rule: None });
+        assert_eq!(once.snoozed(5, 605), Reminder { id: "a-5".into(), text: "x".into(), due: 605, rule: None, ring: false });
     }
 
     #[test]
     fn hostile_ones() {
-        let ok = Reminder { id: "a-1".into(), text: "x".into(), due: 5, rule: None };
+        let ok = Reminder { id: "a-1".into(), text: "x".into(), due: 5, rule: None, ring: false };
         assert!(ok.valid() && ok.short() == "a-1");
         let every = |rule| Reminder { rule: Some(rule), ..ok.clone() };
         let bad = [

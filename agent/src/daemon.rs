@@ -1612,7 +1612,7 @@ impl Phones {
                     .collect();
                 let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);
                 let sound = sound.map(|r| serde_json::json!({"phone": r.device.name, "name": r.name, "out": r.out}));
-                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound, "apps": self.apps_rev});
+                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound, "apps": self.apps_rev, "spot_auto": self.spot.auto(), "spot_busy": self.spot.busy()});
                 let _ = back.send(all.to_string());
                 if since == 0 {
                     self.opened = Some(Instant::now());

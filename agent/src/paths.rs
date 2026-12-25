@@ -29,6 +29,12 @@ impl Paths {
         for d in ["data", "logs", "run"] {
             fs::DirBuilder::new().recursive(true).mode(0o700).create(p.root.join(d))?;
         }
+        // The phone trusts the key that the app was installed with. Whoever starts Android's debugging service next, this
+        // agent or a window with a phone app, brings it along.
+        let key = p.root.join(".toolchain/android-user/.android/adbkey");
+        if std::env::var_os("ADB_VENDOR_KEYS").is_none() && key.exists() {
+            std::env::set_var("ADB_VENDOR_KEYS", key);
+        }
         Ok(p)
     }
 

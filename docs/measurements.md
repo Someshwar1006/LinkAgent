@@ -36,3 +36,14 @@ The idle figure is for an agent that has not shown a notification yet. Disk at M
 The Android toolchain for M2 adds about 5 GB, and the virtual phone 4 to 5 GB more while it is installed.
 Disk at M9, without the virtual phone: 5.9 GB toolchain, 4.1 GB build output, 0.3 GB everything else. The first two are only
 for building.
+
+## Small AI on the laptop (25 December 2026)
+
+Made-up messages, processor only (i7-10750H, 4-6 threads, other work running), no video memory used by either.
+
+| Model | Size | Memory | Speed | Needs a reply? (with examples) | Summaries |
+|---|---|---|---|---|---|
+| SmolLM2 135M Instruct Q8 | 145 MB | 256 MB | 59 tokens/s | 4 of 8, always "no" | Drops facts, copied a word from the example |
+| Qwen3.5 0.8B Q4_K_M | 533 MB | 1065 MB | 19 tokens/s, 2.7 s each | 5 of 8 | Usable, but mixes up who does what |
+
+So facts (amounts, times, codes, who waits for a reply) come from code. The model only shortens long chats, and the messages stay one tap away.

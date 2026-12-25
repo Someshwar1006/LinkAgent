@@ -25,3 +25,4 @@ node_modules/
 keys/
 jniLibs/
 .dev.vars*
+models/

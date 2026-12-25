@@ -70,7 +70,7 @@ fn glass(t: &[&str]) -> Option<Action> {
     const BOTH: &[&str] = &["both", "all"];
     const LIGHT: &[&str] = &["brightness", "bright", "dim", "dimmer", "darker", "brighter", "dark", "light"];
     const MORE: &[&str] = &["the", "my", "to", "of", "on", "set", "make", "turn", "put", "at", "percent", "by", "is", "increase", "decrease", "raise", "lower", "reduce", "up", "down", "full", "max", "maximum", "off", "zero", "minimum", "min", "half", "a", "bit", "little", "it"];
-    let which = if any(t, BOTH) { Glass::Both } else if any(t, OUTER) { Glass::Outer } else if any(t, INNER) { Glass::Inner } else { return None };
+    let which = if any(t, BOTH) { Glass::Both } else if any(t, OUTER) { Glass::Outer } else if any(t, INNER) { Glass::Inner } else if t.contains(&"monitor") { Glass::Outer } else if t.contains(&"monitors") { Glass::Both } else { return None };
     if !any(t, SCREEN) && !(which == Glass::Outer && any(t, &["tv", "hdmi"])) || !any(t, LIGHT) {
         return None;
     }
@@ -433,7 +433,7 @@ mod tests {
         let all = [
             ("stop ringing", "Hush"), ("stop rinign", "Hush"), ("stop my laptop ringing", "Hush"), ("shut up", "Hush"), ("found it", "Hush"), ("stop", "Hush"),
             ("ring my laptoo", "Ring"), ("Stop using my phone", "PhoneWindows"), ("close the phone apps", "PhoneWindows"), ("give me my phone back", "PhoneWindows"),
-            ("2nd screen brightness to 0", "Glow(Outer, 0, false)"), ("dim the second screen", "Glow(Outer, -20, true)"), ("laptop screen brightness 30", "Glow(Inner, 30, false)"), ("both screens brighter", "Glow(Both, 20, true)"),
+            ("2nd screen brightness to 0", "Glow(Outer, 0, false)"), ("dim the second screen", "Glow(Outer, -20, true)"), ("monitor brightness 40", "Glow(Outer, 40, false)"), ("laptop screen brightness 30", "Glow(Inner, 30, false)"), ("both screens brighter", "Glow(Both, 20, true)"),
             ("Play youtube", r#"Program("YouTube", Media(Play))"#), ("play yt", r#"Program("YouTube", Media(Play))"#), ("play liked songs", r#"Play("liked songs")"#), ("play lofi beats on spotify", r#"Play("lofi beats on spotify")"#),
             ("list games", "Games"), ("Temprature?", "Vital(Heat)"), ("is my laptop overheating", "Vital(Heat)"), ("how much ram is free", "Vital(Memory)"), ("uptime", "Vital(Uptime)"), ("how is my laptop doing", "Vital(All)"),
             ("Mail", r#"Look(App("mail"))"#), ("Gmail notifications", r#"Look(App("mail"))"#), ("show my whatsapp messages", r#"Look(App("whatsapp"))"#),

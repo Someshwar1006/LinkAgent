@@ -86,6 +86,8 @@ pub struct Query {
     pub downloads: bool,
     /// One is wanted, the latest.
     pub newest: bool,
+    /// Not the latest one but the largest.
+    pub biggest: bool,
 }
 
 impl Query {
@@ -101,7 +103,9 @@ impl Query {
     /// The same in words, for an answer: "PDF with "camera" in its name from last Tuesday".
     pub fn describe(&self) -> String {
         let mut s = String::new();
-        if self.newest {
+        if self.biggest {
+            s.push_str("biggest ");
+        } else if self.newest {
             s.push_str("latest ");
         }
         s.push_str(self.kind.map_or(if self.downloads { "download" } else { "file" }, Kind::name));
@@ -274,6 +278,7 @@ pub fn read(raw: &[&str], t: &[&str], now: &Zoned) -> (Query, bool) {
             "phone" | "phone's" | "phones" | "mobile" => q.phone = true,
             "laptop" | "laptop's" | "computer" | "pc" => {}
             "latest" | "newest" | "last" | "recent" | "most" => q.newest = true,
+            "biggest" | "largest" | "heaviest" => (q.newest, q.biggest, strong) = (true, true, true),
             "downloaded" | "download" | "downloads" | "downloading" => {
                 q.downloads = true;
                 strong = true;

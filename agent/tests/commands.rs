@@ -139,8 +139,18 @@ fn gemini(answers: Vec<(u16, String)>) -> (u16, std::sync::mpsc::Receiver<String
     (port, rx)
 }
 
+/// The steps as calls of the functions that the AI is offered.
 fn says(steps: &str) -> (u16, String) {
-    let text = serde_json::json!({"candidates": [{"content": {"parts": [{"text": format!("{{\"steps\":{steps}}}")}]}}], "usageMetadata": {"totalTokenCount": 321}});
+    let l: Vec<serde_json::Value> = serde_json::from_str(steps).unwrap();
+    let one = |s: serde_json::Value| {
+        let name = match s["do"].as_str().unwrap() {
+            "say" => "act".to_string(),
+            n => n.to_string(),
+        };
+        serde_json::json!({"functionCall": {"name": name, "args": s, "id": "c1"}, "thoughtSignature": "sig"})
+    };
+    let parts: Vec<_> = l.into_iter().map(one).collect();
+    let text = serde_json::json!({"candidates": [{"content": {"role": "model", "parts": parts}}], "usageMetadata": {"totalTokenCount": 321}});
     (200, text.to_string())
 }
 
@@ -164,7 +174,7 @@ fn set_key(l: &Laptop) {
 #[test]
 fn ai_plan_needs_a_yes() {
     let sort = r#"[{"do":"sort","folder":"Downloads","by":"type"},{"do":"say","text":"volume 20"}]"#;
-    let (port, asked) = gemini(vec![says(sort), says(r#"[{"do":"say","text":"rm -rf ~"}]"#)]);
+    let (port, asked) = gemini(vec![says(sort), says(r#"[{"do":"say","text":"rm -rf ~"}]"#), says(r#"[{"do":"say","text":"rm -rf /"}]"#)]);
     let (l, home) = ai_laptop("cmd-ai", port, "");
     let mut p = Phone::new(&l, "Phone");
     let request = "organise my downloads folder by file type";
@@ -188,7 +198,7 @@ fn ai_plan_needs_a_yes() {
     let (ok, msg, ask) = p.say("wipe my disk please");
     assert!(!ok && ask.is_none() && msg.contains("not able or allowed"), "{msg}");
     let usage = p.say("ai usage").1;
-    assert!(usage.contains("Today: 2 of 200 requests, 642 tokens, 1 failed, 1 answered from memory"), "{usage}");
+    assert!(usage.contains("Today: 3 of 200 requests, 963 tokens, 1 failed, 1 answered from memory"), "{usage}");
     for f in ["ai-usage.json", "ai-cache.json"] {
         let mode = std::os::unix::fs::PermissionsExt::mode(&l.home.join("data").join(f).metadata().unwrap().permissions());
         assert_eq!(mode & 0o077, 0, "{f}");
@@ -218,10 +228,31 @@ fn ai_harmless_plan_runs_at_once() {
     assert!(ask.is_some() || !msg.contains("[dry run]"), "nothing runs without a yes: {msg}");
 }
 
+/// The AI looks before it answers, and another model steps in when one is overloaded.
+#[test]
+fn ai_looks_first() {
+    let look = r#"[{"do":"look","what":"laptop"},{"do":"run","program":"rm","args":["-rf","/"]},{"do":"find_files","sentence":"pdf"}]"#;
+    let after = r#"[{"do":"say","text":"volume 20"}]"#;
+    let (port, asked) = gemini(vec![(503, "{}".into()), says(look), says(r#"[{"do":"answer","text":"It is fine."}]"#), says(look), says(after)]);
+    let (l, _home) = ai_laptop("cmd-ai-looks", port, "");
+    set_key(&l);
+    let mut p = Phone::new(&l, "Phone");
+    let (ok, msg, _) = p.say("so is this old thing doing alright or should i worry");
+    assert!(ok && msg == "It is fine.", "{msg}");
+    let first = asked.recv().unwrap();
+    assert!(first.contains("gemini-3.5-flash-lite:") && asked.recv().unwrap().contains("gemini-3.1-flash-lite:"));
+    let told = asked.recv().unwrap();
+    assert!(told.contains("The processor is") || told.contains("memory"), "{told}");
+    assert!(told.contains("Not allowed") && told.contains("tax secret.pdf") && told.contains("\"thoughtSignature\":\"sig\""), "{told}");
+    // Once it has seen something, even harmless things need a yes.
+    let (_, msg, ask) = p.say("sort it out then whatever is wrong with it");
+    assert!(ask.is_some() && msg.contains("The AI suggests this. Do it?\n1. volume 20"), "{msg}");
+}
+
 #[test]
 fn ai_out_of_reach_or_quota() {
     let (port, _asked) = gemini(vec![(429, "{}".into())]);
-    let (l, _) = ai_laptop("cmd-quota", port, r#","per_day":2"#);
+    let (l, _) = ai_laptop("cmd-quota", port, r#","per_day":2,"spare":[]"#);
     set_key(&l);
     let mut p = Phone::new(&l, "Phone");
     let mut say = |t: &str| p.say(t).1;

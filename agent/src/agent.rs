@@ -561,10 +561,11 @@ impl Agent {
 
     /// Nothing the local parser knows. The AI may suggest steps. Harmless ones run at once, the rest after a yes.
     async fn ask_ai(&self, text: &str, source: &str, now: &Zoned) -> Result<Outcome, String> {
-        let steps = self.ai.plan(text, now, Duration::from_secs(15)).await?;
         let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+        let ai::Plan { steps, saw } = self.ai.plan(text, now, Duration::from_secs(45), async |w| self.tell_ai(w, &home, now).await).await?;
         let (mut jobs, mut lines, mut said) = (Vec::new(), Vec::new(), Vec::new());
-        let mut harmless = true;
+        // Something it read may have put words into its mouth.
+        let mut harmless = !saw;
         for s in steps {
             match s {
                 Step::Say { text } => {
@@ -598,6 +599,39 @@ impl Agent {
         Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)))
     }
 
+    /// What the AI wants to know before it answers. It only gets to look.
+    async fn tell_ai(&self, w: ai::Wants, home: &Path, now: &Zoned) -> Result<String, String> {
+        match w {
+            // Not what Claude wrote: that stays here.
+            ai::Wants::Look("") => Ok(crate::works::say(&self.works.borrow(), "build", Path::new("/nowhere"), now.timestamp().as_second())),
+            ai::Wants::Look(sentence) => {
+                let a = ai::allowed(sentence, now).filter(Action::harmless).ok_or("I cannot look at that.")?;
+                match self.run(a, "ai", now).await? {
+                    Outcome::Done(s) | Outcome::Offer(s, _) | Outcome::Show(s, _) => Ok(s),
+                    _ => Err("I cannot tell right now.".into()),
+                }
+            }
+            ai::Wants::Places => Ok(crate::hands::places(home)),
+            ai::Wants::Files(sentence) => {
+                let raw: Vec<&str> = sentence.split_whitespace().collect();
+                let low: Vec<String> = raw.iter().map(|w| w.to_lowercase()).collect();
+                let (q, _) = linkagent_core::seek::read(&raw, &low.iter().map(String::as_str).collect::<Vec<_>>(), now);
+                let l = self.hunt(&q).await?;
+                if l.is_empty() {
+                    return Err(format!("There is no {}.", q.describe()));
+                }
+                Ok(l.iter().take(20).map(|t| match &t.place {
+                    hunt::Place::Laptop(p) => format!("{} [{}]", t.label(now), p.display()),
+                    hunt::Place::Phone(_) => format!("{} [on the phone]", t.label(now)),
+                }).collect::<Vec<_>>().join("\n"))
+            }
+            ai::Wants::Run(program, args) => {
+                self.log("ai", &format!("{program} {}", args.join(" ")), true, "looked at something for an answer");
+                crate::hands::run(home, &self.paths.root, &program, &args).await
+            }
+        }
+    }
+
     /// Several commands in one message.
     async fn several(&self, steps: Vec<(String, Action)>, source: &str, now: &Zoned) -> Result<Outcome, String> {
         let risky = steps.iter().any(|s| s.1.confirm().is_some());
@@ -621,7 +655,7 @@ impl Agent {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
                     Ok(Outcome::Show(m, _) | Outcome::Offer(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::Tune(_) | Next::Hush | Next::Ping(_) | Next::Link(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::Tune(_) | Next::Hush | Next::Ping(_) | Next::Link(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_) | Next::Launch(..) | Next::Handoff | Next::Ring | Next::Auto(_)), _)) => {
                         later.push(n);
                         continue;
                     }
@@ -788,6 +822,10 @@ impl Agent {
             }
         }
         match apps::look_up(&name).await {
+            // Pages made for a large screen are better here than an app made for a small one.
+            Found::One(app) if app.phone && !from_phone(source) && linkagent_core::daily::known(&name).is_some() => {
+                self.exec.visit(&name, linkagent_core::daily::known(&name).unwrap_or_default()).map(Outcome::Done)
+            }
             Found::One(app) => self.start(&app, source),
             Found::Many(l) => Ok(Outcome::Ask(format!("Which one do you mean by \"{name}\"?"), l, Then::Open(name))),
             Found::None => match linkagent_core::daily::site(&name) {

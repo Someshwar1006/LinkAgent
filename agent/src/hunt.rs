@@ -56,8 +56,10 @@ fn boring(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "target" | "__pycache__" | "venv" | "env" | "site-packages" | "build" | "dist" | "vendor")
 }
 
-fn sorted(mut l: Vec<(i32, Thing)>, newest: bool) -> Vec<Thing> {
-    if newest {
+fn sorted(mut l: Vec<(i32, Thing)>, q: &Query) -> Vec<Thing> {
+    if q.biggest {
+        l.sort_by_key(|(_, t)| std::cmp::Reverse(t.size));
+    } else if q.newest {
         l.sort_by_key(|(_, t)| -t.at);
     } else {
         l.sort_by_key(|(n, t)| (-n, -t.at));
@@ -103,7 +105,7 @@ pub fn laptop(home: &Path, data: &Path, q: &Query) -> Vec<Thing> {
             }
         }
     }
-    sorted(hits, q.newest)
+    sorted(hits, q)
 }
 
 /// Out of the phone's list of files: time, size and path in each line.
@@ -119,7 +121,7 @@ fn listed(text: &str, q: &Query) -> Vec<Thing> {
         let n = q.score(path, at)?;
         Some((n, Thing { name: path.rsplit('/').next()?.to_string(), size, at, place: Place::Phone(path.into()) }))
     };
-    sorted(text.lines().filter_map(one).collect(), q.newest)
+    sorted(text.lines().filter_map(one).collect(), q)
 }
 
 /// On the phone, over its debugging service, which only lets this laptop's key in.
@@ -195,6 +197,8 @@ mod tests {
         assert_eq!(names("my cv"), ["My Resume 2026.pdf"]);
         assert_eq!(names("the camera logs I downloaded today"), ["camera_front.log"]);
         assert!(names("the camera logs I downloaded last week").is_empty());
+        std::fs::write(d.join("Documents/film notes.txt"), "a longer one").unwrap();
+        assert_eq!(names("biggest file")[0], "film notes.txt");
         let (s, p) = folder(&d, "downloads", &Zoned::now()).unwrap();
         assert!(s.starts_with("Downloads has 1 file and 1 folder.\n\u{2022} camera.txt") && p.ends_with("Downloads"), "{s}");
         assert!(folder(&d, "../etc", &Zoned::now()).is_err());

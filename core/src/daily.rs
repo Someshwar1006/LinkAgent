@@ -271,10 +271,16 @@ pub fn escape(s: &str) -> String {
 }
 
 /// The address of a page that was called by its name, or that was written out.
+/// The page of a well-known service.
+pub fn known(name: &str) -> Option<&'static str> {
+    let low = name.to_lowercase();
+    SITES.iter().find(|s| s.0 == low).map(|s| s.1)
+}
+
 pub fn site(name: &str) -> Option<String> {
     let low = name.to_lowercase();
-    if let Some(s) = SITES.iter().find(|s| s.0 == low) {
-        return Some(s.1.into());
+    if let Some(s) = known(name) {
+        return Some(s.into());
     }
     let host = low.split('/').next().unwrap_or_default();
     let parts: Vec<&str> = host.split('.').collect();

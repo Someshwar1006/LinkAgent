@@ -260,7 +260,7 @@ pub(crate) fn find(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Query> {
     if q.empty() || q.words.len() > 5 {
         return None;
     }
-    let web = t.iter().any(|w| matches!(*w, "near" | "nearby" | "recipe" | "restaurant" | "restaurants" | "cheap" | "best" | "how" | "online" | "google" | "youtube" | "flight" | "flights" | "hotel" | "hotels" | "price" | "out"));
+    let web = t.iter().any(|w| matches!(*w, "near" | "nearby" | "recipe" | "restaurant" | "restaurants" | "cheap" | "best" | "how" | "online" | "google" | "youtube" | "flight" | "flights" | "hotel" | "hotels" | "price" | "out" | "commit" | "commits" | "commited" | "committed" | "branch" | "meaning" | "difference"));
     if web {
         return None;
     }

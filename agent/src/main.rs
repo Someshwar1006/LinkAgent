@@ -23,6 +23,7 @@ mod devices;
 mod exec;
 mod files;
 mod games;
+mod hands;
 mod hunt;
 mod inbox;
 mod jobs;

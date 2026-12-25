@@ -6,6 +6,8 @@ Flickable {
     id: page
     property var link
     readonly property var l: link.laptop
+    readonly property var players: l.players ?? []
+    readonly property var loud: players.filter(p => p.volume != null)
     contentHeight: col.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
@@ -20,24 +22,14 @@ Flickable {
         y: 20
         width: page.width - 44
         spacing: 26
-        Rectangle {
+        // Every program that plays or could go on, the one that plays first.
+        Column {
             width: parent.width
-            height: 92
-            radius: 22
-            color: Style.card
-            visible: !!page.l.song
-            Column {
-                anchors { left: parent.left; leftMargin: 18; right: keys.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
-                Say { width: parent.width; text: page.l.song ?? ""; font.weight: Font.DemiBold; maximumLineCount: 2; elide: Text.ElideRight; lineHeight: 1.15 }
-                Say { text: page.l.playing ? "Playing on the laptop" : "Paused"; color: Style.dim; font.pixelSize: 13 }
-            }
-            Row {
-                id: keys
-                anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
-                spacing: 6
-                Press { hint: "Previous"; icon: "M16 5v12L7 11ZM6 5v12"; radius: 22; onPressed: page.link.run("previous song") }
-                Press { hint: page.l.playing ? "Pause" : "Play"; icon: page.l.playing ? "M8 5v12M14 5v12" : "M7 4.500v13l10-6.500Z"; radius: 22; strong: true; onPressed: page.link.run(page.l.playing ? "pause" : "play") }
-                Press { hint: "Next"; icon: "M6 5v12l9-6ZM16 5v12"; radius: 22; onPressed: page.link.run("next song") }
+            spacing: 8
+            visible: page.players.length > 0
+            Repeater {
+                model: page.players.length
+                Playing { required property int index; width: parent.width; p: page.players[index] ?? ({}); big: index === 0; onWanted: what => page.link.run(what) }
             }
         }
         Rectangle {
@@ -71,15 +63,24 @@ Flickable {
                 delegate: Photo {}
             }
         }
-        Slider {
-            id: vol
+        Column {
             width: parent.width
-            name: "Volume"
-            sub: page.l.muted ? "muted" : ""
-            dim: page.l.muted === true
-            known: page.l.volume != null
-            icon: "M3 8.500v5h3.500L11 17.500v-13L6.500 8.500ZM14 8a4.500 4.500 0 0 1 0 6M16.500 5.500a8 8 0 0 1 0 11"
-            onWanted: (v, last) => page.link.run("volume " + v)
+            spacing: 10
+            Slider {
+                id: vol
+                width: parent.width
+                name: "Volume"
+                sub: page.l.muted ? "muted" : page.loud.length ? "of everything" : ""
+                dim: page.l.muted === true
+                known: page.l.volume != null
+                icon: "M3 8.500v5h3.500L11 17.500v-13L6.500 8.500ZM14 8a4.500 4.500 0 0 1 0 6M16.500 5.500a8 8 0 0 1 0 11"
+                onWanted: (v, last) => page.link.run("volume " + v)
+            }
+            // And of each program by itself.
+            Repeater {
+                model: page.loud.length
+                Level { required property int index; width: parent.width; p: page.loud[index] ?? ({}); onWanted: what => page.link.run(what) }
+            }
         }
         Slider {
             id: bright

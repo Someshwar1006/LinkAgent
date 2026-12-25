@@ -95,6 +95,8 @@ pub enum Msg {
     Moved,
     /// The phones that Android's debugging service reaches now.
     Adb(Vec<String>),
+    /// How much each app on the phone is used.
+    Used(HashMap<String, u32>),
     /// The laptop goes to sleep, or is back.
     Sleep(bool),
     /// The Bluetooth door is open, at this address of the laptop. Empty when it is closed.

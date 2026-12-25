@@ -146,6 +146,15 @@ fn monitors(list: &str, used: &str) -> Vec<Screen> {
     out.into_iter().map(|s| s.1).collect()
 }
 
+fn height(list: &str, used: &str) -> Option<(f32, f32)> {
+    let all: serde_json::Value = serde_json::from_str(list).ok()?;
+    let on = || all["outputs"].as_array().into_iter().flatten().filter(|o| o["enabled"] == true);
+    let o = on().find(|o| o["name"] == used).or_else(|| on().next())?;
+    let side = if matches!(o["rotation"].as_i64(), Some(2 | 8)) { "width" } else { "height" };
+    let (px, scale) = (o["size"][side].as_f64()? as f32, o["scale"].as_f64()? as f32);
+    (px > 0.0 && scale > 0.0).then_some((px, scale))
+}
+
 impl Exec {
     /// `change` is a percentage, relative or not.
     pub async fn brightness(&self, change: Option<(i32, bool)>) -> Res<String> {
@@ -275,8 +284,8 @@ impl Exec {
         Ok("Copied to the laptop's clipboard".into())
     }
 
-    /// Where each monitor is in a picture of all of them, the one in use first. Nothing if there is only one.
-    async fn screens(&self) -> Vec<Screen> {
+    /// What kscreen-doctor says about the monitors, and the name of the one in use.
+    async fn outputs(&self) -> (String, String) {
         let mut c = std::process::Command::new("kscreen-doctor");
         c.arg("-j").stdin(Stdio::null()).stderr(Stdio::null());
         user_env(&mut c);
@@ -287,7 +296,31 @@ impl Exec {
         };
         let (list, used) = tokio::join!(list, used);
         let list = list.ok().and_then(Result::ok).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        monitors(&list, &used.unwrap_or_default())
+        (list, used.unwrap_or_default())
+    }
+
+    /// Where each monitor is in a picture of all of them, the one in use first. Nothing if there is only one.
+    async fn screens(&self) -> Vec<Screen> {
+        let (list, used) = self.outputs().await;
+        monitors(&list, &used)
+    }
+
+    /// How many pixels high the monitor in use is, and how much larger everything is drawn there.
+    pub async fn height(&self) -> Option<(f32, f32)> {
+        let (list, used) = self.outputs().await;
+        height(&list, &used)
+    }
+
+    /// Brings the window with this title to the front, the way KDE's search does it.
+    pub async fn front(&self, title: &str) -> bool {
+        type Found = Vec<(String, String, String, i32, f64, HashMap<String, zbus::zvariant::OwnedValue>)>;
+        let go = async {
+            let (bus, at, who) = (self.bus().await.ok()?, "/WindowsRunner", Some("org.kde.krunner1"));
+            let m = bus.call_method(Some("org.kde.KWin"), at, who, "Match", &title).await.ok()?;
+            let id = m.body().deserialize::<Found>().ok()?.into_iter().find(|w| w.1 == title)?.0;
+            bus.call_method(Some("org.kde.KWin"), at, who, "Run", &(id, "")).await.ok()
+        };
+        tokio::time::timeout(Duration::from_secs(2), go).await.is_ok_and(|r| r.is_some())
     }
 
     /// A picture of the screen for somebody who is looking right now. Those before the last one are of no use any more.
@@ -383,6 +416,7 @@ mod tests {
         assert!((m[0].x - 0.496).abs() < 0.001 && (m[0].w - 0.504).abs() < 0.001 && m[0].h == 1.0, "{m:?}");
         assert!(m[1].x == 0.0 && (m[1].w - 0.496).abs() < 0.001 && (m[1].h - 0.984).abs() < 0.001, "{m:?}");
         assert_eq!(monitors(l, "eDP-1")[0].name, "Laptop");
+        assert_eq!((height(l, "DP-3"), height("", "")), (Some((768.0, 0.7)), None));
         assert!(monitors("", "").is_empty() && monitors(r#"{"outputs":[]}"#, "").is_empty());
         assert_eq!((live("live-1798182658123.jpg"), live("live-../x.jpg"), live("2026-12-25_13-16-25.jpg")), (Some(1798182658123), None, None));
     }

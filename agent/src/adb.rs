@@ -84,6 +84,14 @@ pub async fn shell(serial: &str, command: &str) -> Option<String> {
     timeout(Duration::from_secs(8), go).await.ok()?.ok()
 }
 
+/// How much each app on the phone is used. Android counts that anyway: only names of apps, with two numbers for each.
+pub async fn used(serial: String, tx: mpsc::Sender<Msg>) {
+    const ASK: &str = "dumpsys usagestats 2>/dev/null | sed -n '/In-memory monthly stats/,/ChooserCounts/p' | grep -oE 'package=[^ ]+|totalTimeUsed=\"[^\"]*\"|appLaunchCount=[0-9]+'";
+    if let Some(t) = shell(&serial, ASK).await {
+        let _ = tx.send(Msg::Used(crate::mirror::parse_used(&t))).await;
+    }
+}
+
 /// Lets a phone on the cable reach this laptop as if the program ran on the phone itself.
 pub async fn reverse(serial: &str, port: u16) -> bool {
     let go = async {

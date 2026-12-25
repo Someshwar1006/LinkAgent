@@ -15,6 +15,27 @@ const MAX_ICON: usize = 60_000;
 /// All files that belong into the user's menu start with this, so that they can be found and removed again.
 const MARK: &str = "linkagent-";
 
+const USUAL: [&str; 18] = [
+    "com.whatsapp",
+    "com.instagram.android",
+    "com.google.android.youtube",
+    "com.samsung.android.dialer",
+    "com.google.android.dialer",
+    "com.samsung.android.messaging",
+    "com.google.android.apps.messaging",
+    "com.sec.android.gallery3d",
+    "com.google.android.apps.photos",
+    "com.android.chrome",
+    "com.google.android.gm",
+    "com.spotify.music",
+    "com.google.android.apps.maps",
+    "org.telegram.messenger",
+    "com.snapchat.android",
+    "com.facebook.katana",
+    "com.twitter.android",
+    "com.sec.android.app.camera",
+];
+
 /// A notification of the phone that is on the laptop's screen.
 pub struct Note {
     /// Its number on this desktop.
@@ -137,13 +158,39 @@ impl PhoneApps {
         known(&self.root).into_iter().find(|a| a.package == package).map(|a| a.name)
     }
 
-    /// For the widget: package, name and the path of the icon.
+    /// For the widget: package, name and the path of the icon. The most used ones first, and those have a "used".
     pub fn list(&self) -> String {
-        let one = |a: Known| {
-            let icon = self.icon(&a.package);
-            serde_json::json!({"package": a.package, "name": a.name, "icon": icon})
+        let dir = self.root.join("data/phone");
+        let (phone, here) = (counts(&dir.join("used.json")), counts(&dir.join("opened.json")));
+        let used = |p: &str| {
+            let n = phone.get(p).copied().unwrap_or(0).saturating_add(here.get(p).copied().unwrap_or(0).saturating_mul(40));
+            // Nothing is known yet: then the ones that most people use.
+            let usual = || USUAL.iter().rev().position(|u| *u == p).map_or(0, |i| i as u32 + 1);
+            if phone.is_empty() && n == 0 { usual() } else { n }
         };
-        serde_json::Value::Array(known(&self.root).into_iter().map(one).collect()).to_string()
+        let mut l: Vec<(u32, Known)> = known(&self.root).into_iter().map(|a| (used(&a.package), a)).collect();
+        l.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+        let one = |(n, a): (u32, Known)| {
+            let icon = self.icon(&a.package);
+            serde_json::json!({"package": a.package, "name": a.name, "icon": icon, "used": n})
+        };
+        serde_json::Value::Array(l.into_iter().map(one).collect()).to_string()
+    }
+
+    /// Whether any phone has told its apps.
+    pub fn any(&self) -> bool {
+        apps_file(&self.root).is_file()
+    }
+
+    /// Android's own count. Says whether that changed anything.
+    pub fn count(&self, used: &HashMap<String, u32>) -> bool {
+        let p = self.root.join("data/phone/used.json");
+        if used.is_empty() || counts(&p) == *used {
+            return false;
+        }
+        // In order, so that the same numbers are the same file.
+        let l: std::collections::BTreeMap<_, _> = used.iter().collect();
+        write(&p, &serde_json::to_string(&l).unwrap_or_default()).map_err(|e| eprintln!("used apps: {e}")).is_ok()
     }
 
     /// Takes part of the list. Returns how many apps there are once it is complete.
@@ -256,9 +303,24 @@ fn phone(root: &Path) -> Res<String> {
     })
 }
 
-/// How scrcpy shows one app in a window of its own, on a screen that exists only for it.
-fn window(serial: &str, package: &str, name: &str, quiet: bool) -> Vec<String> {
-    let mut a: Vec<String> = ["--new-display", "--flex-display", "--keep-active", "--no-vd-destroy-content"].map(Into::into).to_vec();
+/// How large the window of a phone app is in pixels, and how dense: the shape of a phone, as tall as the monitor in use has
+/// room for. Made larger or put on the full screen, the same density makes it a tablet, and the app shows its tablet form.
+fn shape(monitor: Option<(f32, f32)>) -> (u32, u32, u32) {
+    let (px, scale) = monitor.unwrap_or((1080.0, 1.0));
+    // scrcpy keeps 96 pixels free, and would squeeze a window that is taller.
+    let high = (930.0 * scale).min(px - 100.0).max(320.0);
+    let wide = high * 9.0 / 19.0;
+    let even = |n: f32| (n / 2.0).round() as u32 * 2;
+    // Phones are around 390 of Android's units wide.
+    (even(wide), even(high), (wide * 160.0 / 391.0).round() as u32)
+}
+
+/// How scrcpy shows one app in a window of its own, on a screen that exists only for it. The phone's own screen is dark
+/// meanwhile, and stays so afterwards.
+fn window(serial: &str, package: &str, name: &str, quiet: bool, (wide, high, dpi): (u32, u32, u32)) -> Vec<String> {
+    let mut a = vec![format!("--new-display={wide}x{high}/{dpi}")];
+    let same = ["--flex-display", "--keep-active", "--turn-screen-off", "--no-cleanup", "--no-vd-destroy-content", "--display-ime-policy=hide"];
+    a.extend(same.map(String::from));
     a.push(format!("--serial={serial}"));
     a.push(format!("--start-app={package}"));
     a.push(format!("--window-title={name}"));
@@ -269,9 +331,76 @@ fn window(serial: &str, package: &str, name: &str, quiet: bool) -> Vec<String> {
     a
 }
 
-fn running(program: &str) -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| c.trim() == program))
+/// The arguments of every scrcpy that runs.
+fn windows() -> Vec<Vec<String>> {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let one = |p: PathBuf| {
+        let ours = std::fs::read_to_string(p.join("comm")).is_ok_and(|c| c.trim() == "scrcpy");
+        let all = ours.then(|| std::fs::read(p.join("cmdline")).ok()).flatten()?;
+        Some(all.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+    };
+    dir.flatten().filter_map(|p| one(p.path())).collect()
+}
+
+/// Whether the phone shows its lock screen.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Lock {
+    Open,
+    /// Anybody gets past it, or the phone trusts its surroundings right now.
+    Trusted,
+    /// Only its owner does.
+    Owner,
+}
+
+fn parse_lock(text: &str) -> Lock {
+    if !text.contains("isKeyguardShowing=true") {
+        Lock::Open
+    } else if text.lines().any(|l| l.contains("(current)") && l.contains("deviceLocked=1")) {
+        Lock::Owner
+    } else {
+        Lock::Trusted
+    }
+}
+
+fn lock(serial: &str) -> Res<Lock> {
+    let ask = "dumpsys window 2>/dev/null | grep isKeyguardShowing; dumpsys trust 2>/dev/null | grep deviceLocked";
+    adb(&["-s", serial, "shell", ask]).map(|t| parse_lock(&t))
+}
+
+/// Android shows no app while the phone is locked. So its lock screen goes away first: by itself if the phone allows that,
+/// or as soon as its owner touches the fingerprint sensor or enters the code on the phone.
+fn unlock(serial: &str, name: &str) -> Res<()> {
+    let state = lock(serial)?;
+    if state == Lock::Open {
+        return Ok(());
+    }
+    adb(&["-s", serial, "shell", "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"])?;
+    let note = (state == Lock::Owner).then(|| {
+        let text = format!("Your phone is locked. Unlock it, and {name} opens here by itself. Then you can put the phone away again.");
+        let shown = crate::block_on(async { Exec::new(false).notify("Unlock your phone", &text, &[], true).await });
+        shown.ok().and_then(Result::ok)
+    });
+    let until = Instant::now() + Duration::from_secs(if state == Lock::Owner { 90 } else { 5 });
+    let mut now = state;
+    while now != Lock::Open && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(500));
+        now = lock(serial)?;
+    }
+    if let Some(id) = note.flatten() {
+        let _ = crate::block_on(async { Exec::new(false).close(id).await });
+    }
+    match now {
+        Lock::Open => Ok(()),
+        _ => Err(format!("Your phone stayed locked, so {name} was not opened. Android shows no apps before you unlock it.")),
+    }
+}
+
+/// After the last window the phone goes to sleep, which locks it. Not if somebody has switched its screen on meanwhile.
+fn rest(serial: &str) {
+    if windows().is_empty() {
+        let dark = "dumpsys SurfaceFlinger 2>/dev/null | grep -qiE 'powerMode=(Off|0)' && input keyevent KEYCODE_SLEEP";
+        let _ = adb(&["-s", serial, "shell", dark]);
+    }
 }
 
 /// The address of the phone among those that Android's wireless debugging announces on this network.
@@ -329,13 +458,60 @@ pub fn open_app(root: &Path, package: &str) -> Res<()> {
     }
     let name = known(root).into_iter().find(|a| a.package == package).map_or(package.to_string(), |a| a.name);
     if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
-        println!("[dry run] scrcpy {}", window("SERIAL", package, &name, false).join(" "));
+        println!("[dry run] scrcpy {}", window("SERIAL", package, &name, false, shape(None)).join(" "));
+        return Ok(());
+    }
+    // An app can only be in one window, so one that is open already comes to the front.
+    let start = format!("--start-app={package}");
+    if windows().iter().any(|w| w.contains(&start)) && crate::block_on(async { Exec::new(false).front(&name).await }).unwrap_or(false) {
         return Ok(());
     }
     let serial = phone(root)?;
+    unlock(&serial, &name)?;
+    opened(root, package);
+    let monitor = crate::block_on(async { Exec::new(false).height().await }).ok().flatten();
     let mut c = Command::new("scrcpy");
-    c.args(window(&serial, package, &name, running("scrcpy")));
-    show(c, &format!("{MARK}{package}"), &name)
+    c.args(window(&serial, package, &name, !windows().is_empty(), shape(monitor)));
+    let r = show(c, &format!("{MARK}{package}"), &name);
+    rest(&serial);
+    r
+}
+
+fn counts(p: &Path) -> HashMap<String, u32> {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Counts what is opened on the laptop, so that it comes first in the list there.
+fn opened(root: &Path, package: &str) {
+    let p = root.join("data/phone/opened.json");
+    let mut all = counts(&p);
+    *all.entry(package.into()).or_default() += 1;
+    if let Err(e) = write(&p, &serde_json::to_string(&all).unwrap_or_default()) {
+        eprintln!("opened apps: {e}");
+    }
+}
+
+/// How much each app is used, from what Android counts itself: a line with the app, one with the time, one with how often.
+pub fn parse_used(text: &str) -> HashMap<String, u32> {
+    let mut all: HashMap<String, u32> = HashMap::new();
+    let mut app = "";
+    for l in text.lines() {
+        let add = if let Some(p) = l.strip_prefix("package=") {
+            app = p.trim();
+            0
+        } else if let Some(t) = l.strip_prefix("totalTimeUsed=") {
+            // 1:02:03 or 02:03. Whole days of one app say no more than ten hours do.
+            t.trim().trim_matches('"').split(':').fold(0u32, |s, n| s.saturating_mul(60).saturating_add(n.parse().unwrap_or(0))).min(36_000) / 60
+        } else if let Some(n) = l.strip_prefix("appLaunchCount=") {
+            n.trim().parse::<u32>().unwrap_or(0).min(1000) * 4
+        } else {
+            0
+        };
+        if add > 0 && package_ok(app) {
+            *all.entry(app.into()).or_default() += add;
+        }
+    }
+    all
 }
 
 /// Runs scrcpy until its window is closed. `id` ties the window to its entry in the menu, and so to its icon.
@@ -406,6 +582,51 @@ mod tests {
         assert_eq!(parse_devices(t).len(), 2);
         assert_eq!(parse_devices("List of devices attached\nR58M1234\tunauthorized\n"), [("R58M1234".into(), false)]);
         assert!(parse_devices("List of devices attached\n\n").is_empty());
+    }
+
+    #[test]
+    fn windows_have_the_shape_of_a_phone() {
+        assert_eq!(shape(None), (440, 930, 180));
+        assert_eq!(shape(Some((768.0, 0.7))), (308, 652, 126));
+        for m in [(1080.0, 1.0), (768.0, 0.7), (768.0, 1.0), (2160.0, 1.5), (1600.0, 1.25)] {
+            let (w, h, dpi) = shape(Some(m));
+            let (w, h, unit) = (w as f32, h as f32, 160.0 / dpi as f32);
+            assert!(h <= m.0 - 96.0 && (w / h - 9.0 / 19.0).abs() < 0.01, "{m:?}");
+            assert!((375.0..=410.0).contains(&(w * unit)), "a phone for the app: {}", w * unit);
+            // The whole monitor is a tablet: at least 600 of Android's units on its shorter side.
+            assert!(m.0 * unit >= 600.0, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn knows_a_locked_phone() {
+        let text = |shown: bool, locked: u8| format!("    isKeyguardShowing={shown}\n User \"Me\" (id=0, flags=0xc13) (current): trusted=0, trustManaged=1, deviceLocked={locked}, strongAuthRequired=0x0\n User \"Work\" (id=10, flags=0x30): trusted=0, deviceLocked=1\n");
+        assert_eq!(parse_lock(&text(true, 1)), Lock::Owner);
+        assert_eq!(parse_lock(&text(true, 0)), Lock::Trusted);
+        assert_eq!(parse_lock(&text(false, 0)), Lock::Open);
+        assert_eq!(parse_lock(""), Lock::Open);
+    }
+
+    #[test]
+    fn most_used_apps_first() {
+        let u = parse_used("package=com.a\ntotalTimeUsed=\"1:02:03\"\nappLaunchCount=2\npackage=com.b\ntotalTimeUsed=\"00:50\"\nappLaunchCount=0\npackage=com.c\ntotalTimeUsed=\"99:00:00\"\npackage=../x\nappLaunchCount=9\n");
+        assert_eq!(u, HashMap::from([("com.a".into(), 70), ("com.c".into(), 600)]));
+        let dir = std::env::temp_dir().join(format!("linkagent-test-{}-used", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = PhoneApps::new(&dir, true);
+        assert!(!p.any());
+        let app = |package: &str, name: &str| PhoneApp { package: package.into(), name: name.into(), icon: String::new() };
+        p.take(true, true, vec![app("com.a", "alpha"), app("com.b", "Beta"), app("com.c", "Gamma"), app("com.whatsapp", "WhatsApp")]).unwrap();
+        let names = |p: &PhoneApps| {
+            let l: serde_json::Value = serde_json::from_str(&p.list()).unwrap();
+            l.as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&p), ["WhatsApp", "alpha", "Beta", "Gamma"], "a guess to begin with");
+        assert!(p.count(&u) && !p.count(&u) && !p.count(&HashMap::new()));
+        assert_eq!(names(&p), ["Gamma", "alpha", "Beta", "WhatsApp"]);
+        (0..20).for_each(|_| opened(&dir, "com.b"));
+        assert_eq!(names(&p)[0], "Beta", "what is opened here counts more");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

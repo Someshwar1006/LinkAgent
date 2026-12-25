@@ -433,6 +433,9 @@ struct Phones {
     doors: Doors,
     /// The phones that Android's debugging service reaches, also while the app there is asleep.
     adb: Vec<String>,
+    /// When the phone was last asked how much each app is used. The number goes up when the list of apps changes.
+    counted: Option<Instant>,
+    apps_rev: u32,
     /// When a phone that is asleep was first woken, until it is heard.
     woken: HashMap<String, Instant>,
     /// There is something that phones should hear of even if they have to be woken for it.
@@ -794,6 +797,16 @@ impl Phones {
         }
     }
 
+    /// Asks the phone from time to time which apps are used the most.
+    fn count_apps(&mut self) {
+        const OLD: Duration = Duration::from_secs(3 * 3600);
+        let Some(serial) = self.adb.first() else { return };
+        if self.counted.is_none_or(|t| t.elapsed() > OLD) && self.apps.any() {
+            self.counted = Some(Instant::now());
+            tokio::task::spawn_local(crate::adb::used(serial.clone(), self.tx.clone()));
+        }
+    }
+
     /// Android's debugging service reaches other phones than before.
     fn ropes(&mut self, now: Vec<String>) {
         for s in now.iter().filter(|s| !self.adb.contains(s)) {
@@ -810,6 +823,7 @@ impl Phones {
             self.wake = true;
         }
         self.adb = now;
+        self.count_apps();
         self.chat.touch();
     }
 
@@ -1517,14 +1531,17 @@ impl Phones {
                     .collect();
                 let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);
                 let sound = sound.map(|r| serde_json::json!({"phone": r.device.name, "name": r.name, "out": r.out}));
-                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound});
+                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound, "apps": self.apps_rev});
                 let _ = back.send(all.to_string());
                 if since == 0 {
                     self.opened = Some(Instant::now());
                     self.glance();
                 }
             }
-            Wish::Apps(back) => drop(back.send(self.apps.list())),
+            Wish::Apps(back) => {
+                let _ = back.send(self.apps.list());
+                self.count_apps();
+            }
             Wish::App(package) => {
                 let app = App::new(self.apps.name(&package).unwrap_or_default(), vec![self.bin(), "app".into(), package]);
                 if app.name.is_empty() {
@@ -1656,6 +1673,8 @@ impl Phones {
             ToLaptop::Apps { id, first, last, list } => {
                 let r = self.apps.take(first, last, list);
                 if let Ok(Some(n)) = r {
+                    self.apps_rev += 1;
+                    self.chat.touch();
                     self.agent.log(&d.source(), "phone apps", true, &format!("{n} apps are in the menu under Phone"));
                 }
                 (id, r.map(|_| ()))
@@ -2074,6 +2093,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         knocked: None,
         doors,
         adb: Vec::new(),
+        counted: None,
+        apps_rev: 0,
         woken: HashMap::new(),
         wake: false,
         urgent: false,
@@ -2248,6 +2269,13 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                     }
                     Msg::Adb(l) => {
                         p.ropes(l);
+                        continue;
+                    }
+                    Msg::Used(l) => {
+                        if p.apps.count(&l) {
+                            p.apps_rev += 1;
+                            p.chat.touch();
+                        }
                         continue;
                     }
                     Msg::Sleep(down) => {

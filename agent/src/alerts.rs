@@ -2,6 +2,8 @@
 use linkagent_core::chat::Button;
 use std::path::{Path, PathBuf};
 
+/// Three hours, with a look every two minutes.
+const CALM: u32 = 90;
 const LOW: u8 = 15;
 const VERY_LOW: u8 = 6;
 /// Bytes that should stay free, or this part of a small disk.
@@ -16,6 +18,8 @@ pub struct Alerts {
     disk: bool,
     /// How many looks in a row found it too hot.
     hot: u32,
+    /// Looks until it may be told again. A long job heats and cools the laptop over and over.
+    calm: u32,
 }
 
 pub struct Alert {
@@ -49,7 +53,7 @@ pub fn hottest(sys: &Path) -> Option<i64> {
 
 impl Alerts {
     pub fn new(sys: &Path) -> Alerts {
-        Alerts { sys: sys.into(), battery: 100, disk: false, hot: 0 }
+        Alerts { sys: sys.into(), battery: 100, disk: false, hot: 0, calm: 0 }
     }
 
     pub fn look(&mut self, home: &Path) -> Vec<Alert> {
@@ -90,13 +94,18 @@ impl Alerts {
 
     fn heat(&mut self, now: Option<i64>) -> Option<Alert> {
         let now = now?;
+        self.calm = self.calm.saturating_sub(1);
         if now < HOT {
             self.hot = if now < HOT - 15_000 { 0 } else { self.hot };
             return None;
         }
         self.hot += 1;
+        if self.hot != 3 || self.calm > 0 {
+            return None;
+        }
+        self.calm = CALM;
         // Games reach this for a moment. Only when it stays.
-        (self.hot == 3).then(|| Alert {
+        Some(Alert {
             text: format!("The laptop has been very hot for some minutes: {} °C.", now / 1000),
             buttons: vec![button("What is running?", "what's running"), button("Sleep", "sleep")],
         })
@@ -122,6 +131,11 @@ mod tests {
 
         let mut said = |t| a.heat(Some(t)).is_some();
         assert_eq!([said(96_000), said(60_000), said(97_000), said(97_000), said(90_000), said(97_000), said(97_000)], [false, false, false, false, false, true, false]);
+        assert_eq!([said(60_000), said(97_000), said(97_000), said(97_000)], [false; 4]);
+        for _ in 0..CALM {
+            assert!(!said(60_000));
+        }
+        assert_eq!([said(97_000), said(97_000), said(97_000)], [false, false, true]);
         assert!(a.look(Path::new("/")).len() <= 1);
     }
 }

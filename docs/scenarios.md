@@ -31,7 +31,7 @@ against a relay on this machine.
 
 | Scenario | What was checked | Still open |
 |---|---|---|
-| Messages typed in a hurry | about 50 sentences in `messy.rs`, 35 others that must stay not understood, random letters, `messy_typing` | your own way of typing |
+| Messages typed in a hurry | about 80 sentences in `messy.rs`, 45 others that must stay not understood, random letters, `messy_typing` | your own way of typing |
 | Conversation, downloads, plans for after them | `agent/tests/chat.rs` | a real browser download |
 | Notifications, answers and codes | `notifications`, `buttons_on_a_real_bus` | real apps |
 | Phone apps in the menu | `apps_in_the_menu` | scrcpy with the Note10 |

@@ -28,7 +28,7 @@ fn button(label: &str, say: &str) -> Button {
 }
 
 /// Free and total bytes for the user.
-fn space(p: &Path) -> Option<(u64, u64)> {
+pub fn space(p: &Path) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
     // SAFETY: a valid path and a zeroed struct that the call fills in.
     let s = unsafe {

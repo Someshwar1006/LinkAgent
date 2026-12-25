@@ -13,7 +13,7 @@ const WORDS: &str = "brightness screenshot clipboard reminders reminder remind d
     dimmer darker loud bright dark increase decrease raise lower reduce turn switch power sleep suspend undo find where show \
     what which running memory using check status progress going when after keep awake answer reject decline hang call alarm \
     listen listening microphone webcam camera send routines help forget copy maximum shut down off set make change file \
-    how much long slow left on up me and take";
+    how much long slow left on up me and take doing the please";
 
 /// Only looked for in reminders, where names of people and things are not to be touched.
 const TIMES: &str = "minutes minute hours hour seconds tomorrow tonight today morning evening afternoon noon midnight every \
@@ -71,17 +71,17 @@ const SHORT: &[(&str, &str)] = &[
     ("snd", "sound"), ("audio", "sound"), ("max", "maximum"), ("pic", "picture"), ("wen", "when"), ("wn", "when"), ("aftr", "after"),
     ("opn", "open"), ("nxt", "next"), ("prev", "previous"), ("plz", "please"), ("lod", "loud"), ("lower", "down"), ("reduce", "down"),
     ("decrease", "down"), ("increase", "up"), ("raise", "up"), ("higher", "up"), ("half", "50"), ("haf", "50"), ("full", "100"), ("ful", "100"), ("ram", "memory"),
-    ("display", "screen"), ("monitor", "screen"), ("songs", "song"), ("dont", "don't"), ("thats", "that"), ("that's", "that"),
+    ("display", "screen"), ("monitor", "screen"), ("songs", "song"), ("dont", "don't"), ("y", "why"), ("lvl", "level"), ("sho", "show"), ("al", "all"), ("thats", "that"), ("that's", "that"),
 ];
 
 const SHORT_TIMES: &[(&str, &str)] = &[
-    ("tmrw", "tomorrow"), ("tmr", "tomorrow"), ("tmrow", "tomorrow"), ("tomo", "tomorrow"), ("tom", "tomorrow"), ("2moro", "tomorrow"),
+    ("tmrw", "tomorrow"), ("tmr", "tomorrow"), ("tmrow", "tomorrow"), ("tomo", "tomorrow"), ("2moro", "tomorrow"),
     ("2mrw", "tomorrow"), ("2morrow", "tomorrow"), ("tonite", "tonight"), ("2nite", "tonight"), ("tn", "tonight"), ("mrng", "morning"),
-    ("eve", "evening"), ("evry", "every"), ("wkday", "weekday"), ("an", "an"), ("hrs", "hours"), ("mints", "minutes"), ("mnts", "minutes"),
+    ("evry", "every"), ("wkday", "weekday"), ("hrs", "hours"), ("mints", "minutes"), ("mnts", "minutes"),
 ];
 
 /// Says nothing about what is wanted.
-const FILLER: &str = "u ur please pls plz plis yo hey hi hello bro bruh dude man lol lmao haha hehe xd ok okay oh um uh so just like kindly \
+const FILLER: &str = "u ur sm sum please pls plz plis yo hey hi hello bro bruh dude man lol lmao haha hehe xd ok okay oh um uh so just like kindly \
     quickly quick fast asap rn now can could would will you i im i'm want wanna need gotta the my your a an to it its it's by percent \
     of is are for this that some bit little lil thx thanks thank actually here linkagent me got going doing still all";
 
@@ -114,7 +114,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("less bright", "dimmer"), ("too dark", "brighter"), ("screen too dark", "brighter"), ("make brighter", "brighter"), ("make bright", "brighter"),
     ("screen brighter", "brighter"), ("make screen brighter", "brighter"), ("make screen bright", "brighter"), ("more bright", "brighter"),
     ("sound off", "mute"), ("turn off sound", "mute"), ("mute sound", "mute"), ("sound on", "unmute"), ("turn on sound", "unmute"), ("unmute sound", "unmute"),
-    ("battery left", "battery"), ("how much battery", "battery"), ("how much battery left", "battery"), ("battery how", "battery"),
+    ("charging", "battery"), ("battery left", "battery"), ("how much battery", "battery"), ("how much battery left", "battery"), ("battery how", "battery"),
     ("battery percentage", "battery"), ("what battery", "battery"), ("show battery", "battery"), ("check battery", "battery"), ("charge left", "battery"),
     ("show screen", "show my screen"), ("see screen", "show my screen"), ("what on screen", "show my screen"), ("screen picture", "show my screen"),
     ("send screen", "show my screen"), ("show what on screen", "show my screen"), ("check screen", "show my screen"),
@@ -147,6 +147,40 @@ const PHRASES: &[(&str, &str)] = &[
     ("what do", "help"), ("what help", "help"), ("undo", "undo"),
 ];
 
+/// Looser: one word of each group has to be there, and besides them only the words that follow. The first one that fits counts.
+const RULES: &[(&str, &str, &str)] = &[
+    ("shut|turn|switch|power when|after|once download|done|finished|complete", "down off done finished complete download over", "shut down when the download is done"),
+    ("sleep when|after|once download|done|finished|complete", "go put done finished complete download over", "sleep when the download is done"),
+    ("download", "how what which show check see status progress done finished complete yet when left long much far over at time remaining percentage any have do running", "downloads"),
+    ("space|disk|storage", "how much left free full on do have what show check space disk", "disk space"),
+    ("quieter make|more", "everything sound volume bit", "quieter"),
+    ("louder make|more", "everything sound volume bit", "louder"),
+    ("battery|charge|charging", "how what show check see much left percentage level status at remaining life do have", "battery"),
+    ("reminders", "what which show list check see any do have when next left", "reminders"),
+    ("screenshot|picture send|show|give|get", "screen take", "show my screen"),
+    ("screenshot|capture", "take get new screen shoot", "take a screenshot"),
+    ("screen show|see|send|what|check|give|picture", "on picture photo happening at view", "show my screen"),
+    ("running|open what|which|show|list|check", "app program things window do have on at", "what's running"),
+    ("memory what|who|which|why|show|check|how", "using use eating eat taking take hogging much full app program up", "what's running"),
+    ("slow why", "too very being running", "what's running"),
+    ("phone find|where|ring|lost|locate|lose", "at gone see can't cant make sound", "find my phone"),
+    ("phone mute|silence|silent", "make put on set mode", "mute my phone"),
+    ("call hang|reject|decline|cut|end", "up off phone", "reject the call"),
+    ("call|phone answer|pick|accept", "up call phone take", "answer the call"),
+    ("alarm stop|off|silence|dismiss|shut", "turn switch up phone ringing", "stop the alarm"),
+    ("song|music|video|playing next|skip|change", "play switch go", "next song"),
+    ("song|music|video previous|last|back", "play go one", "previous song"),
+    ("song|playing what|which|name", "title music called on", "what's playing"),
+    ("song|music|playing|video pause|stop|off", "turn switch shut", "pause"),
+    ("song|music|video play|start|on|resume|continue", "turn put again", "play"),
+    ("bright too", "screen", "dimmer"),
+    ("dark too", "screen", "brighter"),
+    ("dimmer|darker|dim screen|make|more", "make more screen", "dimmer"),
+    ("brighter screen|make|more", "make more screen", "brighter"),
+    ("keep|stay on|awake", "", "keep it on"),
+    ("camera|webcam phone|use|open|start", "as show on turn phone open", "webcam"),
+];
+
 /// Meant only for the laptop itself, not for something on it.
 const DEVICE: [&str; 2] = ["laptop", "computer"];
 const OPEN: [&str; 3] = ["open", "launch", "start"];
@@ -168,7 +202,11 @@ fn known() -> &'static Known {
     K.get_or_init(|| {
         let set = |l: &'static str| l.split_ascii_whitespace().collect::<HashSet<_>>();
         Known {
-            words: set(WORDS),
+            words: {
+                let phrases = PHRASES.iter().flat_map(|p| p.0.split(' '));
+                let rules = RULES.iter().flat_map(|r| r.0.split([' ', '|']).chain(r.1.split_ascii_whitespace()));
+                set(WORDS).into_iter().chain(phrases).chain(rules).filter(|w| w.len() > 1).collect()
+            },
             times: set(TIMES),
             plain: set(PLAIN),
             filler: set(FILLER),
@@ -243,7 +281,7 @@ pub fn close(typed: &str, want: &str) -> bool {
 }
 
 /// "plsss" as "pls".
-fn squash(w: &str) -> String {
+pub fn squash(w: &str) -> String {
     let mut out = String::new();
     for c in w.chars() {
         if !out.ends_with(c) {
@@ -311,6 +349,28 @@ fn cut_and_join(words: Vec<String>) -> Vec<String> {
     out
 }
 
+/// "trun of" is off, and "volum 2 60" means to 60.
+fn small_words(words: Vec<String>) -> Vec<String> {
+    let number = |w: Option<&String>| w.is_some_and(|w| w.parse::<u32>().is_ok());
+    let turns = |w: &String| ["turn", "switch", "power"].iter().any(|x| slip(w, x) <= 0.9);
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    for (i, w) in words.iter().enumerate() {
+        match w.as_str() {
+            "2" | "two" | "too" | "4" if i > 0 && number(words.get(i + 1)) => {}
+            "of" if out.last().is_some_and(turns) => out.push("off".into()),
+            _ => out.push(w.clone()),
+        }
+    }
+    out
+}
+
+/// Whether a reminder's text begins with a mistyped time, as in "tomorrow mornig to call".
+pub(crate) fn late_time(text: &str) -> bool {
+    let w = intent::clean(text.split_whitespace().next().unwrap_or_default());
+    let k = known();
+    !k.words.contains(w.as_str()) && !k.times.contains(w.as_str()) && w.len() > 3 && meant(&w, &k.times).len() > 1
+}
+
 /// One word for things that mean the same here.
 fn same(w: &str) -> &str {
     match w {
@@ -321,6 +381,12 @@ fn same(w: &str) -> &str {
         "launch" => "open",
         "reminder" => "reminders",
         "track" => "song",
+        "apps" | "application" | "applications" => "app",
+        "programs" | "programmes" => "program",
+        "windows" => "window",
+        "photo" | "image" | "pic" => "picture",
+        "percent" => "percentage",
+        "accept" => "answer",
         w => w,
     }
 }
@@ -348,8 +414,15 @@ fn phrase(words: &[&str], now: &Zoned) -> Option<(String, Action)> {
     let mine = bag(key.iter().copied());
     // "off" and "music" alone are too little to go by.
     let alone = |b: &str| matches!(b, "off" | "turn off" | "switch off" | "memory" | "music");
-    let hit = PHRASES.iter().zip(&known().bags).find(|((b, _), bag)| **bag == mine && (named || !alone(b)))?.0;
-    Some((hit.1.to_string(), proper(hit.1, now)?))
+    let exact = PHRASES.iter().zip(&known().bags).find(|((b, _), bag)| **bag == mine && (named || !alone(b))).map(|(p, _)| p.1);
+    let fits = |(groups, more, _): &&(&str, &str, &str)| {
+        let hits = |g: &str| mine.iter().any(|w| g.split('|').any(|x| x == *w));
+        let part = |w: &str| groups.split([' ', '|']).chain(more.split_ascii_whitespace()).any(|x| x == w);
+        groups.split(' ').all(hits) && mine.iter().all(|w| part(w))
+    };
+    // One word alone is a phrase or nothing.
+    let say = exact.or_else(|| RULES.iter().filter(|_| mine.len() > 1).find(fits).map(|r| r.2))?;
+    Some((say.to_string(), proper(say, now)?))
 }
 
 /// "opn spotfy pls", "spotfy opn"
@@ -390,10 +463,16 @@ fn remind(raw: &[&str], now: &Zoned) -> Option<(String, Action)> {
         .map(|w| if known().words.contains(w) { w.to_string() } else { meant(w, &known().times).swap_remove(0).0 })
         .collect();
     let second: Vec<&str> = best.iter().map(String::as_str).collect();
-    [first, second].iter().find_map(|t| match intent::remind(raw, t, now) {
-        Intent::Do(a @ Action::Remind { .. }) => Some((String::new(), a)),
+    let read = |t: &[&str]| match intent::remind(raw, t, now) {
+        Intent::Do(Action::Remind { when, text }) => Some((when, text)),
         _ => None,
-    })
+    };
+    let found = match read(&first) {
+        Some((when, text)) if late_time(&text) => read(&second).or(Some((when, text))),
+        None => read(&second),
+        found => found,
+    };
+    found.map(|(when, text)| (String::new(), Action::Remind { when, text }))
 }
 
 /// What a sentence that is no proper command was probably meant to be: how it is written, and what it does.
@@ -408,7 +487,8 @@ pub fn guess(input: &str, now: &Zoned) -> Option<(String, Action, f32)> {
     }
     let words: Vec<String> = raw.iter().map(|w| intent::clean(w)).filter(|w| !w.is_empty()).collect();
     let mut all: Vec<(Vec<String>, f32)> = vec![(Vec::new(), 0.0)];
-    for w in cut_and_join(words) {
+    let words = small_words(cut_and_join(words));
+    for w in words {
         let options = match short(&w, SHORT) {
             Some(s) => vec![(s.to_string(), 0.1)],
             None => meant(&w, &known().words),
@@ -427,9 +507,11 @@ pub fn guess(input: &str, now: &Zoned) -> Option<(String, Action, f32)> {
             return None;
         }
         let whole: Vec<&str> = l.iter().map(String::as_str).collect();
+        let bare: Vec<&str> = words.iter().copied().filter(|w| !DEVICE.contains(w) && *w != "screen").collect();
+        let set = bare.iter().any(|w| matches!(*w, "volume" | "brightness"));
         phrase(&words, now)
             .or_else(|| {
-                [&whole, &words].into_iter().find_map(|t| match intent::simple(t) {
+                [Some(&whole), Some(&words), set.then_some(&bare)].into_iter().flatten().find_map(|t| match intent::simple(t) {
                     Intent::Do(a) => Some((t.join(" "), a)),
                     _ => None,
                 })
@@ -493,9 +575,9 @@ mod tests {
             ("mtue my phone", "Phone(Mute)"),
             ("lokc teh laptop", "Lock"),
             ("lcok", "Lock"),
-            ("batery lvl", "unknown"),
+            ("batery lvl", "Battery"),
             ("how much battry left", "Battery"),
-            ("y is my laptop so slow", "unknown"),
+            ("y is my laptop so slow", "Running"),
             ("why is my lapto so slwo", "Running"),
             ("opn spotfy", r#"Open("spotfy")"#),
             ("spotfy opn pls", r#"Open("spotfy")"#),
@@ -509,7 +591,34 @@ mod tests {
             ("rmeind me tmrw 9am to pay rent", "21 09:00 | pay rent"),
             ("pls remindme in 1 huor to eat", "20 16:30 | eat"),
             ("remind me to call Sundar tomorow at 5pm", "21 17:00 | call Sundar"),
+            ("hwo is my downlaod doign", "Jobs"),
+            ("is teh dowmload finised", "Jobs"),
+            ("wat is the batery at", "Battery"),
+            ("batery percntage", "Battery"),
+            ("how mcuh charge lft", "Battery"),
+            ("send me a pic of my screen", "Screen"),
+            ("send me a screnshot", "Screen"),
+            ("ply sm music", "Media(Play)"),
+            ("scren brightnes ful", "BrightnessSet(100)"),
+            ("volum 2 60", "VolumeSet(60)"),
+            ("set volum too 70", "VolumeSet(70)"),
+            ("remind me tomorow mornig to cal the bnk", "21 09:00 | cal the bnk"),
+            ("remnd me to cal tom at 5", "20 17:00 | cal tom"),
+            ("wat remindrs do i hav", "ListReminders"),
+            ("cancl al remindrs", r#"CancelReminder("all")"#),
+            ("rign my phoen", "Phone(Find)"),
+            ("cant find my phne", "Phone(Find)"),
+            ("hang teh cal up", "Phone(Reject)"),
+            ("wats eating my ram", "Running"),
+            ("wich apps r runing", "Running"),
+            ("stop the alrm", "Phone(Stop)"),
+            ("chnage the song", "Media(Next)"),
+            ("trun teh brigtness al the way up", "BrightnessSet(100)"),
+            ("make evrything quiter", "VolumeStep(-10)"),
+            ("is it chargng", "Battery"),
+            ("hw much space left on disk", "Disk"),
             // Nothing of this kind happens on a guess alone.
+            ("trun of the lapto wen dowmload is fnished", "maybe shut down when the download is done"),
             ("cancle teh donwload", r#"Job(Cancel, "")"#),
             ("cancle my dowmalods", "maybe cancel the download"),
             ("shtu down wen downlod is doen", "maybe shut down when the download is done"),
@@ -523,9 +632,11 @@ mod tests {
         let all = [
             "look", "clock", "find my keys", "stop the car", "lock the front door", "clean my screen", "turn off", "turn off the lights",
             "shut down the project", "restart firefox", "play chess", "send my clipboard to the laptop", "stop", "cancel", "keep", "off",
-            "how much is a car", "what is the weather", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
+            "the space station", "how much is a car", "what is the weather", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
             "call me when dinner is done", "shut down when I say so", "how are you", "good morning", "asdfghjkl", "lol", "?!", "",
             "is the sound of music a good movie", "buy a new battery for the car", "my laptop is old", "next week", "music theory",
+            "is my phone charging", "the battery of my car is dead", "don't pause the music", "what is running late", "how long is the song",
+            "who is calling", "picture of a cat", "turn on the lights", "she keeps on talking", "change my password",
         ];
         let bad: Vec<_> = all.iter().map(|s| (s, p(s))).filter(|(_, got)| got != "unknown").collect();
         assert!(bad.is_empty(), "{bad:#?}");

@@ -26,6 +26,8 @@ pub enum Action {
     BrightnessStep(i8),
     Media(Media),
     Battery,
+    /// How much room is left.
+    Disk,
     Running,
     Screenshot,
     ClipboardGet,
@@ -98,6 +100,7 @@ impl Action {
                 | BrightnessStep(_)
                 | Media(_)
                 | Battery
+                | Disk
                 | Running
                 | Jobs
                 | Watch(_)
@@ -126,6 +129,7 @@ impl Action {
             BrightnessGet | BrightnessSet(_) | BrightnessStep(_) => "Setting the brightness",
             Media(_) => "Asking the music player",
             Battery => "Looking at the battery",
+            Disk => "Looking at the disk",
             Running => "Looking at running programs",
             Screenshot | Screen => "Taking a picture of the screen",
             SendFile(_) => "Looking for the file",
@@ -168,8 +172,15 @@ const MAX: usize = 2000;
 /// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
 pub fn understand(input: &str, now: &Zoned) -> Intent {
     let strict = parse(input, now);
-    if !matches!(strict, Intent::Unknown | Intent::Ask(_)) {
-        return strict;
+    match &strict {
+        Intent::Unknown | Intent::Ask(_) => {}
+        Intent::Do(Action::Remind { text, .. }) if crate::messy::late_time(text) => {
+            return match crate::messy::guess(input, now) {
+                Some((_, Action::Remind { when, text: rest }, _)) if rest.len() < text.len() => Intent::Do(Action::Remind { when, text: rest }),
+                _ => strict,
+            };
+        }
+        _ => return strict,
     }
     match crate::messy::guess(input, now) {
         Some((_, a, off)) if a.fine_as_a_guess() && off <= 5.0 => Intent::Do(a),
@@ -411,6 +422,7 @@ pub(crate) fn simple(t: &[&str]) -> Intent {
                 core[1..].iter().copied().filter(|w| !matches!(*w, "reminder" | "reminders" | "about" | "for")).collect();
             return match rest.as_slice() {
                 [] => ask("Cancel which reminder? Use its id, some of its words, or \"all\"."),
+                ["al" | "every" | "everything"] => Intent::Do(Action::CancelReminder("all".into())),
                 r => Intent::Do(Action::CancelReminder(r.join(" "))),
             };
         }
@@ -453,6 +465,10 @@ fn whole(t: &[&str]) -> Option<Action> {
     if let ["send", rest @ .., "phone"] | ["send", rest @ .., "me"] | ["send", "file", rest @ ..] | ["send", "me", rest @ ..] = t
     {
         let name: Vec<&str> = rest.iter().copied().filter(|w| *w != "file").collect();
+        let picture = |w: &&str| matches!(*w, "screen" | "screenshot" | "screnshot" | "pic" | "picture" | "photo" | "image" | "of" | "laptop");
+        if name.iter().any(|w| matches!(*w, "screen" | "screenshot" | "screnshot")) && name.iter().all(picture) {
+            return Some(Action::Screen);
+        }
         if !name.is_empty() && !name.contains(&"clipboard") {
             return Some(Action::SendFile(name.join(" ")));
         }
@@ -463,6 +479,7 @@ fn whole(t: &[&str]) -> Option<Action> {
         ["shutdown"] | ["shut", "down"] | ["power", "off"] => Action::Power(Power::Shutdown),
         ["turn", "off"] | ["switch", "off"] if named => Action::Power(Power::Shutdown),
         ["reboot" | "restart"] => Action::Power(Power::Restart),
+        ["disk"] | ["storage"] | ["disk" | "free", "space"] | ["free", "disk", "space"] => Action::Disk,
         ["battery"] | ["battery", "status" | "level"] | ["how", "much", "battery"] => Action::Battery,
         ["screenshot"] | ["take", "screenshot"] => Action::Screenshot,
         ["show", "screen"] | ["show", "me", "screen"] | ["what's" | "whats", "on", "screen"] | ["screen"] => Action::Screen,
@@ -506,12 +523,15 @@ fn volume(t: &[&str]) -> Intent {
     if !t.contains(&"volume") {
         return Intent::Unknown;
     }
-    let (mut dir, mut num, mut set) = (0i8, None, false);
+    let (mut dir, mut num, mut set, mut far) = (0i8, None, false, false);
     for w in t {
         match *w {
             "volume" | "turn" | "at" | "what's" | "what" | "is" | "get" => {}
             "set" => set = true,
             "max" | "maximum" | "full" => num = Some(100),
+            // "all the way up"
+            "all" => {}
+            "way" => far = true,
             "mute" => return Intent::Do(Action::Mute(Some(true))),
             "unmute" => return Intent::Do(Action::Mute(Some(false))),
             w if up(w) => dir = 1,
@@ -521,6 +541,10 @@ fn volume(t: &[&str]) -> Intent {
                 _ => return Intent::Unknown,
             },
         }
+    }
+    if far && num.is_none() && dir != 0 {
+        num = Some(if dir > 0 { 100 } else { 0 });
+        dir = 0;
     }
     match (dir, num) {
         (_, Some(n)) if n > 100 => ask("Volume goes from 0 to 100."),

@@ -44,7 +44,7 @@ The first build downloads Rust (about 0.9 GB) into `.toolchain/`. Then:
 | `"volume up"`, `"volume 40"`, `"mute"` | sound |
 | `"brightness 60"`, `"dimmer"` | screen brightness |
 | `"pause"`, `"next song"`, `"what's playing"` | the music or video player |
-| `"battery"`, `"what's running"` | tells you |
+| `"battery"`, `"disk space"`, `"what's running"` | tells you |
 | `"take a screenshot"` | saves it in `data/screenshots/` |
 | `"send my clipboard to my phone"` | copies the laptop's clipboard to the phone |
 | `"send trip plan to my phone"` | finds the file in your folders and asks before sending |

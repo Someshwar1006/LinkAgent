@@ -142,7 +142,22 @@ pub fn installed() -> Vec<App> {
 }
 
 /// Everything installed, and Lutris only if nothing else matches, because asking it is slow.
+/// How people call some apps.
+fn nickname(query: &str) -> Option<&'static str> {
+    Some(match query.to_lowercase().as_str() {
+        "yt" => "youtube",
+        "yt music" => "youtube music",
+        "insta" | "ig" => "instagram",
+        "wa" => "whatsapp",
+        "fb" => "facebook",
+        "gmaps" => "maps",
+        "vscode" | "vs code" => "visual studio code",
+        _ => return None,
+    })
+}
+
 pub async fn look_up(query: &str) -> Found {
+    let query = nickname(query).unwrap_or(query);
     match find(query, &installed()) {
         Found::None => find(query, &crate::games::lutris().await),
         f => f,

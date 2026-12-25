@@ -51,8 +51,8 @@ Rectangle {
         Row {
             id: tools
             anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
-            Press { plain: true; radius: 22; hint: "Find my phone"; icon: "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"; onPressed: chat.send("Find my phone") }
-            Press { plain: true; radius: 22; hint: "Send a file to the phone"; icon: "m18 10.500-7.300 7.300a4.400 4.400 0 0 1-6.200-6.200L12 4.100a3 3 0 0 1 4.200 4.200L8.900 15.600a1.500 1.500 0 0 1-2.100-2.100l6.600-6.600"; onPressed: files.open() }
+            Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Find my phone"; icon: "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"; onPressed: chat.send("Find my phone") }
+            Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Send a file to the phone"; icon: "m18 10.500-7.300 7.300a4.400 4.400 0 0 1-6.200-6.200L12 4.100a3 3 0 0 1 4.200 4.200L8.900 15.600a1.500 1.500 0 0 1-2.100-2.100l6.600-6.600"; onPressed: files.open() }
             Press { plain: !chat.controls; radius: 22; hint: chat.controls ? "Back to the conversation" : "Volume, brightness and music"; icon: "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"; onPressed: chat.controls = !chat.controls }
         }
         Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }
@@ -141,7 +141,7 @@ Rectangle {
         model: {
             const l = []
             if (chat.link.running.length) l.push("What's downloading?", chat.link.after ? "Keep it on" : "Shut down when it's done")
-            l.push("Find my phone")
+            if (chat.phone) l.push("Find my phone")
             if (!chat.link.running.length) l.push("Show my screen")
             l.push("What can you do?", "Battery")
             return l

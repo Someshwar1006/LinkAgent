@@ -72,7 +72,8 @@ pub fn several(text: &str, now: &Zoned) -> Option<Vec<(String, Action)>> {
         Intent::Do(a) => Some(a),
         _ => None,
     });
-    l.ok().filter(|l| (2..=STEPS).contains(&l.len()))
+    // What is in the clipboard stays out of the log, which only works for a command of its own.
+    l.ok().filter(|l| (2..=STEPS).contains(&l.len()) && !l.iter().any(|s| s.1 == Action::ClipboardGet))
 }
 
 /// Cuts a sentence at "and" and commas so that `read` makes sense of each piece.
@@ -140,7 +141,8 @@ fn explains(text: &str) -> Option<(String, String)> {
 
 /// The routine that is meant by "movie mode", "strat moive mdoe" or "turn on movie mode".
 fn named<'a>(all: &'a All, t: &str) -> Option<&'a String> {
-    let starts = |w: &str| ["start", "run", "activate", "begin", "open"].iter().any(|s| *s == w || s.len() > 3 && messy::slip(w, s) <= 0.7);
+    let starts = |w: &str| ["start", "run", "activate", "begin", "open"].iter().any(|s| *s == w || s.len() > 3 && messy::slip(w, s) <= 0.95);
+    let t = t.strip_suffix(" on").unwrap_or(t);
     let rest = t.strip_prefix("turn on ").or(t.strip_prefix("go into ")).or(t.split_once(' ').filter(|(w, _)| starts(w)).map(|(_, r)| r));
     let asked = [Some(t), rest];
     let mut asked = asked.iter().flatten();
@@ -241,7 +243,7 @@ mod tests {
         assert_eq!(r.names(), ["Focus mode", "Good night", "Movie mode"]);
         let Some(Said::Run(n, s)) = say("start movie mode") else { panic!() };
         assert_eq!((n.as_str(), s.len(), &s[0].1), ("Movie mode", 3, &Action::BrightnessSet(35)));
-        for near in ["Movie mod!", "strat moive mdoe", "turn on movie mode", "gud night", "focs mode"] {
+        for near in ["Movie mod!", "strat moive mdoe", "turn on movie mode", "stat movei mode", "movie mod on", "gud night", "focs mode"] {
             assert!(matches!(say(near), Some(Said::Run(..))), "{near}");
         }
 
@@ -264,7 +266,7 @@ mod tests {
         use linkagent_core::intent::Media;
         assert_eq!(l("vol 40 n puase teh musci"), Some(vec![Action::VolumeSet(40), Action::Media(Media::Pause)]));
         assert_eq!(l("opn spotfy, brigtness 30 and lcok"), Some(vec![Action::Open("spotfy".into()), Action::BrightnessSet(30), Action::Lock]));
-        for one in ["open tom and jerry", "play music and chill", "volume 40", "salt and pepper", ""] {
+        for one in ["show my clipboard and lock", "open tom and jerry", "play music and chill", "volume 40", "salt and pepper", ""] {
             assert_eq!(l(one), None, "{one}");
         }
         assert!(matches!(say("delete the gym time routine"), Some(Said::Say(Ok(_)))));

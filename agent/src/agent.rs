@@ -179,6 +179,26 @@ enum Outcome {
     Show(String, Card),
 }
 
+/// A friendly word back, also without the AI.
+fn small_talk(text: &str) -> Option<&'static str> {
+    let low = text.to_lowercase();
+    let mut w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    w.retain(|w| !matches!(*w, "there" | "linkagent" | "bro" | "man" | "dude" | "so" | "very" | "much" | "lol" | "haha"));
+    let is = |w: &str, all: &[&str]| all.iter().any(|x| messy::close(w, x) || messy::squash(x) == messy::squash(w));
+    Some(match w.as_slice() {
+        [w] if is(w, &["hi", "hey", "heyy", "hello", "helo", "yo", "sup", "wassup", "whatsup", "hii", "hiya"]) => "Hey! What should I do?",
+        ["what's" | "whats" | "wats", "up"] => "Hey! What should I do?",
+        ["good", w] if is(w, &["morning", "afternoon", "evening"]) => "Hello! What should I do?",
+        [w, ..] if w.len() < 8 && is(w, &["thanks", "thank", "thx", "ty", "thnx", "tysm"]) => "Any time.",
+        ["how", "are", "you" | "u"] | ["how", "r", "u"] => "All good here. What should I do?",
+        ["who", "are", "you"] | ["who", "r", "u"] | ["what", "are", "you"] => {
+            "I'm LinkAgent. I look after this laptop and your phone. Ask \"what can you do\" for examples."
+        }
+        ["nice" | "cool" | "great" | "perfect" | "awesome" | "ok" | "okay" | "good"] => "Glad to help.",
+        _ => return None,
+    })
+}
+
 /// What the app's "Paired phones" screen sends, so a lost phone can be locked out from another one.
 /// Only an exact id counts, so no ordinary sentence can do this by accident.
 fn devices_command(text: &str) -> Option<Request> {
@@ -315,6 +335,7 @@ impl Agent {
             },
             Intent::Maybe(say, a) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
             Intent::Ask(q) => Err(q),
+            Intent::Unknown if small_talk(&input).is_some() => Ok(Outcome::Done(small_talk(&input).unwrap_or_default().into())),
             Intent::Unknown => match self.app_called(&input).await {
                 Some(app) => self.exec.open(&app).map(Outcome::Done),
                 None => self.ask_ai(&input, source, &now).await,
@@ -516,6 +537,11 @@ impl Agent {
     }
 
     async fn open(&self, name: String) -> Result<Outcome, String> {
+        // Works before the phone's apps are in the menu, where it has an entry too.
+        if ["phone camera", "webcam"].contains(&name.to_lowercase().as_str()) {
+            let bin = self.paths.root.join("linkagent").display().to_string();
+            return self.exec.open(&apps::App::new("Phone camera".into(), vec![bin, "webcam".into()])).map(Outcome::Done);
+        }
         if let Some(chosen) = self.choices().get(&name.to_lowercase()) {
             if let Some(app) = apps::named(chosen).await {
                 return self.exec.open(&app).map(Outcome::Done);
@@ -642,6 +668,11 @@ impl Agent {
             Action::BrightnessStep(n) => self.exec.brightness(Some((n.into(), true))).await,
             Action::Media(m) => self.exec.media(m).await,
             Action::Battery => desktop::battery(Path::new("/sys/class/power_supply")),
+            Action::Disk => {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or("/".into());
+                let (free, all) = crate::alerts::space(&home).ok_or("I cannot see how full the disk is.")?;
+                Ok(format!("{:.0} GB of {:.0} GB are free.", free as f64 / 1e9, all as f64 / 1e9))
+            }
             Action::Running => desktop::running(),
             Action::Screenshot => self.exec.screenshot(&self.paths.root, &now.strftime("%Y-%m-%d_%H-%M-%S").to_string()).await,
             Action::ClipboardGet => self.exec.clipboard().await,

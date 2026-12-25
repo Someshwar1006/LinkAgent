@@ -300,5 +300,7 @@ fn messy_typing() {
     assert!(out.contains("Did you mean \"shut down when the download is done\"?") && out.contains("Nothing was done"), "{out}");
     let out = tell("lcok n shutdwon");
     assert!(out.contains("Do all of this?\n1. lcok\n2. shutdwon") && out.contains("Nothing was done"), "{out}");
+    assert!(tell("use my fone as webcam").contains("open Phone camera"));
+    assert!(tell("heyy").contains("What should I do?") && tell("thx bro").contains("Any time"));
     assert!(tell("the weather is nice").contains("I don't know how to do that"));
 }

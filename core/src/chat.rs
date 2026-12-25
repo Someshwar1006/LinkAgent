@@ -26,7 +26,23 @@ pub enum Card {
     /// The jobs with these ids, live.
     Jobs { ids: Vec<String> },
     /// A picture of the laptop's screen, by its name in data/screenshots.
-    Picture { name: String, size: u64 },
+    Picture {
+        name: String,
+        size: u64,
+        /// Where each monitor is in it, if there are several.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        screens: Vec<Screen>,
+    },
+}
+
+/// One monitor in a picture of all of them. Its place is a share of the whole picture, from 0 to 1.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Screen {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 /// One message. It is sent again, with a higher `rev`, whenever something about it changes.
@@ -104,6 +120,27 @@ pub enum JobAct {
     Cancel,
 }
 
+/// A program on the laptop that plays something, or that makes a sound right now.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Player {
+    /// As commands call it, such as "Spotify" or "YouTube".
+    pub name: String,
+    /// Title and artist. Empty for one that only makes a sound.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    pub playing: bool,
+    /// Whether there is a next one.
+    pub skips: bool,
+    /// Its own volume, if it has one.
+    pub volume: Option<u8>,
+    pub muted: bool,
+    /// How many seconds it takes, or 0 if nobody knows.
+    pub long: u32,
+    /// How many seconds of it are over. While it plays, when it would have begun, in seconds since 1970.
+    pub at: i64,
+}
+
 /// The laptop at a glance, for sliders and the headline.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -117,6 +154,9 @@ pub struct Laptop {
     /// Title and artist of what plays, or is paused.
     pub song: String,
     pub playing: bool,
+    /// Everything that plays, is paused or makes a sound.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub players: Vec<Player>,
     /// What the headphones are called, if sound goes to some.
     pub headphones: String,
     /// Names of the user's routines.

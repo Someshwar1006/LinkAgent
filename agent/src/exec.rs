@@ -18,6 +18,8 @@ pub struct Exec {
     pub sound: Mutex<()>,
     pub screen: Mutex<()>,
     pub player: Mutex<()>,
+    /// Which players were told to pause, so that the same ones go on.
+    pub held: RefCell<Vec<String>>,
 }
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -94,6 +96,7 @@ impl Exec {
             sound: Mutex::new(()),
             screen: Mutex::new(()),
             player: Mutex::new(()),
+            held: RefCell::new(Vec::new()),
         }
     }
 

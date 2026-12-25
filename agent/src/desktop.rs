@@ -1,16 +1,16 @@
-//! Brightness, media players, power, clipboard, screenshots and what is running. All through the desktop's own
+//! Brightness, power, clipboard, screenshots and what is running. All through the desktop's own
 //! D-Bus interfaces, except screenshots, which KDE only lets its own tool take.
 use crate::exec::{turn, user_env, Exec, Res};
-use linkagent_core::intent::{Media, Power};
+use linkagent_core::chat::Screen;
+use linkagent_core::intent::Power;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
-use zbus::zvariant::{DynamicType, OwnedValue, Value};
+use zbus::zvariant::DynamicType;
 use zbus::{Connection, Message};
 
-const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const LOGIN: &str = "org.freedesktop.login1";
 /// What fits in one sealed message, with room to spare.
 pub const MAX_CLIP: usize = 30_000;
@@ -27,49 +27,6 @@ async fn klipper<B: serde::Serialize + DynamicType>(bus: &Connection, method: &s
     bus.call_method(Some("org.kde.klipper"), "/klipper", Some("org.kde.klipper.klipper"), method, body)
         .await
         .map_err(|e| format!("Could not reach the clipboard: {e}"))
-}
-
-async fn player_property(bus: &Connection, player: &str, name: &str) -> Option<OwnedValue> {
-    let path = "/org/mpris/MediaPlayer2";
-    let m = bus.call_method(Some(player), path, Some("org.freedesktop.DBus.Properties"), "Get", &(PLAYER, name)).await.ok()?;
-    m.body().deserialize().ok()
-}
-
-/// Title and artist of what a player shows.
-async fn track(bus: &Connection, player: &str) -> String {
-    let Some(v) = player_property(bus, player, "Metadata").await else { return String::new() };
-    let Ok(m) = HashMap::<String, OwnedValue>::try_from(v) else { return String::new() };
-    let title = m.get("xesam:title").and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
-    let artist = match m.get("xesam:artist").map(|v| &**v) {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.downcast_ref::<String>().ok()).collect::<Vec<_>>().join(", "),
-        _ => String::new(),
-    };
-    if artist.is_empty() {
-        title
-    } else {
-        format!("{title} by {artist}")
-    }
-}
-
-/// Every media player, playing ones first (0), then paused ones (1).
-async fn players(bus: &Connection) -> Res<Vec<(u8, String)>> {
-    let m = bus
-        .call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ListNames", &())
-        .await
-        .map_err(|e| e.to_string())?;
-    let names: Vec<String> = m.body().deserialize().map_err(|e| e.to_string())?;
-    let mut players = Vec::new();
-    for n in names.into_iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
-        let s = player_property(bus, &n, "PlaybackStatus").await;
-        let rank = match s.and_then(|v| String::try_from(v).ok()).as_deref() {
-            Some("Playing") => 0,
-            Some("Paused") => 1,
-            _ => 2,
-        };
-        players.push((rank, n));
-    }
-    players.sort();
-    Ok(players)
 }
 
 /// The laptop's own battery: percent, and whether it is plugged in.
@@ -139,6 +96,56 @@ fn ears(list: &str, default: &str) -> Option<String> {
     on.then(|| if p("device.bus") == "bluetooth" { name.chars().take(60).collect() } else { "Headphones".into() })
 }
 
+/// How the pictures for somebody who is looking right now are called.
+const LIVE: &str = "live-";
+
+/// When such a picture was made, in milliseconds, if this is the name of one.
+pub fn live(name: &str) -> Option<i64> {
+    let n = name.strip_prefix(LIVE)?.strip_suffix(".jpg")?;
+    n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse().ok())?
+}
+
+/// Reads kscreen-doctor's list. Only their order and size count, so this works for every scale.
+fn monitors(list: &str, used: &str) -> Vec<Screen> {
+    let all: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
+    let mut l: Vec<(String, [f32; 4])> = Vec::new();
+    for o in all["outputs"].as_array().into_iter().flatten().filter(|o| o["enabled"] == true) {
+        let n = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+        let scale = n(&o["scale"]).max(0.1);
+        let (mut w, mut h) = (n(&o["size"]["width"]) / scale, n(&o["size"]["height"]) / scale);
+        // Turned on its side.
+        if matches!(o["rotation"].as_i64(), Some(2 | 8)) {
+            (w, h) = (h, w);
+        }
+        l.push((o["name"].as_str().unwrap_or_default().into(), [n(&o["pos"]["x"]), n(&o["pos"]["y"]), w, h]));
+    }
+    if l.len() < 2 {
+        return Vec::new();
+    }
+    let most = |f: fn(&[f32; 4]) -> f32| l.iter().map(|m| f(&m.1)).fold(f32::MIN, f32::max);
+    let (left, top) = (-most(|m| -m[0]), -most(|m| -m[1]));
+    let (wide, high) = (most(|m| m[0] + m[2]) - left, most(|m| m[1] + m[3]) - top);
+    if wide <= 0.0 || high <= 0.0 {
+        return Vec::new();
+    }
+    let built_in = |n: &str| ["eDP", "LVDS", "DSI"].iter().any(|k| n.starts_with(k));
+    l.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    let others = l.iter().filter(|m| !built_in(&m.0)).count();
+    let mut n = 0;
+    let mut out: Vec<(bool, Screen)> = Vec::new();
+    for (id, [x, y, w, h]) in l {
+        let name = if built_in(&id) {
+            "Laptop".to_string()
+        } else {
+            n += 1;
+            if others > 1 { format!("Monitor {n}") } else { "Monitor".into() }
+        };
+        out.push((id == used, Screen { name, x: (x - left) / wide, y: (y - top) / high, w: w / wide, h: h / high }));
+    }
+    out.sort_by_key(|s| !s.0);
+    out.into_iter().map(|s| s.1).collect()
+}
+
 impl Exec {
     /// `change` is a percentage, relative or not.
     pub async fn brightness(&self, change: Option<(i32, bool)>) -> Res<String> {
@@ -172,36 +179,6 @@ impl Exec {
         Ok(((now as i64 * 100 + max as i64 / 2) / max as i64).clamp(0, 100) as u8)
     }
 
-    pub async fn media(&self, what: Media) -> Res<String> {
-        if self.dry {
-            return Ok(format!("[dry run] media {what:?}"));
-        }
-        let _turn = turn(&self.player, "The music player").await?;
-        let bus = self.bus().await?;
-        let players = players(&bus).await?;
-        let Some((rank, player)) = players.first() else { return Err("Nothing is playing.".into()) };
-        let method = match what {
-            Media::Now if *rank == 0 => return Ok(format!("Playing: {}", track(&bus, player).await)),
-            Media::Now => return Ok("Nothing is playing.".into()),
-            Media::Pause if *rank != 0 => return Ok("Nothing is playing.".into()),
-            Media::Play if *rank == 0 => return Ok(format!("Already playing: {}", track(&bus, player).await)),
-            Media::Pause => "Pause",
-            Media::Play => "Play",
-            Media::Toggle => "PlayPause",
-            Media::Next => "Next",
-            Media::Previous => "Previous",
-        };
-        bus.call_method(Some(player.as_str()), "/org/mpris/MediaPlayer2", Some(PLAYER), method, &())
-            .await
-            .map_err(|e| format!("The player did not react: {e}"))?;
-        if matches!(what, Media::Pause) {
-            return Ok("Paused".into());
-        }
-        // Players need a moment before they name the new track.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        Ok(format!("{method}: {}", track(&bus, player).await).trim_end_matches([':', ' ']).to_string())
-    }
-
     /// For the headline and the sliders. What does not answer quickly is left out.
     pub async fn glance(&self, name: &str) -> linkagent_core::chat::Laptop {
         let mut l = linkagent_core::chat::Laptop { name: name.into(), ..Default::default() };
@@ -212,15 +189,10 @@ impl Exec {
             return l;
         }
         let quick = Duration::from_millis(700);
-        let song = async {
-            let bus = self.bus().await.ok()?;
-            let (rank, player) = players(&bus).await.ok()?.into_iter().next()?;
-            (rank < 2).then_some((track(&bus, &player).await, rank == 0))
-        };
-        let (sound, bright, song, ears) = tokio::join!(
+        let (sound, bright, programs, ears) = tokio::join!(
             tokio::time::timeout(quick, self.loudness()),
             tokio::time::timeout(quick, self.set_brightness(None)),
-            tokio::time::timeout(quick, song),
+            tokio::time::timeout(quick, self.programs()),
             tokio::time::timeout(quick, self.headphones()),
         );
         l.headphones = ears.ok().flatten().unwrap_or_default();
@@ -228,8 +200,11 @@ impl Exec {
             (l.volume, l.muted) = (Some(v), muted);
         }
         l.brightness = bright.ok().and_then(Result::ok);
-        if let Ok(Some((s, playing))) = song {
-            (l.song, l.playing) = (s.chars().take(200).collect(), playing);
+        if let Ok(Ok(all)) = programs {
+            l.players = all.into_iter().map(|p| p.show).collect();
+        }
+        if let Some(p) = l.players.iter().find(|p| !p.title.is_empty()) {
+            (l.song, l.playing) = (p.title.clone(), p.playing);
         }
         l
     }
@@ -300,18 +275,53 @@ impl Exec {
         Ok("Copied to the laptop's clipboard".into())
     }
 
+    /// Where each monitor is in a picture of all of them, the one in use first. Nothing if there is only one.
+    async fn screens(&self) -> Vec<Screen> {
+        let mut c = std::process::Command::new("kscreen-doctor");
+        c.arg("-j").stdin(Stdio::null()).stderr(Stdio::null());
+        user_env(&mut c);
+        let list = tokio::time::timeout(Duration::from_secs(2), Command::from(c).kill_on_drop(true).output());
+        let used = async {
+            let m = self.bus().await.ok()?.call_method(Some("org.kde.KWin"), "/KWin", Some("org.kde.KWin"), "activeOutputName", &()).await.ok()?;
+            m.body().deserialize::<String>().ok()
+        };
+        let (list, used) = tokio::join!(list, used);
+        let list = list.ok().and_then(Result::ok).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        monitors(&list, &used.unwrap_or_default())
+    }
+
+    /// A picture of the screen for somebody who is looking right now. Those before the last one are of no use any more.
+    pub async fn look(&self, root: &Path) -> Res<(String, u64, Vec<Screen>)> {
+        let ms = jiff::Timestamp::now().as_millisecond();
+        let made = self.picture(root, &format!("{LIVE}{ms}")).await?;
+        for f in std::fs::read_dir(root.join("data/screenshots")).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let at = live(&name);
+            if at.is_some_and(|at| at < ms - 20_000) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        Ok(made)
+    }
+
     /// A picture of the screen for the conversation: its name in data/screenshots, and its size. A JPEG, which is
     /// small enough for a phone far away.
-    pub async fn picture(&self, root: &Path, name: &str) -> Res<(String, u64)> {
+    pub async fn picture(&self, root: &Path, name: &str) -> Res<(String, u64, Vec<Screen>)> {
         let name = format!("{name}.jpg");
         let file = root.join("data/screenshots").join(&name);
         if self.dry {
             std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
             std::fs::write(&file, "picture").map_err(|e| e.to_string())?;
-        } else {
-            self.shoot(root, &file).await?;
         }
-        Ok((name, std::fs::metadata(&file).map_err(|e| e.to_string())?.len()))
+        let screens = match self.dry {
+            true => Vec::new(),
+            false => {
+                let (shot, screens) = tokio::join!(self.shoot(root, &file), self.screens());
+                shot?;
+                screens
+            }
+        };
+        Ok((name, std::fs::metadata(&file).map_err(|e| e.to_string())?.len(), screens))
     }
 
     pub async fn screenshot(&self, root: &Path, name: &str) -> Res<String> {
@@ -361,6 +371,20 @@ mod tests {
         assert_eq!(ears(l, "jack").as_deref(), Some("Headphones"));
         assert_eq!(ears(l, "buds").as_deref(), Some("My earbuds"));
         assert_eq!(ears("", "x"), None);
+    }
+
+    #[test]
+    fn where_the_monitors_are() {
+        let l = r#"{"outputs":[{"name":"DP-3","enabled":true,"pos":{"x":1920,"y":0},"size":{"width":1366,"height":768},"scale":0.7,"rotation":1},
+            {"name":"eDP-1","enabled":true,"pos":{"x":0,"y":0},"size":{"width":1920,"height":1080},"scale":1,"rotation":1},
+            {"name":"HDMI-A-1","enabled":false,"pos":{"x":0,"y":0},"size":{"width":800,"height":600},"scale":1}]}"#;
+        let m = monitors(l, "DP-3");
+        assert_eq!(m.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Monitor", "Laptop"]);
+        assert!((m[0].x - 0.496).abs() < 0.001 && (m[0].w - 0.504).abs() < 0.001 && m[0].h == 1.0, "{m:?}");
+        assert!(m[1].x == 0.0 && (m[1].w - 0.496).abs() < 0.001 && (m[1].h - 0.984).abs() < 0.001, "{m:?}");
+        assert_eq!(monitors(l, "eDP-1")[0].name, "Laptop");
+        assert!(monitors("", "").is_empty() && monitors(r#"{"outputs":[]}"#, "").is_empty());
+        assert_eq!((live("live-1798182658123.jpg"), live("live-../x.jpg"), live("2026-12-25_13-16-25.jpg")), (Some(1798182658123), None, None));
     }
 
     #[test]

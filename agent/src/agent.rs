@@ -16,7 +16,7 @@ use crate::routines::{Routines, Said};
 use crate::transfer;
 use jiff::Zoned;
 use linkagent_core::chat::{Button, Card, JobAct};
-use linkagent_core::intent::Power;
+use linkagent_core::intent::{Knob, Media, Power};
 use linkagent_core::{Ask, PhoneAct};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -158,6 +158,8 @@ show my screen
 remind me in 20 minutes to stretch
 open Firefox
 volume 40
+Spotify volume 30
+pause YouTube
 send the trip plan to my phone
 find my phone
 movie mode
@@ -561,6 +563,9 @@ impl Agent {
         if let Action::SendFile(words) = a {
             return self.find_file(&words);
         }
+        if let Action::Program(name, knob) = a {
+            return self.program(&name, knob).await.map(Outcome::Done);
+        }
         let next = match a {
             Action::Phone(act) => Next::Phones(act),
             Action::Jobs => Next::Jobs,
@@ -570,12 +575,35 @@ impl Agent {
             Action::Watch(name) => Next::Watch(name),
             Action::Screen => {
                 let name = now.strftime("%Y-%m-%d_%H-%M-%S").to_string();
-                let (name, size) = self.exec.picture(&self.paths.root, &name).await?;
-                return Ok(Outcome::Show("Here is your screen, a moment ago.".into(), Card::Picture { name, size }));
+                let (name, size, screens) = self.exec.picture(&self.paths.root, &name).await?;
+                return Ok(Outcome::Show("Here is your screen, a moment ago.".into(), Card::Picture { name, size, screens }));
             }
             a => return self.act(a, source, now).await.map(Outcome::Done),
         };
         Ok(Outcome::Next(next, String::new()))
+    }
+
+    /// Something for one program alone. One that is to play is opened first if it is not there.
+    async fn program(&self, name: &str, knob: Knob) -> Result<String, String> {
+        if let Some(said) = self.exec.program(name, knob).await? {
+            return Ok(said);
+        }
+        let gone = || Err(format!("{name} is not playing anything on the laptop right now."));
+        if knob != Knob::Media(Media::Play) {
+            return gone();
+        }
+        let Found::One(app) = apps::look_up(name).await else { return gone() };
+        if app.phone {
+            return gone();
+        }
+        self.exec.open(&app)?;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Ok(Some(said)) = self.exec.program(name, knob).await {
+                return Ok(said);
+            }
+        }
+        Ok(format!("Opened {}, but it has nothing to play yet.", app.name))
     }
 
     fn find_file(&self, words: &str) -> Result<Outcome, String> {
@@ -609,7 +637,7 @@ impl Agent {
         let battery = desktop::battery(Path::new("/sys/class/power_supply")).ok();
         let look = async {
             let volume = self.exec.volume(None).await.ok();
-            let playing = self.exec.media(intent::Media::Now).await.ok().filter(|p| p.starts_with("Playing"));
+            let playing = self.exec.media(Media::Now).await.ok().filter(|p| p.starts_with("Playing"));
             [volume, playing]
         };
         let rest = tokio::time::timeout(Duration::from_secs(1), look).await.unwrap_or_default();
@@ -646,6 +674,7 @@ impl Agent {
                 })
             }
             Action::Open(_)
+            | Action::Program(..)
             | Action::SendFile(_)
             | Action::Phone(_)
             | Action::Jobs

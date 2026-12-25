@@ -10,6 +10,7 @@ pub mod fuzzy;
 pub mod intent;
 pub mod mail;
 pub mod messy;
+pub mod programs;
 pub mod remind;
 pub mod timeparse;
 
@@ -273,6 +274,9 @@ pub enum ToLaptop {
     },
     /// Asks for the part of a screen picture that starts at `at`.
     Picture { id: String, name: String, at: u64 },
+    /// Somebody looks at the laptop's screen on the phone. Answered with a new picture, which is not part of the
+    /// conversation.
+    Look { id: String },
     Ping {
         #[serde(default)]
         id: String,
@@ -466,6 +470,14 @@ pub enum ToPhone {
     Chat {
         id: String,
         news: chat::News,
+    },
+    /// A new picture of the screen. Its parts are asked for with Picture.
+    Look {
+        id: String,
+        name: String,
+        size: u64,
+        #[serde(default)]
+        screens: Vec<chat::Screen>,
     },
     /// `ring` says which ringing is meant; empty means any. Each id counts once.
     Act {

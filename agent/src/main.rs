@@ -18,6 +18,7 @@ mod lan;
 mod mirror;
 mod near;
 mod paths;
+mod players;
 mod relay;
 mod reminders;
 mod routines;

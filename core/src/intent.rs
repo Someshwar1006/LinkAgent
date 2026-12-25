@@ -25,6 +25,8 @@ pub enum Action {
     BrightnessSet(u8),
     BrightnessStep(i8),
     Media(Media),
+    /// For one program alone.
+    Program(String, Knob),
     Battery,
     /// How much room is left.
     Disk,
@@ -55,6 +57,18 @@ pub enum Action {
     Help,
 }
 
+/// What can be set or asked about one program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Knob {
+    /// How loud is it?
+    Volume,
+    Set(u8),
+    Step(i8),
+    /// None toggles.
+    Mute(Option<bool>),
+    Media(Media),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Media {
     Play,
@@ -63,6 +77,10 @@ pub enum Media {
     Next,
     Previous,
     Now,
+    /// So many seconds ahead, or back.
+    Jump(i32),
+    /// To this second of it.
+    To(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,6 +117,7 @@ impl Action {
                 | BrightnessSet(_)
                 | BrightnessStep(_)
                 | Media(_)
+                | Program(..)
                 | Battery
                 | Disk
                 | Running
@@ -127,7 +146,8 @@ impl Action {
             Open(_) => "Opening it",
             VolumeGet | VolumeSet(_) | VolumeStep(_) | Mute(_) => "Setting the volume",
             BrightnessGet | BrightnessSet(_) | BrightnessStep(_) => "Setting the brightness",
-            Media(_) => "Asking the music player",
+            Media(_) | Program(_, Knob::Media(_)) => "Asking the music player",
+            Program(..) => "Setting its volume",
             Battery => "Looking at the battery",
             Disk => "Looking at the disk",
             Running => "Looking at running programs",
@@ -214,7 +234,7 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
     }
     if let Some(first) = low.first_mut() {
         for want in ["remind", "reminders", "open", "launch", "volume", "cancel", "unmute", "lock"] {
-            if command_word(first, want) && first != "reminder" {
+            if command_word(first, want) && !matches!(first.as_str(), "reminder" | "rewind") {
                 *first = want.into();
                 break;
             }
@@ -257,6 +277,9 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
             match simple(&t) {
                 Intent::Unknown => {}
                 i => return i,
+            }
+            if let Some((_, a, _)) = crate::programs::read(&t, now, true) {
+                return Intent::Do(a);
             }
             match corrected(&t) {
                 Some(l) => simple(&l),
@@ -384,6 +407,61 @@ fn jobs(t: &[&str]) -> Option<Action> {
     })
 }
 
+/// "skip 30 seconds", "go back 10 sec", "jump to 1:30"
+fn seek(t: &[&str]) -> Option<Media> {
+    let small = |w: &&str| !matches!(*w, "the" | "this" | "by" | "in" | "video" | "song" | "movie" | "film" | "a" | "more" | "another" | "and" | "of" | "it" | "mark");
+    let t: Vec<&str> = t.iter().copied().filter(small).collect();
+    let (mut seconds, mut some, mut dir, mut to, mut i) = (0u32, false, 0, false, 0);
+    while i < t.len() {
+        if let Some((m, s)) = t[i].split_once(':') {
+            let mut all = vec![m.parse::<u32>().ok()?];
+            all.extend(s.split(':').map(|x| x.parse::<u32>().ok().filter(|x| *x < 60)).collect::<Option<Vec<_>>>()?);
+            seconds = all.iter().fold(0, |a, x| a * 60 + x);
+            some = true;
+        } else if let (Some((n, unit)), used) = {
+            // "30 seconds", "30s", "half minute"
+            let digits = t[i].trim_end_matches(|c: char| c.is_alphabetic());
+            let n = if t[i] == "half" { Some(0) } else { digits.parse::<u32>().ok() };
+            let unit = t[i][digits.len()..].to_string();
+            match (n, t[i] == "half" || unit.is_empty()) {
+                (Some(n), true) => (Some((n, t.get(i + 1).copied().unwrap_or_default().to_string())), 2),
+                (n, _) => (n.map(|n| (n, unit)), 1),
+            }
+        } {
+            let one = match unit.as_str() {
+                "s" | "sec" | "secs" | "second" | "seconds" => 1,
+                "m" | "min" | "mins" | "minute" | "minutes" => 60,
+                "h" | "hour" | "hours" => 3600,
+                _ => return None,
+            };
+            seconds = seconds.checked_add(if t[i] == "half" { one / 2 } else { n.checked_mul(one)? })?;
+            some = true;
+            i += used - 1;
+        } else {
+            match t[i] {
+                "skip" | "forward" | "ahead" | "forwards" if dir >= 0 => dir = 1,
+                "back" | "rewind" | "backward" | "backwards" => dir = -1,
+                "fast" | "go" | "jump" | "seek" | "move" | "bit" | "little" => {}
+                "to" | "at" | "from" => to = true,
+                _ => return None,
+            }
+        }
+        i += 1;
+    }
+    // Longer than any film.
+    if seconds > 86_400 {
+        return None;
+    }
+    let moves = t.iter().any(|w| matches!(*w, "go" | "jump" | "seek" | "move" | "skip" | "rewind" | "forward" | "back" | "ahead" | "backward" | "backwards" | "forwards"));
+    match (some, to, dir) {
+        (true, true, _) if moves => Some(Media::To(seconds)),
+        (true, false, 1 | -1) => Some(Media::Jump(seconds as i32 * dir)),
+        (false, false, -1) if t.contains(&"rewind") => Some(Media::Jump(-10)),
+        (false, false, 1) if t.contains(&"fast") => Some(Media::Jump(10)),
+        _ => None,
+    }
+}
+
 /// Phrases that must match as a whole, so extra words never trigger an action by accident.
 pub(crate) fn simple(t: &[&str]) -> Intent {
     let core: Vec<&str> =
@@ -400,6 +478,9 @@ pub(crate) fn simple(t: &[&str]) -> Intent {
     }
     if let Some(a) = jobs(t) {
         return Intent::Do(a);
+    }
+    if let Some(m) = seek(t) {
+        return Intent::Do(Action::Media(m));
     }
     if let Some(a) = whole(&core) {
         return Intent::Do(a);
@@ -523,7 +604,7 @@ fn volume(t: &[&str]) -> Intent {
     if !t.contains(&"volume") {
         return Intent::Unknown;
     }
-    let (mut dir, mut num, mut set, mut far) = (0i8, None, false, false);
+    let (mut dir, mut num, mut set, mut far, mut mute) = (0i8, None, false, false, None);
     for w in t {
         match *w {
             "volume" | "turn" | "at" | "what's" | "what" | "is" | "get" => {}
@@ -532,8 +613,8 @@ fn volume(t: &[&str]) -> Intent {
             // "all the way up"
             "all" => {}
             "way" => far = true,
-            "mute" => return Intent::Do(Action::Mute(Some(true))),
-            "unmute" => return Intent::Do(Action::Mute(Some(false))),
+            "mute" => mute = Some(true),
+            "unmute" => mute = Some(false),
             w if up(w) => dir = 1,
             w if down(w) => dir = -1,
             w => match w.parse::<u32>() {
@@ -541,6 +622,10 @@ fn volume(t: &[&str]) -> Intent {
                 _ => return Intent::Unknown,
             },
         }
+    }
+    // Only once every word is understood: "mute the lights volume" is about something else.
+    if mute.is_some() {
+        return Intent::Do(Action::Mute(mute));
     }
     if far && num.is_none() && dir != 0 {
         num = Some(if dir > 0 { 100 } else { 0 });

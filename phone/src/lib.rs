@@ -196,6 +196,7 @@ fn run(op: Op) -> Result<Value, Error> {
                 Ok(m @ ToPhone::Act { .. }) => json!({"state": "done", "ok": true, "act": m, "addr": addr}),
                 Ok(ToPhone::Chat { news, .. }) => json!({"state": "done", "ok": true, "chat": news, "addr": addr}),
                 Ok(ToPhone::Part { data, .. }) => json!({"state": "done", "ok": true, "data": data, "addr": addr}),
+                Ok(m @ ToPhone::Look { .. }) => json!({"state": "done", "ok": true, "look": m, "addr": addr}),
                 Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),
                 Err(Error::Refused(why)) => state("refused", why),
@@ -348,6 +349,7 @@ mod tests {
         assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Chat { since: 5, wait: true, .. }));
         let msg = json!({"t": "picture", "id": "x", "name": "a.jpg", "at": 0});
         assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Picture { .. }));
+        assert!(matches!(serde_json::from_value(json!({"t": "look", "id": "x"})).unwrap(), ToLaptop::Look { .. }));
         let msg = json!({"t": "rem", "id": "x", "change": {"op": "add", "r": daily["r"]}});
         assert!(matches!(serde_json::from_value(msg).unwrap(), ToLaptop::Rem { .. }));
         let msg = json!({"t": "rem", "id": "x", "change": {"op": "snooze", "rid": "a", "due": 1, "until": 2}});

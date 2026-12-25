@@ -116,6 +116,8 @@ pub enum Msg {
     /// An answer that took a moment.
     Reply(crate::daemon::Back, ToPhone),
     Glance(linkagent_core::chat::Laptop),
+    /// A player or a volume has changed, so it is time for another look.
+    Look,
 }
 
 struct Pairing {

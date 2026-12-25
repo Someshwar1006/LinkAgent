@@ -130,6 +130,16 @@ impl TzWatch {
     }
 }
 
+/// How far a song is, is only known to the second. That alone is no news.
+fn steady(new: &mut Laptop, old: &Laptop) {
+    for p in &mut new.players {
+        let was = old.players.iter().find(|o| o.name == p.name && o.title == p.title && o.playing == p.playing);
+        if let Some(o) = was.filter(|o| o.at.abs_diff(p.at) <= 2) {
+            p.at = o.at;
+        }
+    }
+}
+
 async fn signals(c: &Connection) -> zbus::Result<MessageStream> {
     let rule = MatchRule::builder().msg_type(Type::Signal).interface(NOTIFY)?.build();
     MessageStream::for_match_rule(rule, c, None).await
@@ -337,6 +347,10 @@ struct Heard {
 
 /// A phone that said something directly this recently is around, even if it does not wait for news just now.
 const HERE: Duration = Duration::from_secs(12);
+/// Players say several things at once when one changes to the next song.
+const SOON: Duration = Duration::from_millis(150);
+/// For how long after the widget was opened somebody is taken to look at it.
+const OPEN: Duration = Duration::from_secs(180);
 /// A phone that was woken and has not come by then does not hear.
 const WAKES: Duration = Duration::from_secs(10);
 /// How often a phone on the cable is looked for while none is connected.
@@ -356,6 +370,14 @@ struct Phones {
     /// The program that tells about KDE's jobs.
     desk: String,
     laptop: Laptop,
+    /// When the look that is under way began.
+    glancing: Option<Instant>,
+    /// When to look again.
+    soon: Option<tokio::time::Instant>,
+    /// Hears about every change of a volume while somebody looks at them.
+    ears: Option<tokio::task::JoinHandle<()>>,
+    /// When the widget was opened last.
+    opened: Option<Instant>,
     jobs_rev: u64,
     laptop_rev: u64,
     heard: HashMap<String, Heard>,
@@ -1157,15 +1179,33 @@ impl Phones {
     }
 
     /// Looks at volume, brightness and the like, if somebody is there to see them.
-    fn glance(&self) {
+    fn glance(&mut self) {
         if self.follows.is_empty() && self.widget.is_none() && !self.heard.values().any(|h| h.at.elapsed() < HERE) {
             return;
         }
+        // One look at a time. What changes meanwhile is worth another one.
+        if self.glancing.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            self.soon = Some(tokio::time::Instant::now() + SOON);
+            return;
+        }
+        self.glancing = Some(Instant::now());
         let (agent, tx, name) = (self.agent.clone(), self.tx.clone(), host_name());
         tokio::task::spawn_local(async move {
             let l = agent.exec.glance(&name).await;
             let _ = tx.send(Msg::Glance(l)).await;
         });
+    }
+
+    /// Follows the volumes while a phone is in somebody's hand or the widget was just opened.
+    fn prick_up(&mut self) {
+        let looking = self.follows.iter().any(|f| !f.calm) || self.opened.is_some_and(|t| t.elapsed() < OPEN);
+        if !looking || self.agent.exec.dry {
+            if let Some(e) = self.ears.take() {
+                e.abort();
+            }
+        } else if self.ears.as_ref().is_none_or(|e| e.is_finished()) {
+            self.ears = Some(tokio::task::spawn_local(crate::players::listen(self.tx.clone())));
+        }
     }
 
     async fn job(&mut self, id: &str, what: JobAct) -> Result<(), String> {
@@ -1364,6 +1404,7 @@ impl Phones {
                 let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound});
                 let _ = back.send(all.to_string());
                 if since == 0 {
+                    self.opened = Some(Instant::now());
                     self.glance();
                 }
             }
@@ -1428,7 +1469,8 @@ impl Phones {
 
     /// Part of a picture of the screen that is in the conversation.
     fn picture(&self, id: String, name: &str, at: u64) -> ToPhone {
-        let known = self.chat.lines.iter().any(|l| matches!(&l.card, Some(Card::Picture { name: n, .. }) if n == name));
+        let shown = self.chat.lines.iter().any(|l| matches!(&l.card, Some(Card::Picture { name: n, .. }) if n == name));
+        let known = shown || crate::desktop::live(name).is_some();
         let read = || -> io::Result<Vec<u8>> {
             use std::os::unix::fs::FileExt;
             let f = std::fs::File::open(self.agent.paths.root.join("data/screenshots").join(name))?;
@@ -1579,6 +1621,17 @@ impl Phones {
                         self.glance();
                     }
                 }
+                return;
+            }
+            ToLaptop::Look { id } => {
+                let (agent, tx, back) = (self.agent.clone(), self.tx.clone(), back(id.clone()));
+                tokio::task::spawn_local(async move {
+                    let m = match agent.exec.look(&agent.paths.root).await {
+                        Ok((name, size, screens)) => ToPhone::Look { id, name, size, screens },
+                        Err(msg) => ToPhone::Result { id, ok: false, msg, ask: None },
+                    };
+                    let _ = tx.send(Msg::Reply(back, m)).await;
+                });
                 return;
             }
             ToLaptop::Picture { id, name, at } => {
@@ -1883,6 +1936,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
         jobs: Jobs::default(),
         desk: String::new(),
         laptop: Laptop { name: host_name(), ..Default::default() },
+        glancing: None,
+        soon: None,
+        ears: None,
+        opened: None,
         jobs_rev: chat.rev,
         laptop_rev: chat.rev,
         announced: chat.rev,
@@ -1927,6 +1984,7 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
     if !p.agent.exec.dry {
         tokio::task::spawn_local(near::addresses_change(tx.clone()));
         tokio::task::spawn_local(near::sleeping(tx.clone()));
+        tokio::task::spawn_local(crate::players::watch(tx.clone()));
         tokio::task::spawn_local(crate::blue::serve(p.lan.shared.clone(), tx.clone()));
     }
     // Tests pretend to be this service, at a port of their own.
@@ -1953,7 +2011,8 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 presses = signals(&b).await.ok();
             }
         }
-        let (look, going, music, alerts, fade) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some(), p.fade);
+        p.prick_up();
+        let (look, going, music, alerts, fade, soon) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some(), p.fade, p.soon);
         let lonely = !p.agent.exec.dry && p.present.is_empty() && p.lan.port().is_some();
         let Phones { agent, lan, shown, rung, .. } = &mut p;
         let now = Zoned::now();
@@ -2012,6 +2071,10 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                 if let (Some(port), true) = (p.lan.port(), near::on_cable(std::path::Path::new("/sys"))) {
                     tokio::task::spawn_local(near::cable(port));
                 }
+            }
+            _ = tokio::time::sleep_until(soon.unwrap_or_else(tokio::time::Instant::now)), if soon.is_some() => {
+                p.soon = None;
+                p.glance();
             }
             _ = tokio::time::sleep_until(look.unwrap_or_else(tokio::time::Instant::now)), if look.is_some() => {
                 p.look = None;
@@ -2123,7 +2186,14 @@ pub async fn run(paths: Paths, ready: impl FnOnce()) -> io::Result<()> {
                         p.reply(b, m);
                         continue;
                     }
+                    Msg::Look => {
+                        p.soon = p.soon.or(Some(tokio::time::Instant::now() + SOON));
+                        continue;
+                    }
                     Msg::Glance(mut l) => {
+                        p.glancing = None;
+                        steady(&mut l, &p.laptop);
+                        linkagent_core::programs::here(l.players.iter().map(|p| p.name.clone()));
                         l.routines = p.agent.routines.names();
                         l.blue = p.laptop.blue.clone();
                         if l != p.laptop {

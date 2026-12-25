@@ -475,9 +475,31 @@ fn remind(raw: &[&str], now: &Zoned) -> Option<(String, Action)> {
     found.map(|(when, text)| (String::new(), Action::Remind { when, text }))
 }
 
+/// An ordinary word, which is no name of a program.
+pub(crate) fn plain(w: &str) -> bool {
+    known().plain.contains(w) || known().words.contains(w)
+}
+
+/// Means something here or anywhere, so it is not a name with a typo.
+pub(crate) fn known_word(w: &str) -> bool {
+    plain(w) || filler(w) || short(w, SHORT).is_some()
+}
+
 /// What a sentence that is no proper command was probably meant to be: how it is written, and what it does.
 /// The number says how much had to be put right.
 pub fn guess(input: &str, now: &Zoned) -> Option<(String, Action, f32)> {
+    if input.len() < 300 {
+        let words: Vec<String> = input.split_whitespace().map(intent::clean).filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| !matches!(*w, "pls" | "plz" | "bro" | "lol" | "hey")).collect();
+        if let Some(found) = crate::programs::read(&words, now, false) {
+            return Some(found);
+        }
+    }
+    guess_general(input, now)
+}
+
+/// The same, without looking for the name of a program.
+pub(crate) fn guess_general(input: &str, now: &Zoned) -> Option<(String, Action, f32)> {
     let raw: Vec<&str> = input.split_whitespace().collect();
     if input.len() > 300 || raw.is_empty() || raw.len() > 24 {
         return None;
@@ -488,8 +510,11 @@ pub fn guess(input: &str, now: &Zoned) -> Option<(String, Action, f32)> {
     let words: Vec<String> = raw.iter().map(|w| intent::clean(w)).filter(|w| !w.is_empty()).collect();
     let mut all: Vec<(Vec<String>, f32)> = vec![(Vec::new(), 0.0)];
     let words = small_words(cut_and_join(words));
+    // "rewind half a minute" is about time, "volume half" is not.
+    let time = |w: &String| matches!(w.as_str(), "min" | "mins" | "minute" | "minutes" | "hour" | "hr" | "hours" | "sec" | "second");
+    let timed = words.iter().any(time);
     for w in words {
-        let options = match short(&w, SHORT) {
+        let options = match short(&w, SHORT).filter(|_| !(timed && w == "half")) {
             Some(s) => vec![(s.to_string(), 0.1)],
             None => meant(&w, &known().words),
         };
@@ -635,7 +660,7 @@ mod tests {
             "the space station", "how much is a car", "what is the weather", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
             "call me when dinner is done", "shut down when I say so", "how are you", "good morning", "asdfghjkl", "lol", "?!", "",
             "is the sound of music a good movie", "buy a new battery for the car", "my laptop is old", "next week", "music theory",
-            "is my phone charging", "the battery of my car is dead", "don't pause the music", "what is running late", "how long is the song",
+            "mute the lights volume", "mute the volume of the tv", "is my phone charging", "the battery of my car is dead", "don't pause the music", "what is running late", "how long is the song",
             "who is calling", "picture of a cat", "turn on the lights", "she keeps on talking", "change my password",
         ];
         let bad: Vec<_> = all.iter().map(|s| (s, p(s))).filter(|(_, got)| got != "unknown").collect();

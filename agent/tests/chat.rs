@@ -214,7 +214,7 @@ fn a_picture_of_the_screen() {
     assert!(p.say("show my screen").0);
     p.rev = 0;
     let line = p.news(false).lines.into_iter().find(|l| l.card.is_some()).unwrap();
-    let Some(Card::Picture { name, size }) = line.card else { panic!() };
+    let Some(Card::Picture { name, size, .. }) = line.card else { panic!() };
     let mut get = |name: &str| p.c.ask(&ToLaptop::Picture { id: "g".into(), name: name.into(), at: 0 }).unwrap();
     match get(&name) {
         ToPhone::Part { data, .. } => assert_eq!(linkagent_core::unbase64(&data).unwrap().len() as u64, size),

@@ -475,6 +475,8 @@ struct Phones {
     rems_seen: (i64, usize),
     announced: u64,
     going: Option<(tokio::time::Instant, Power)>,
+    /// Off or asleep at that second, because somebody said so.
+    planned: Option<(i64, Power)>,
     look: Option<tokio::time::Instant>,
     widget: Option<Connection>,
     tx: mpsc::Sender<Msg>,
@@ -1533,6 +1535,37 @@ impl Phones {
                 let r = if self.agent.exec.dry { Ok(format!("would play the phone's sound here: {on}")) } else { crate::blue::tune("", on).await };
                 set(&mut a, r);
             }
+            Next::Dial(who) => {
+                let first = self.agent.devices.borrow().list.first().map(|d| d.id.clone());
+                let r = match first {
+                    None => Err("No phone is paired.".into()),
+                    Some(d) if !self.hears(&d) => Err("Your phone is not connected right now.".to_string()),
+                    Some(d) => {
+                        self.order(&d, PhoneAct::Dial, &who, "");
+                        Ok(format!("Your phone looks for {who}. Tap the notification there to call."))
+                    }
+                };
+                set(&mut a, r);
+            }
+            Next::PhoneBattery => {
+                let l: Vec<String> = self.agent.devices.borrow().list.iter().filter_map(|d| {
+                    let p = &self.heard.get(&d.id)?.phone;
+                    let n = p.battery?;
+                    let far = if self.hears(&d.id) { "" } else { ", when I last heard from it" };
+                    Some(format!("{} is at {n}%{}{far}.", d.name, if p.charging { " and charging" } else { "" }))
+                }).collect();
+                set(&mut a, if l.is_empty() { Err("Your phone has not told me yet. Open LinkAgent on it once.".into()) } else { Ok(l.join("\n")) });
+            }
+            Next::Later(p, at) => {
+                self.planned = Some((at.timestamp().as_second(), p));
+                a.buttons = vec![button("Undo", "keep it on")];
+                let what = match p {
+                    Power::Sleep => "goes to sleep",
+                    Power::Shutdown => "shuts down",
+                    Power::Restart => "restarts",
+                };
+                set(&mut a, Ok(format!("Okay. The laptop {what} {}. I tell you a minute before.", crate::reminders::pretty(at.timestamp().as_second(), &Zoned::now()))));
+            }
             Next::List(l) => {
                 let (r, changed) = self.lists.act(l, Zoned::now().timestamp().as_millisecond());
                 if changed {
@@ -1654,7 +1687,7 @@ impl Phones {
             }
             Next::After(None) => {
                 let stays = self.care.stay();
-                let r = match (self.jobs.after.take(), self.going.take()) {
+                let r = match (self.jobs.after.take(), self.going.take().map(|_| ()).or(self.planned.take().map(|_| ()))) {
                     (None, None) if stays => "Okay, it stays on until the battery is empty.",
                     (None, None) => "It stays on anyway.",
                     _ => "Okay, it stays on.",
@@ -2764,6 +2797,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         rems: chat_rev,
         rems_seen: (0, 0),
         going: None,
+        planned: None,
         look: None,
         widget,
         tx: tx.clone(),
@@ -2838,6 +2872,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         p.hotspot();
         p.care().await;
         let quiet = p.care.due().map(|t| tokio::time::Instant::now() + Duration::from_secs((t - Zoned::now().timestamp().as_second()).max(1) as u64));
+        let planned = p.planned.map(|(t, _)| tokio::time::Instant::now() + Duration::from_secs((t - 60 - Zoned::now().timestamp().as_second()).clamp(0, 600) as u64));
         let spot = p.spot.due().map(|t| tokio::time::Instant::now() + Duration::from_secs((t - Zoned::now().timestamp().as_second()).max(1) as u64));
         let (look, going, music, alerts, fade, soon) = (p.look, p.going, p.paused.flatten(), p.alerts.is_some(), p.fade, p.soon);
         let l = p.triggers.due(&Zoned::now());
@@ -2913,6 +2948,25 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
             _ = tokio::time::sleep_until(look.unwrap_or_else(tokio::time::Instant::now)), if look.is_some() => {
                 p.look = None;
                 p.look_at_jobs().await;
+            }
+            _ = tokio::time::sleep_until(planned.unwrap_or_else(tokio::time::Instant::now)), if planned.is_some() => {
+                let now = Zoned::now().timestamp().as_second();
+                let Some((t, power)) = p.planned.filter(|(t, _)| t - 60 <= now) else { continue };
+                p.planned = None;
+                // It slept through it.
+                if now - t > 300 {
+                    continue;
+                }
+                p.going = Some((tokio::time::Instant::now() + COUNTDOWN, power));
+                let what = match power {
+                    Power::Sleep => "goes to sleep",
+                    Power::Shutdown => "shuts down",
+                    Power::Restart => "restarts",
+                };
+                p.announce(&format!("The laptop {what} in one minute, as you said."), State::Done, None, vec![button("Keep it on", "keep it on")]);
+                if let Err(e) = p.agent.exec.notify(&format!("The laptop {what} in one minute"), "Say \"keep it on\" to stop that.", &[], true).await {
+                    eprintln!("{e}");
+                }
             }
             _ = tokio::time::sleep_until(going.map_or_else(tokio::time::Instant::now, |g| g.0)), if going.is_some() => {
                 p.going = None;

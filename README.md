@@ -7,7 +7,10 @@ typos and all. LinkAgent shows at once that it has your message, does it, and an
   control music, volume and brightness, open apps and games, send files.
 - **On the laptop:** read and answer the phone's notifications, copy one-time codes, open phone apps in windows of their
   own, use the phone as a webcam, take calls and stop alarms.
-- **Together:** reminders ring on both, and headphones on either one can play the sound of both.
+- **Together:** reminders ring on both, headphones on either one can play the sound of both, notes and lists are shared,
+  and a page or video goes on where you left it on the other one.
+- **By itself:** a morning brief, a nudge when somebody waits for your answer, the phone's hotspot in a power cut, and your
+  own rules such as "when my headphones connect, play music".
 
 It works on the same Wi-Fi, or from anywhere through a small relay that you host for free.
 
@@ -77,16 +80,67 @@ downloads, and a page of controls with your routines, newest phone photos and ph
 downloads and copies, so **without the widget the agent only sees downloads that it started itself**. Chrome, Chromium and
 Firefox report theirs once their "Plasma Integration" add-on is installed. `tools/widget.sh remove` takes it away again.
 
+The widget folder also holds "Phone apps", a small card with the apps of the phone you use most, and an entry for KDE's
+search bar: type a command there as you would in the chat. The search bar finds it after the next login.
+
+## What you can say
+
+Everything here is understood by rules on the laptop, without AI, also with typos. Some examples:
+
+| About | For example |
+|---|---|
+| Sound and screen | "volume 30", "spotify volume 20", "its too bright", "next song", "skip 30 seconds" |
+| Laptop | "lock it", "sleep in 30 min", "turn off the pc at 11pm", "close chrome", "how hot is my laptop", "is the internet working" |
+| Finding | "find file resume", "google cheap flights", "play lofi beats", "open github.com", "translate good night to hindi" |
+| Time | "set a timer for 5 minutes", "wake me up at 7", "remind me every monday to take out trash", "how many days until new year" |
+| Sums | "15% of 2300", "20% off 1500", "5 miles in km" |
+| Phone | "find my phone", "how is my phone battery", "call mom", "text mom I'm late", "hotspot on", "play my phone's sound here" |
+| Messages | "what did I miss", "did mom text", "who is waiting for a reply", "how much did I spend this week", "any parcels" |
+| Lists | "add milk to my shopping list", "what's on my list", "note buy a charger" |
+| Rules | "when I leave home, lock the laptop", "every day at 10pm run good night", "my automations" |
+
+Closing a window, sending a message, switching the laptop or its Wi-Fi off: those ask first.
+
 ## Routines
 
 A routine is several commands under one name. Three are there to begin with: "movie mode", "focus mode" and "good night".
 Make your own by saying it: `when I say gym time, volume 80 and open spotify`. "my routines" lists them and "forget
 routine gym time" deletes one. They are buttons in the app and in the widget.
 
-## Alerts
+### Automations
 
-The conversation tells you when the laptop's battery is low, its disk is almost full, or it has been very hot for some
+A routine or a single command can start by itself: at a time, when the phone starts or stops charging or runs low, when
+headphones connect, when the phone comes home or leaves, in a power cut, or when a game starts. Say it as a sentence:
+`when my headphones connect, play music`. "my automations" lists them, "auto rule 2 off" pauses one and "delete automation 2"
+removes it. A time that passed while the laptop was off is skipped.
+
+## What happens by itself
+
+"what happens by itself" shows this list with a switch for each:
+
+- **Power cut:** the screen gets darker, you hear how long the battery lasts, and the laptop sleeps before it is empty.
+- **Hotspot:** when the laptop loses its Wi-Fi and the phone is near, the phone's hotspot steps in, and ends once the Wi-Fi is
+  back. Big downloads wait meanwhile. The laptop must have been in that hotspot once, with its password, and the phone needs
+  "Modify system settings" for LinkAgent. By hand: "hotspot on", "hotspot off", "hotspot auto off".
+- **Codes:** a one-time code from the phone is copied on the laptop, ready to paste.
+- **Phone battery:** almost empty or full is told on the laptop.
+- **Games:** notifications stay quiet while one runs.
+- **Morning brief and nudges:** see the next section.
+
+The conversation also tells you when the laptop's battery is low, its disk is almost full, or it has been very hot for some
 minutes. To turn that off, put `{"alerts": false}` into `data/config.json` and restart the agent.
+
+## What your messages are about
+
+With "Notifications on the laptop" switched on, the laptop reads the phone's messages and mails as they arrive and answers
+"what did I miss", "who is waiting for a reply", "how much did I spend this week" or "any parcels". A notification of a mail only
+has its sender, subject and first lines.
+
+- All of it is worked out on the laptop by rules. Nothing goes to an AI service or anywhere else.
+- The words are kept for three days, sums of money for forty, in `data/inbox.json`. "forget all my messages" deletes them.
+  One-time codes never get there.
+- A small language model can shorten long chats, if there is one in `models/` and llama.cpp next to this folder. It runs on the
+  processor for some seconds, uses no video memory and about 1 GB of ordinary memory, and leaves again.
 
 ## The phone app
 
@@ -106,8 +160,8 @@ Turn on USB debugging on the phone, connect it, and install:
 tools/adb.sh install -r bin/linkagent.apk
 ```
 
-A phone that is already paired needs no cable: `./linkagent send bin/linkagent.apk`, save it in the app, then tap it in the
-phone's Downloads. It goes over the old app and stays paired.
+A phone that is already paired needs no cable: when `tools/build-app.sh` made a newer app, the one on the phone offers to
+update itself. Android asks once whether LinkAgent may install apps.
 
 If the laptop has a firewall, it must let your home network in. For ufw, with your own network's address range:
 
@@ -170,8 +224,22 @@ Android then cancels the app's alarms until you open it again.
 
 - To the phone: `./linkagent send photo.jpg`, or say "send ... to my phone" on the phone. They land in its Download folder.
 - To the laptop: "Send a file to the laptop" in the app's menu, or "Share" in any app. They land in `data/received/`.
-- Both ways ask first. The limit is 25 MB, nothing is overwritten, and both devices must be on the same network:
-  the free relay is made for short messages, so files never go through it.
+- Files and folders of any size. A transfer that breaks off goes on where it stopped.
+- "Files" in the app shows your folders and drives, and fetches or opens what you tap. Hidden files stay hidden.
+- "Scan" photographs pages, straightens them and puts one PDF on the laptop.
+- What the other side sends asks first. Nothing is overwritten, and both devices must be on the same network: the free relay
+  is made for short messages, so files never go through it.
+
+## On the other device
+
+- **Go on there:** "continue on my phone" sends the video that plays in the laptop's browser, at the same second, or the address you
+  copied. In the app, sharing a link offers "Go on there".
+- **Copy and paste:** what you copy on the laptop is ready on the phone. The other way takes one tap, because Android lets no app
+  read the clipboard in the background.
+- **Texting:** "text mum I'm late" asks, then answers her last message in the same app, or sends an SMS from the phone.
+- **Live screen:** the laptop's screen on the phone, with touch, keyboard, touchpad, slide remote and pen. KDE asks once at the
+  laptop whether that is allowed. Same network only.
+- **Notes and lists** are on both and work without the other one. They meet again when both are near.
 
 ## AI, only as a last resort (optional)
 
@@ -216,6 +284,9 @@ If a clock app offers no such button, Android lets nobody else stop its alarm. T
 as far as Android allows and tells you that you still have to stop it on the phone.
 
 ## The phone's notifications on the laptop
+
+The other direction is quieter: what programs on the laptop announce is listed inside the app and never becomes a
+notification of the phone.
 
 Turn on "Notifications on the laptop" in the app's settings. They show on the desktop, where you can answer messages; closing
 one there closes it on the phone. One-time codes get a "Copy" button. Neither the text nor the code is written to a log.
@@ -262,8 +333,12 @@ on the laptop pauses during a call and carries on afterwards.
 
 ## The phone's sound on the laptop
 
-In the app's menu choose "Play this phone's sound on the laptop", then the microphone, or music and videos. The app asks
-every time, and Android asks again before it hands over the sound of apps. While sound is live, both devices show a
+**Over Bluetooth**, the usual way: pair the two once, and the laptop is a speaker for the phone. Android asks nothing. Switch it
+in "Headphones and sound", or say "play my phone's sound here" and "phone sound off".
+
+**Over the Wi-Fi**, without Bluetooth: in the app's menu choose "Play this phone's sound on the laptop", then the microphone, or
+music and videos. The app asks every time, and Android asks again before it hands over the sound of apps, with the same words
+as for sharing the screen. While sound is live, both devices show a
 notification with "Stop". `./linkagent do "listen to my phone"` asks the phone; somebody there has to say yes.
 
 - **Same Wi-Fi only.** The free relay is made for short messages, so sound does not go through it. If the phone leaves
@@ -352,16 +427,23 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 - **Alarms:** some clock apps let nobody else stop their alarm. See "The phone's alarms".
 - **Wayland:** no program may see the screen or press keys in other windows by itself. So brightness, clipboard and
   screenshots go through KDE's own services and need KDE Plasma, and the agent opens apps but does not operate them.
+- **Phone apps while the phone is locked:** Android 12 shows nothing of them. They open once it is unlocked.
+- If the drive with this folder disappears, the agent goes on from memory and saves again when it is back.
 - The laptop rings only while the agent runs. See "Start at login".
 - Voice input uses the phone's own speech recognition, which may send your voice to its maker.
 - The laptop cannot receive commands while it sleeps. They run if it wakes within 10 minutes, otherwise they expire.
 - `./linkagent tell` needs the relay, and a message still waiting for it is lost if the agent stops first.
 - A locked-out phone deletes its reminders when it next contacts the laptop or the relay. One that stays offline keeps ringing what it had.
 
+## Planned for the next version
+
+- **More than one phone.** Several can be paired and chat today, but texting, calling, "continue on my phone", the hotspot and the phone's
+  battery only know one of them, mostly the one paired first. Planned: every request goes to the phone you name or the one you use right
+  now, each phone has its own apps, notifications and battery in the widget, and a new phone fits in by itself once it is paired.
+- **More than one laptop.** The app remembers one laptop only. Planned: a list of laptops in the app with a quick switch, "on the other
+  laptop" in sentences, and lists, clipboard and files between all of them.
+
 ## Ideas for later
 
-- **Controlling the laptop's screen from the phone.** Pictures of it work; live control was left out on purpose. On Wayland no program can do this by
-  itself: the desktop asks for permission at the laptop first. KDE can remember the answer, but has often lost it after a
-  restart ([bug 480235](https://bugs.kde.org/show_bug.cgi?id=480235), [bug 512182](https://bugs.kde.org/show_bug.cgi?id=512182)),
-  which is no good when nobody is there. It would also need far more data than the free relay is made for.
-- Dialling from the laptop.
+- The live screen from away. It needs far more data than the free relay is made for, and KDE has often forgotten its permission after a
+  restart ([bug 480235](https://bugs.kde.org/show_bug.cgi?id=480235), [bug 512182](https://bugs.kde.org/show_bug.cgi?id=512182)).

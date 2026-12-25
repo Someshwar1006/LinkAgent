@@ -431,3 +431,35 @@ fn rules_and_lists() {
     std::fs::write(l.home.join("bin/linkagent.apk"), b"PK app").unwrap();
     assert!(c.pull(&pull, &mut got, &|| true).unwrap() && got == b"PK app");
 }
+
+#[test]
+fn everyday_sentences() {
+    let l = Laptop::start("everyday");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let say = |s: &str| l.cli(&["do", s]);
+    assert!(say("what's 15% of 2300").contains("= 345"));
+    assert!(say("set a timer for 5 minutes").contains("The timer is over"));
+    assert!(say("google cheap flights").contains("https://www.google.com/search?q=cheap+flights"));
+    assert!(say("open wikipedia.org").contains("https://wikipedia.org"));
+    assert!(say("play zorbix lullaby remix").contains("on YouTube"));
+    // Nothing is closed without a yes, and Wi-Fi is not cut either.
+    let q = say("close the notes program");
+    assert!(q.contains("Close this window?") && !q.contains("[dry run] close"), "{q}");
+    assert!(say("turn off wifi").contains("Turn off the laptop's Wi-Fi?"));
+    assert!(say("is the internet working").contains("network Status"));
+    assert!(say("im going to bed").contains("put the laptop to sleep?"));
+
+    let phone = linkagent_core::chat::Phone { battery: Some(63), charging: true, ..Default::default() };
+    let _ = c.ask(&ToLaptop::Chat { id: "q".into(), since: 0, wait: false, hold: 0, calm: true, phone }).unwrap();
+    assert!(say("how is my phone battery").contains("Note is at 63% and charging"));
+
+    assert!(say("sleep in 30 min").contains("The laptop goes to sleep"));
+    assert!(say("cancel the shutdown").contains("Okay, it stays on."));
+    assert!(!say("keep it on").contains("Okay, it stays on.\n[dry"));
+
+    // The phone's sound, asked for by the phone and by a sentence.
+    let ToPhone::Result { ok, msg, .. } = c.ask(&ToLaptop::Tune { id: "t".into(), on: true, name: "Note".into() }).unwrap() else { panic!() };
+    assert!(ok && msg.contains("would play Note"), "{msg}");
+    assert!(say("phone sound off").contains("would play the phone's sound here: false"));
+}

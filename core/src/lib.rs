@@ -4,6 +4,7 @@
 //! own key encrypted, and proves with the one-time secret that it saw the code. Every later connection uses
 //! Noise XK with the stored keys. Both give fresh keys per connection, so recorded traffic cannot be replayed.
 pub mod chat;
+pub mod daily;
 pub mod client;
 mod code;
 pub mod fuzzy;
@@ -528,6 +529,8 @@ pub enum PhoneAct {
     Text,
     /// Opens the address in `text`.
     Link,
+    /// Shows the number of the person in `ring`, ready to be called.
+    Dial,
 }
 
 /// A file the laptop has for a phone.

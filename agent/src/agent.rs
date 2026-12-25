@@ -113,6 +113,10 @@ pub enum Next {
     List(ListAct),
     /// The phone's sound over Bluetooth.
     Tune(bool),
+    /// To call somebody, on the phone.
+    Dial(String),
+    PhoneBattery,
+    Later(Power, Zoned),
     /// Something about what happens by itself, already understood.
     Rule(crate::triggers::Said),
     /// The page or video that is open, for the phone.
@@ -180,6 +184,10 @@ enum Then {
     Plan(Vec<Job>),
     /// Send the chosen one.
     Send(Vec<PathBuf>),
+    /// One of these files, that is to be opened or sent.
+    Found(Vec<PathBuf>),
+    /// This file: open it here, or send it.
+    File(PathBuf),
 }
 
 /// One approved step of an AI plan. The files are fixed when the question is asked, so what runs is what was shown.
@@ -224,6 +232,27 @@ enum Outcome {
 }
 
 /// A friendly word back, also without the AI.
+fn found(p: PathBuf) -> Outcome {
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let dir = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+    Outcome::Ask(format!("Found {name}, in {dir}."), vec!["Open it here".into(), "Send it to my phone".into()], Then::File(p))
+}
+
+/// What to offer somebody who goes.
+fn leaving(text: &str) -> Option<(&'static str, Action)> {
+    let low = text.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "bro" | "linkagent" | "ok" | "okay" | "now" | "man" | "all" | "so")).collect();
+    match w.as_slice() {
+        ["good", "night" | "nite"] | ["goodnight" | "gn" | "gnight"] | ["im" | "am", "going" | "off", "to", "bed" | "sleep"] | ["going", "to", "bed" | "sleep"] | ["im", "sleepy"] | ["time", "to", "sleep"] => {
+            Some(("Good night! Shall I put the laptop to sleep?", Action::Power(Power::Sleep)))
+        }
+        ["bye" | "goodbye" | "cya" | "brb"] | ["im", "leaving" | "out" | "off"] | ["im", "heading" | "going", "out"] | ["heading" | "going", "out"] | ["see", "you" | "ya", "later"] | ["be", "right", "back"] => {
+            Some(("See you! Shall I lock the laptop?", Action::Lock))
+        }
+        _ => None,
+    }
+}
+
 fn small_talk(text: &str) -> Option<&'static str> {
     let low = text.to_lowercase();
     let mut w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
@@ -231,6 +260,7 @@ fn small_talk(text: &str) -> Option<&'static str> {
     let is = |w: &str, all: &[&str]| all.iter().any(|x| messy::close(w, x) || messy::squash(x) == messy::squash(w));
     Some(match w.as_slice() {
         [w] if is(w, &["hi", "hey", "heyy", "hello", "helo", "yo", "sup", "wassup", "whatsup", "hii", "hiya"]) => "Hey! What should I do?",
+        [] if !low.trim().is_empty() => "Ha! What should I do next?",
         ["what's" | "whats" | "wats", "up"] => "Hey! What should I do?",
         ["good", w] if is(w, &["morning", "afternoon", "evening"]) => "Hello! What should I do?",
         [w, ..] if w.len() < 8 && is(w, &["thanks", "thank", "thx", "ty", "thnx", "tysm"]) => "Any time.",
@@ -238,6 +268,10 @@ fn small_talk(text: &str) -> Option<&'static str> {
         ["who", "are", "you"] | ["who", "r", "u"] | ["what", "are", "you"] => {
             "I'm LinkAgent. I look after this laptop and your phone. Ask \"what can you do\" for examples."
         }
+        ["gm" | "morning"] => "Good morning! Say \"morning brief\" to hear what is on today.",
+        ["im" | "i'm", "home" | "back"] | ["back"] | ["home"] => "Welcome back! Say \"what did I miss\" to catch up.",
+        ["sorry" | "nvm" | "nevermind"] | ["never", "mind"] | ["nothing"] => "No problem.",
+        ["love", "you"] | ["i", "love", "you"] | ["good", "job"] | ["well", "done"] | ["you", "are", "the", "best"] => "That is nice to hear. What is next?",
         ["nice" | "cool" | "great" | "perfect" | "awesome" | "ok" | "okay" | "good"] => "Glad to help.",
         _ => return None,
     })
@@ -376,6 +410,18 @@ impl Agent {
         let private = matches!(intent, Intent::Do(Action::ClipboardGet));
         let res = match intent {
             Intent::Do(Action::Text(who, text)) => self.letter(who, text),
+            Intent::Do(Action::Close(name)) => match self.exec.windows(&name).await {
+                l if l.is_empty() => Err(format!("I see no window of \"{name}\".")),
+                l => {
+                    // By name, because a page in the browser can have the name of a program in its title.
+                    let mut names: Vec<String> = l.iter().take(5).map(|w| format!("\u{2022} {}", w.1.chars().take(70).collect::<String>())).collect();
+                    if l.len() > 5 {
+                        names.push(format!("and {} more", l.len() - 5));
+                    }
+                    let q = if l.len() == 1 { "Close this window?" } else { "Close these windows?" };
+                    Ok(Outcome::Ask(format!("{q}\n{}", names.join("\n")), vec!["Yes".into()], Then::Do(Action::Close(name))))
+                }
+            },
             Intent::Do(a) => match a.confirm() {
                 Some(q) => Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a))),
                 None => match self.run(a.clone(), source, &now).await {
@@ -389,6 +435,10 @@ impl Agent {
             },
             Intent::Maybe(say, a) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
             Intent::Ask(q) => Err(q),
+            Intent::Unknown if leaving(&input).is_some() => {
+                let (q, a) = leaving(&input).unwrap_or(("", Action::Lock));
+                Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a)))
+            }
             Intent::Unknown if small_talk(&input).is_some() => Ok(Outcome::Done(small_talk(&input).unwrap_or_default().into())),
             Intent::Unknown => match self.app_called(&input).await {
                 Some(app) => self.exec.open(&app).map(Outcome::Done),
@@ -478,7 +528,7 @@ impl Agent {
                     Ok(Outcome::Done(m)) => Ok(m),
                     Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
                     Ok(Outcome::Show(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::List(_) | Next::Tune(_) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
+                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::List(_) | Next::Tune(_) | Next::Dial(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_)), _)) => {
                         later.push(n);
                         continue;
                     }
@@ -554,6 +604,15 @@ impl Agent {
                     let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());
                     Ok(Outcome::Next(Next::Send(p), msg))
                 }
+                (Some(_), Then::Found(mut l)) => Ok(found(l.swap_remove(n))),
+                (Some(_), Then::File(p)) if n == 0 => {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.exec.visit(&name, &p.display().to_string()).map(Outcome::Done)
+                }
+                (Some(_), Then::File(p)) => {
+                    let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());
+                    Ok(Outcome::Next(Next::Send(p), msg))
+                }
                 (Some(name), Then::Open(query)) => match apps::named(name).await {
                     None => Err(format!("{name} is no longer installed.")),
                     Some(app) => {
@@ -600,6 +659,10 @@ impl Agent {
             let bin = self.paths.root.join("linkagent").display().to_string();
             return self.exec.open(&apps::App::new(name, vec![bin, "app".into(), id.into()])).map(Outcome::Done);
         }
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        if let Some(dir) = crate::daily::folder(&home, &name) {
+            return self.exec.visit(&name, &dir.display().to_string()).map(Outcome::Done);
+        }
         if let Some(chosen) = self.choices().get(&name.to_lowercase()) {
             if let Some(app) = apps::named(chosen).await {
                 return self.exec.open(&app).map(Outcome::Done);
@@ -608,7 +671,10 @@ impl Agent {
         match apps::look_up(&name).await {
             Found::One(app) => self.exec.open(&app).map(Outcome::Done),
             Found::Many(l) => Ok(Outcome::Ask(format!("Which one do you mean by \"{name}\"?"), l, Then::Open(name))),
-            Found::None => Err(format!("No installed app or game matches \"{name}\".")),
+            Found::None => match linkagent_core::daily::site(&name) {
+                Some(url) => self.exec.visit(&name, &url).map(Outcome::Done),
+                None => Err(format!("No installed app or game matches \"{name}\".")),
+            },
         }
     }
 
@@ -660,6 +726,11 @@ impl Agent {
             Action::Handoff => Next::Handoff,
             Action::List(l) => Next::List(l),
             Action::Tune(on) => Next::Tune(on),
+            Action::Dial(who) => Next::Dial(who),
+            Action::PhoneBattery => Next::PhoneBattery,
+            Action::Later(p, at) => Next::Later(p, at),
+            Action::Find(words) => return self.look_for(&words),
+            Action::Play(name) => return self.play(name).await,
             Action::Text(who, text) => Next::Text(who, text),
             Action::Auto(what) => Next::Auto(what),
             Action::Quiet(secs) => Next::Quiet(secs),
@@ -700,6 +771,33 @@ impl Agent {
             }
         }
         Ok(format!("Opened {}, but it has nothing to play yet.", app.name))
+    }
+
+    /// A game or program if one is really called that, or else a search for the song.
+    async fn play(&self, name: String) -> Result<Outcome, String> {
+        match apps::look_up(&name).await {
+            Found::One(app) if name_score(&name, &app.name) >= 85.0 => return self.exec.open(&app).map(Outcome::Done),
+            Found::Many(l) if l.iter().any(|n| name_score(&name, n) >= 85.0) => {
+                return Ok(Outcome::Ask(format!("Which one do you mean by \"{name}\"?"), l, Then::Open(name)));
+            }
+            _ => {}
+        }
+        let url = format!("https://www.youtube.com/results?search_query={}", linkagent_core::daily::escape(&name));
+        self.exec.visit("YouTube", &url)?;
+        Ok(Outcome::Done(format!("Here is \"{name}\" on YouTube.")))
+    }
+
+    /// A file that is wanted here or on the phone.
+    fn look_for(&self, words: &str) -> Result<Outcome, String> {
+        match self.find_file(words)? {
+            Outcome::Ask(_, options, Then::Send(mut l)) if l.len() == 1 => {
+                let p = l.remove(0);
+                let _ = options;
+                Ok(found(p))
+            }
+            Outcome::Ask(q, options, Then::Send(l)) => Ok(Outcome::Ask(q, options, Then::Found(l))),
+            o => Ok(o),
+        }
     }
 
     fn find_file(&self, words: &str) -> Result<Outcome, String> {
@@ -781,6 +879,11 @@ impl Agent {
             | Action::Handoff
             | Action::List(_)
             | Action::Tune(_)
+            | Action::Dial(_)
+            | Action::PhoneBattery
+            | Action::Later(..)
+            | Action::Find(_)
+            | Action::Play(_)
             | Action::Auto(_)
             | Action::Quiet(_)
             | Action::Ring
@@ -791,6 +894,15 @@ impl Agent {
             | Action::Watch(_)
             | Action::Screen => unreachable!("handled in run"),
             Action::Help => Ok(HELP.into()),
+            Action::Say(s) => Ok(s),
+            Action::Web(url) => {
+                let host = url.split('/').nth(2).unwrap_or(&url).trim_start_matches("www.").to_string();
+                self.exec.visit(&host, &url)
+            }
+            Action::Net(n) => self.exec.net(n).await,
+            Action::Close(name) => self.exec.shut(&name).await,
+            Action::Desk => self.exec.desk().await,
+            Action::Heat => self.exec.hot().await,
             Action::VolumeGet => self.exec.volume(None).await,
             Action::VolumeSet(n) => self.exec.volume(Some(&format!("{:.2}", n as f64 / 100.0))).await,
             Action::VolumeStep(n) => {

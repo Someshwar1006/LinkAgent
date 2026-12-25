@@ -38,6 +38,15 @@ pub fn space(p: &Path) -> Option<(u64, u64)> {
     Some((s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64))
 }
 
+/// The processor's heat, in thousandths of a degree.
+pub fn hottest(sys: &Path) -> Option<i64> {
+    let zones = std::fs::read_dir(sys.join("class/thermal")).ok()?;
+    let read = |p: &Path, f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default().trim().to_string();
+    // Other zones report battery limits or nonsense.
+    let cpu = |t: &str| ["x86_pkg_temp", "k10temp", "cpu-thermal", "cpu_thermal", "TCPU"].contains(&t);
+    zones.flatten().map(|z| z.path()).filter(|z| cpu(&read(z, "type"))).filter_map(|z| read(&z, "temp").parse().ok()).max()
+}
+
 impl Alerts {
     pub fn new(sys: &Path) -> Alerts {
         Alerts { sys: sys.into(), battery: 100, disk: false, hot: 0 }
@@ -45,7 +54,7 @@ impl Alerts {
 
     pub fn look(&mut self, home: &Path) -> Vec<Alert> {
         let charge = crate::desktop::charge(&self.sys.join("class/power_supply"));
-        let (battery, heat) = (self.battery(charge), self.heat(self.hottest()));
+        let (battery, heat) = (self.battery(charge), self.heat(hottest(&self.sys)));
         [battery, self.disk(space(home)), heat].into_iter().flatten().collect()
     }
 
@@ -77,14 +86,6 @@ impl Alerts {
         }
         let text = format!("The laptop's disk is almost full: {:.1} GB are left.", free as f64 / 1e9);
         Some(Alert { text, buttons: Vec::new() })
-    }
-
-    fn hottest(&self) -> Option<i64> {
-        let zones = std::fs::read_dir(self.sys.join("class/thermal")).ok()?;
-        let read = |p: &Path, f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default().trim().to_string();
-        // Other zones report battery limits or nonsense.
-        let cpu = |t: &str| ["x86_pkg_temp", "k10temp", "cpu-thermal", "cpu_thermal", "TCPU"].contains(&t);
-        zones.flatten().map(|z| z.path()).filter(|z| cpu(&read(z, "type"))).filter_map(|z| read(&z, "temp").parse().ok()).max()
     }
 
     fn heat(&mut self, now: Option<i64>) -> Option<Alert> {

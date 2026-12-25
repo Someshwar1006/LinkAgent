@@ -569,7 +569,8 @@ fn resolve(dy: Option<Day>, ck: Option<Clock>, part: Option<Part>, rule: Option<
     };
     let tomorrow = today.tomorrow().map_err(|_| bad())?;
     let z = match dy {
-        None if vague => soonest(today).or_else(|| soonest(tomorrow)).ok_or_else(bad)?,
+        // Late in the evening "at 5" is not 5 in the morning.
+        None if vague => soonest(today).or_else(|| at(tomorrow).ok()).ok_or_else(bad)?,
         None => {
             let z = at(today)?;
             if z > *now {
@@ -649,7 +650,7 @@ mod tests {
             ("at 5 pm", "12-20 17:00:00"),
             ("at five pm", "12-20 17:00:00"),
             ("at 5", "12-20 17:00:00"),
-            ("at 3", "12-21 03:00:00"),
+            ("at 3", "12-21 15:00:00"),
             ("at 5:45", "12-20 17:45:00"),
             ("at 17:45", "12-20 17:45:00"),
             ("at 9am", "12-21 09:00:00"),

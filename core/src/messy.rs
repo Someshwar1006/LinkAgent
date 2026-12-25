@@ -68,7 +68,7 @@ const SHORT: &[(&str, &str)] = &[
     ("dl", "download"), ("dls", "downloads"), ("dwnld", "download"), ("dwnlds", "downloads"), ("lappy", "laptop"), ("lap", "laptop"),
     ("pc", "laptop"), ("fone", "phone"), ("fon", "phone"), ("ph", "phone"), ("mobile", "phone"), ("cellphone", "phone"),
     ("mob", "phone"), ("batt", "battery"), ("bat", "battery"), ("btry", "battery"), ("cam", "camera"), ("mic", "microphone"),
-    ("snd", "sound"), ("audio", "sound"), ("max", "maximum"), ("pic", "picture"), ("wen", "when"), ("wn", "when"), ("aftr", "after"),
+    ("snd", "sound"), ("audio", "sound"), ("max", "maximum"), ("pic", "picture"), ("wen", "when"), ("wn", "when"), ("aftr", "after"), ("trn", "turn"), ("dwn", "down"), ("vlm", "volume"), ("ply", "play"), ("proccesor", "processor"), ("cpu", "processor"),
     ("opn", "open"), ("nxt", "next"), ("prev", "previous"), ("plz", "please"), ("lod", "loud"), ("lower", "down"), ("reduce", "down"),
     ("decrease", "down"), ("increase", "up"), ("raise", "up"), ("higher", "up"), ("half", "50"), ("haf", "50"), ("full", "100"), ("ful", "100"), ("ram", "memory"),
     ("display", "screen"), ("monitor", "screen"), ("songs", "song"), ("dont", "don't"), ("y", "why"), ("lvl", "level"), ("sho", "show"), ("al", "all"), ("thats", "that"), ("that's", "that"),
@@ -77,7 +77,7 @@ const SHORT: &[(&str, &str)] = &[
 const SHORT_TIMES: &[(&str, &str)] = &[
     ("tmrw", "tomorrow"), ("tmr", "tomorrow"), ("tmrow", "tomorrow"), ("tomo", "tomorrow"), ("2moro", "tomorrow"),
     ("2mrw", "tomorrow"), ("2morrow", "tomorrow"), ("tonite", "tonight"), ("2nite", "tonight"), ("tn", "tonight"), ("mrng", "morning"),
-    ("evry", "every"), ("wkday", "weekday"), ("hrs", "hours"), ("mints", "minutes"), ("mnts", "minutes"),
+    ("evry", "every"), ("@", "at"), ("wkday", "weekday"), ("hrs", "hours"), ("mints", "minutes"), ("mnts", "minutes"),
 ];
 
 /// Says nothing about what is wanted.
@@ -144,6 +144,10 @@ const PHRASES: &[(&str, &str)] = &[
     ("why slow", "what's running"), ("slow why", "what's running"), ("so slow why", "what's running"), ("memory", "what's running"),
     ("webcam", "webcam"), ("use phone camera", "webcam"), ("phone camera", "webcam"), ("phone webcam", "webcam"), ("use phone webcam", "webcam"),
     ("open phone camera", "webcam"), ("open webcam", "webcam"), ("start webcam", "webcam"),
+    ("can't hear anything", "louder"), ("cant hear anything", "louder"), ("cannot hear anything", "louder"), ("play last song again", "previous song"), ("play last song", "previous song"),
+    ("cancel shut down", "keep it on"), ("stop shut down", "keep it on"), ("abort shut down", "keep it on"), ("cancel shutdown", "keep it on"), ("stop shutdown", "keep it on"), ("don't restart", "keep it on"),
+    ("stop notifications", "do not disturb"), ("what copy", "clipboard"), ("send clipboard", "clipboard"), ("copy clipboard phone", "clipboard"), ("what play", "what's playing"),
+    ("how long till done", "downloads"), ("how long until done", "downloads"), ("disk", "disk space"), ("disk 100", "disk space"),
     ("what do", "help"), ("what help", "help"), ("undo", "undo"),
 ];
 
@@ -162,8 +166,9 @@ const RULES: &[(&str, &str, &str)] = &[
     ("screen show|see|send|what|check|give|picture", "on picture photo happening at view", "show my screen"),
     ("running|open what|which|show|list|check", "app program things window do have on at", "what's running"),
     ("memory what|who|which|why|show|check|how", "using use eating eat taking take hogging much full app program up", "what's running"),
+    ("processor what|who|which|why|show|check|how", "using use eating eat taking take hogging much 100 app program busy high", "what's running"),
     ("slow why", "too very being running", "what's running"),
-    ("phone find|where|ring|lost|locate|lose", "at gone see can't cant make sound", "find my phone"),
+    ("phone find|where|ring|lost|locate|lose", "at gone see can't cant make sound did put leave left last", "find my phone"),
     ("phone mute|silence|silent", "make put on set mode", "mute my phone"),
     ("call hang|reject|decline|cut|end", "up off phone", "reject the call"),
     ("call|phone answer|pick|accept", "up call phone take", "answer the call"),
@@ -449,13 +454,16 @@ fn open(raw: &[&str]) -> Option<(String, Action)> {
 /// "rmeind me tmrw 9am 2 pay rent". Only the word itself and the times are put right; the text stays as it was typed.
 fn remind(raw: &[&str], now: &Zoned) -> Option<(String, Action)> {
     let low: Vec<String> = raw.iter().map(|w| intent::clean(w)).collect();
-    let is = |w: &String| ["remind", "reminder", "remindme"].iter().any(|x| !known().plain.contains(w.as_str()) && slip(w, x) <= 1.8);
+    let is = |w: &String| matches!(w.as_str(), "rmnd" | "rmd" | "remnd" | "rmind") || ["remind", "reminder", "remindme"].iter().any(|x| !known().plain.contains(w.as_str()) && slip(w, x) <= 1.8);
     let at = low.iter().take(5).position(is)?;
     if !low[..at].iter().all(|w| filler(w) || matches!(w.as_str(), "set" | "add" | "create" | "make" | "new")) {
         return None;
     }
     let mut from = at + 1;
     from += usize::from(low.get(from).is_some_and(|w| matches!(squash(w).as_str(), "me" | "em" | "m")));
+    // "remind me 2 call mum", but not "remind me 2 minutes before".
+    let unit = |w: &String| ["min", "hour", "hr", "h", "day", "week", "sec", "pm", "am"].iter().any(|u| w.starts_with(u));
+    from += usize::from(low.get(from).is_some_and(|w| w == "2") && low.get(from + 1).is_some_and(|w| !unit(w)));
     let (raw, low) = (&raw[from..], &low[from..]);
     let first: Vec<&str> = low.iter().map(|w| short(w, SHORT_TIMES).unwrap_or(w)).collect();
     let best: Vec<String> = first
@@ -656,11 +664,11 @@ mod tests {
     fn other_sentences_stay_unknown() {
         let all = [
             "look", "clock", "find my keys", "stop the car", "lock the front door", "clean my screen", "turn off", "turn off the lights",
-            "shut down the project", "restart firefox", "play chess", "send my clipboard to the laptop", "stop", "cancel", "keep", "off",
-            "the space station", "how much is a car", "what is the weather", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
+            "shut down the project", "restart firefox", "play it cool", "send my clipboard to the laptop", "stop", "cancel", "keep", "off",
+            "the space station", "how much is a car", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
             "call me when dinner is done", "shut down when I say so", "how are you", "asdfghjkl", "lol", "?!", "",
             "is the sound of music a good movie", "buy a new battery for the car", "my laptop is old", "next week", "music theory",
-            "mute the lights volume", "mute the volume of the tv", "is my phone charging", "the battery of my car is dead", "don't pause the music", "what is running late", "how long is the song",
+            "mute the lights volume", "mute the volume of the tv", "the battery of my car is dead", "don't pause the music", "what is running late", "how long is the song",
             "who is calling", "picture of a cat", "turn on the lights", "she keeps on talking", "change my password",
         ];
         let bad: Vec<_> = all.iter().map(|s| (s, p(s))).filter(|(_, got)| got != "unknown").collect();

@@ -125,6 +125,14 @@ async fn adapter(c: &Connection) -> zbus::Result<(OwnedObjectPath, String)> {
     found.into_iter().next().ok_or_else(|| io::Error::other("This laptop has no Bluetooth.").into())
 }
 
+/// Turns the laptop's radio on or off.
+pub async fn power(on: bool) -> Result<(), String> {
+    let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
+    let c = crate::exec::connect(true).await.map_err(bad)?;
+    let (path, _) = adapter(&c).await.map_err(bad)?;
+    c.call_method(Some(BLUEZ), &path, Some(PROPERTIES), "Set", &("org.bluez.Adapter1", "Powered", Value::from(on))).await.map(drop).map_err(bad)
+}
+
 /// Of the paired devices, the one that is the phone: the one with this name, or one that is connected, or any phone.
 fn phone(all: Objects, name: &str) -> Option<(OwnedObjectPath, String)> {
     let text = |v: Option<&OwnedValue>| v.and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();

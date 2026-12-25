@@ -68,13 +68,16 @@ The phone's private key is encrypted with a key held in Android's keystore and i
 - `put` sends one part of a file (45 000 bytes) at offset `at`; the first part creates it, the last one gives it its name.
   Only the last part of the name is used. `pong` lists files offered to that phone, `get` fetches a part and `drop` ends
   the offer. An offer lasts an hour. All four are refused when they come through the relay.
+- `pull` asks for a file by its path. After `flow` the file runs over that connection in encrypted parts, from the byte the phone
+  already has. `linkagent:app` instead of a path is the newest app. `folder` lists what is in one, nothing hidden.
 
 ## Ringing
 
 - `ringing` says that something rings on the phone, `quiet` that it ended. On the local network the laptop holds back its
   answer for up to 15 seconds until somebody presses Stop or Snooze; the phone asks again while it rings. Through the
   relay the decision comes as an `act` message, which wakes the phone. An `act` counts once per id and lasts two minutes.
-- `act` can say stop, snooze, find, mute or unmute, and nothing else.
+- `act` can also say find, mute, unmute, reply, dismiss, spoton, spotoff, quieton, quietoff, text (an SMS that was approved on the
+  laptop), link (a page to go on with) and dial. The last two only show a notification: opening it takes a tap.
 - News from the phone (`ringing`, `quiet`, `said`) is never answered through the relay, so it causes no extra pushes.
 - A `ringing` has a kind: `alarm`, `call` for an incoming call, or `talking` once it was answered. For calls, `act` can
   also say answer, reject (or hang up) and hush. The laptop only sends these for a call that the phone has reported.
@@ -93,6 +96,14 @@ The phone's private key is encrypted with a key held in Android's keystore and i
 - `apps` is the list of the phone's apps with their icons, in parts. Nothing changes until the last part is there.
 - `put` with the kind "photo" is a new picture, which lands in `data/received/photos` without a question.
 - `hear` is live sound in the other direction: after "ok" the laptop sends its sound as plain samples, on the local network only.
+
+## Lists, wallpaper and Bluetooth sound
+
+- `lists` brings entries that changed, and is answered with the laptop's from number `from` on, in parts. Each entry has the time of its
+  last change, and the newer one wins. Deleted entries stay as a mark for 60 days, so they do not come back.
+- `chat` names the laptop's wallpaper as `paper-<hash>.jpg`, and `picture` fetches it like any other.
+- `tune` asks the laptop to connect to the phone as a Bluetooth speaker, or to end that. The sound itself is Bluetooth's own.
+- `view` opens the live screen: the laptop sends H.264 pictures, the phone sends touches and keys. Local network only.
 
 ## Live sound
 

@@ -80,6 +80,33 @@ pub enum Action {
     /// Show a picture of the screen in the conversation.
     Screen,
     Help,
+    /// The answer itself, for example of a sum.
+    Say(String),
+    /// Opens this address in the browser.
+    Web(String),
+    Net(Net),
+    /// Closes the windows of a program. Asked first.
+    Close(String),
+    /// Looks for a file, to open or to send it.
+    Find(String),
+    /// Gets the phone ready to call somebody. The call itself starts there.
+    Dial(String),
+    /// A game or program with that name, or else a song or video.
+    Play(String),
+    /// Shows the desktop.
+    Desk,
+    Heat,
+    PhoneBattery,
+    /// Off, asleep or restarted at that time.
+    Later(Power, Zoned),
+}
+
+/// The laptop's own network.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Net {
+    Wifi(bool),
+    Blue(bool),
+    Status,
 }
 
 /// What can be set or asked about one program.
@@ -122,6 +149,7 @@ impl Action {
             Action::Power(Power::Sleep) => Some("Put the laptop to sleep? It cannot be reached until someone wakes it."),
             Action::Power(Power::Shutdown) => Some("Shut down the laptop? Unsaved work is lost."),
             Action::Power(Power::Restart) => Some("Restart the laptop? Unsaved work is lost."),
+            Action::Net(Net::Wifi(false)) => Some("Turn off the laptop's Wi-Fi? Your phone then only reaches it over Bluetooth or the cable."),
             _ => None,
         }
     }
@@ -150,6 +178,12 @@ impl Action {
                 | Watch(_)
                 | Screen
                 | Help
+                | Say(_)
+                | Net(crate::intent::Net::Status)
+                | Find(_)
+                | Heat
+                | PhoneBattery
+                | Desk
         ) || matches!(self, Look(l) if l.harmless())
             || matches!(self, List(ListAct::Show(_) | ListAct::All))
     }
@@ -189,6 +223,10 @@ impl Action {
             Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
             Fetch(_) => "Starting the download",
+            Web(_) => "Opening the page",
+            Net(_) => "Looking at the network",
+            Find(_) => "Looking for the file",
+            Dial(_) => "Calling the phone",
             _ => "On it",
         }
     }
@@ -298,6 +336,8 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
             let name = rest[skip.min(rest.len())..rest.len() - end - chat].join(" ");
             if name.is_empty() {
                 ask("Open what?")
+            } else if let Some(url) = crate::daily::site(&name).filter(|_| name.contains('.')) {
+                Intent::Do(Action::Web(url))
             } else {
                 Intent::Do(Action::Open(name))
             }
@@ -320,6 +360,9 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
             }
             if let Some((_, a, _)) = crate::programs::read(&t, now, true) {
                 return Intent::Do(a);
+            }
+            if let Some(i) = crate::daily::read(&raw, &t, now) {
+                return i;
             }
             match corrected(&t) {
                 Some(l) => simple(&l),
@@ -504,6 +547,16 @@ fn seek(t: &[&str]) -> Option<Media> {
 
 /// Phrases that must match as a whole, so extra words never trigger an action by accident.
 pub(crate) fn simple(t: &[&str]) -> Intent {
+    // "increase the brightness to 80" is not 80 more.
+    let to = t.windows(2).find(|w| w[0] == "to").and_then(|w| w[1].parse::<u8>().ok()).filter(|n| *n <= 100);
+    match (plainly(t), to) {
+        (Intent::Do(Action::VolumeStep(_)), Some(n)) => Intent::Do(Action::VolumeSet(n)),
+        (Intent::Do(Action::BrightnessStep(_)), Some(n)) => Intent::Do(Action::BrightnessSet(n)),
+        (i, _) => i,
+    }
+}
+
+fn plainly(t: &[&str]) -> Intent {
     let core: Vec<&str> =
         t.iter().copied().filter(|w| !matches!(*w, "the" | "my" | "a" | "to" | "it" | "by" | "percent")).collect();
     let device = |w: &str| matches!(w, "screen" | "laptop" | "computer" | "pc" | "desktop");
@@ -1032,7 +1085,7 @@ mod tests {
             "turn off the lights",
             "shut down the project",
             "restart firefox",
-            "play chess",
+            "play it cool",
             "send my clipboard to the laptop",
             "volume of a sphere",
             "call me when dinner is done",

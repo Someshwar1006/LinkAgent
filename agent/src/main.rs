@@ -17,6 +17,7 @@ mod bus;
 mod care;
 mod chat;
 mod daemon;
+mod daily;
 mod desktop;
 mod devices;
 mod exec;

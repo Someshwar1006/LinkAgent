@@ -116,11 +116,21 @@ interface Acts {
     fun mic() {}
     fun share(on: Boolean) {}
     fun step(s: Step) {}
+    /** What is in a folder of the laptop, or what is wrong. */
+    fun folder(path: String, then: (Shelf?, String) -> Unit) {}
+    fun getFolder(s: Shelf) {}
+    /** Asks what to do with a file of the laptop. */
+    fun file(i: Item) {}
+    fun open(m: Move) {}
+    fun again(m: Move) {}
+    fun camera(p: Paper) {}
+    /** Cuts out the page that is shown, or sends all of them. */
+    fun paper(p: Paper, cut: Boolean) {}
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Controls", Draw.SLIDERS), DOWNLOADS("Downloads", Draw.DOWN) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO }
-enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES, LINK }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, PAPER }
+enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES, LINK, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
 class Ask(val title: String, val text: String = "", val options: List<Pair<String, () -> Unit>>, val strong: Boolean = true, val no: String? = "Cancel", val field: String? = null, val typed: (String) -> Unit = {}, val gone: () -> Unit = {})
@@ -139,6 +149,9 @@ class View {
     var switches by mutableStateOf<Map<More, Boolean>>(emptyMap())
     var locked by mutableStateOf(false)
     var full by mutableStateOf<Shot?>(null)
+    /** Where the files page was last. */
+    var folder = ""
+    val paper = Paper()
     /** Goes up to begin again. */
     var tries by mutableStateOf(0)
     /** What the volume keys do while slides are shown: true is the next one. */
@@ -161,6 +174,8 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.SCREEN -> ScreenPage(v, a)
             Page.NOTICES -> NoticesPage(t, v, a)
             Page.AUTO -> AutoPage(t, v, a)
+            Page.FILES -> FilesPage(v, a)
+            Page.PAPER -> PaperPage(v.paper, v, a)
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
             Page.MAIN -> Main(t, v, a)
@@ -423,6 +438,8 @@ private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
         // From far away there are only single pictures.
         Triple("See screen", Draw.SCREEN) { v.page = if (t.way == Way.LOCAL && t.via != Via.BLUE) Page.LIVE else Page.SCREEN },
         Triple("Touchpad", Draw.MOUSE) { v.page = Page.PAD },
+        Triple("Files", Draw.FOLDER) { v.page = Page.FILES },
+        Triple("Scan", Draw.CAMERA) { v.page = Page.PAPER },
         Triple("Find a file", Draw.FIND) { a.more(More.FIND_FILE) },
         Triple("Clipboard", Draw.CLIP) { a.more(More.CLIP_GET) },
         Triple("Headphones", Draw.HEAD) { v.page = Page.SOUND },
@@ -430,7 +447,6 @@ private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
         Triple("Ring laptop", Draw.BELL) { a.say("ring my laptop"); v.tab = Tab.CHAT },
         Triple("Hotspot", Draw.SPOT) { a.say("hotspot on"); v.tab = Tab.CHAT },
         Triple("Games", Draw.GAMES) { a.say("list games"); v.tab = Tab.CHAT },
-        Triple("Reminders", Draw.CLOCK) { a.more(More.REMINDERS) },
         Triple("By itself", Draw.SPARK) { v.page = Page.AUTO },
         Triple(if (m.muted) "Unmute" else "Mute", Draw.VOLUME) { a.quietly(if (m.muted) "unmute" else "mute") },
         Triple("Lock", Draw.LOCK) { a.quietly("lock") },
@@ -581,7 +597,7 @@ private fun DownloadsPage(t: Talk, a: Acts) {
                     Icon(if (j.phase == "done") Draw.CHECK else Draw.CLOSE, color = if (j.phase == "done") Ink.good else Ink.bad)
                     Column(Modifier.weight(1f)) { T(j.name, size = 15f, weight = 600, lines = 1); T(j.detail(), size = 13f, color = Ink.dim, lines = 2) }
                     if (j.phase == "failed" && j.by == "LinkAgent") Btn("Try again", kind = Kind.OUTLINE, height = 44.dp) { a.job(j.id, "resume") }
-                    else if (j.phase == "done" && j.total in 1..Laptop.MAX_FILE) Btn("Send here", kind = Kind.OUTLINE, height = 44.dp) { a.say("send ${j.name} to my phone") }
+                    else if (j.phase == "done" && j.total > 0) Btn("Send here", kind = Kind.OUTLINE, height = 44.dp) { a.say("send ${j.name} to my phone") }
                 }
             }
             if (t.jobs.isEmpty()) item {

@@ -58,6 +58,9 @@ object Ringing {
         val what = m.getString("act")
         if (what == "wait" || !Store.get(c).firstTime(m.getString("id"))) return
         if (what == "reply" || what == "dismiss") return AlarmListener.answer(m.getString("ring"), if (what == "reply") m.optString("text") else null)
+        // The network needs a moment to take an SMS.
+        if (what == "text") return Laptop.pool.execute { say(c, Sms.send(c, m.getString("ring"), m.optString("text"))) }
+        if (what == "link") return Handoff.open(c, m.getString("ring"), m.optString("text"))
         // The hotspot takes some seconds, and the line to the laptop does not wait for it.
         if (what.startsWith("spot")) return Laptop.pool.execute { val (ok, text) = run(c, what); if (!ok) say(c, text) else Talk.get(c).poke() }
         val (ok, text) = run(c, what, m.getString("ring"))
@@ -255,7 +258,10 @@ class AlarmListener : NotificationListenerService() {
         val name = runCatching { packageManager.run { getApplicationLabel(getApplicationInfo(s.packageName, 0)).toString() } }.getOrDefault(s.packageName)
         val m = JSONObject().put("t", "note").put("id", id).put("app", s.packageName).put("name", name).put("title", title).put("text", text)
             .put("reply", reply(n) != null).put("code", code(again))
-        Laptop.pool.execute { if (runCatching { Laptop.get(this).near(m) }.getOrDefault(false)) Talk.get(this).listen(if (reply(n) != null) 600_000 else 120_000) }
+        Laptop.pool.execute {
+            if (runCatching { Laptop.get(this).near(m) }.getOrDefault(false)) Talk.get(this).listen(if (reply(n) != null) 600_000 else 120_000)
+            else Later.put(this, m)
+        }
     }
 
     private val last = LinkedHashMap<String, String>()
@@ -311,7 +317,7 @@ class AlarmListener : NotificationListenerService() {
     private fun onNotificationRemoved(s: StatusBarNotification, stays: Boolean) {
         if (!stays) told.remove(s.key)?.let { id ->
             last.remove(s.key)
-            Laptop.pool.execute { runCatching { Laptop.get(this).near(JSONObject().put("t", "gone").put("id", id)) } }
+            Laptop.pool.execute { Later.gone(this, id); runCatching { Laptop.get(this).near(JSONObject().put("t", "gone").put("id", id)) } }
         }
         val id = seen.remove(s.key) ?: return
         loud()

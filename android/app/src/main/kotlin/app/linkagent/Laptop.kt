@@ -403,88 +403,45 @@ class Laptop private constructor(private val context: Context) {
         runCatching { collect(0, false, seal("", null, m, NEWS_TTL), NEWS_TTL) }.onFailure { Log.w("LinkAgent", "news: $it") }
     }
 
-    private val fetching = Collections.synchronizedSet(HashSet<String>())
-
-    /** A file operation on the laptop's current address, off the main thread. Files never go through the relay. */
-    private fun file(op: String, vararg more: Pair<String, Any?>): JSONObject {
-        val l = store.laptop ?: throw IOException("No laptop is paired.")
-        val r = Native.ask(op, "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), *more)
-        if (r.getString("state") != "done") throw IOException(if (talk.way == Way.LOCAL) r.getString("msg") else "Files go straight to the laptop, and it is not near right now.")
+    /** Moves one file, whose descriptor belongs to the Rust side from now on. */
+    fun move(op: String, m: JSONObject, fd: Int): JSONObject {
+        val l = store.laptop ?: run { ParcelFileDescriptor.adoptFd(fd).close(); return JSONObject().put("state", "refused").put("msg", "No laptop is paired.") }
+        val r = Native.ask(op, "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), "m" to m, "fd" to fd)
+        Log.i("LinkAgent", "$op: ${r.getString("state")}")
         return r
     }
 
-    private fun transfer(said: String, job: (File) -> String) {
-        val e = entry(said)
-        store.add(e)
-        pool.execute {
-            val tmp = File.createTempFile("file", null, context.cacheDir)
-            try {
-                store.settle(e.id, true, job(tmp))
-            } catch (x: Exception) {
-                store.settle(e.id, false, x.message ?: "$x")
-            } finally {
-                tmp.delete()
-            }
+    /** The laptop need not keep what it got of this file so far. */
+    fun dropped(id: String) { direct("", null, false, JSONObject().put("t", "drop").put("id", id).put("got", false)) }
+
+    /** What is in a folder of the laptop, or what is wrong. With [deep] every file below it. */
+    fun folder(path: String, deep: Boolean = false): Pair<Shelf?, String> {
+        val all = ArrayList<Item>()
+        while (true) {
+            val r = direct("", null, true, JSONObject().put("t", "folder").put("id", "f").put("path", path).put("from", all.size).put("deep", deep))
+            val f = r.optJSONObject("folder")
+                ?: return null to r.optString("msg").takeIf { r.getString("state") == "done" && it.isNotEmpty() }.let { it ?: context.getString(R.string.files_far) }
+            val l = f.getJSONArray("list")
+            for (i in 0 until l.length()) l.getJSONObject(i).let { all += Item(it.getString("name"), it.getString("path"), it.optBoolean("dir"), it.optLong("size"), it.optLong("at")) }
+            if (!f.getBoolean("more") || l.length() == 0) return Shelf(f.getString("name"), path, f.optString("up").takeIf { f.has("up") && !f.isNull("up") }, all) to ""
         }
     }
 
-    /** Gets an offered file and puts it into this phone's Download folder. */
-    fun fetch(o: JSONObject) {
-        val id = o.getString("id")
-        if (!fetching.add(id)) return
-        val name = o.getString("name")
-        transfer(context.getString(R.string.file_get, name)) { tmp ->
-            try {
-                file("get", "id" to id, "size" to o.getLong("size"), "path" to tmp.path)
-                val v = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val r = context.contentResolver
-                val to = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw IOException("This phone could not save the file.")
-                try {
-                    r.openOutputStream(to)!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
-                    r.update(to, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-                } catch (x: Exception) {
-                    r.delete(to, null, null)
-                    throw x
-                }
-                context.getString(R.string.file_saved)
-            } finally {
-                fetching.remove(id)
-            }
-        }
-    }
+    fun show(path: String): String = direct("", null, true, JSONObject().put("t", "show").put("id", "s").put("path", path)).optString("msg").ifEmpty { context.getString(R.string.files_far) }
+
+    /** Gets an offered file into this phone's Download folder. */
+    fun fetch(o: JSONObject) = Moves.offered(context, o.getString("id"), o.getString("name"), o.getLong("size"))
 
     fun decline(o: JSONObject) = pool.execute {
         direct("", null, false, JSONObject().put("t", "drop").put("id", o.getString("id")).put("got", false))
     }
 
-    fun sendFile(from: Uri, name: String) = transfer(context.getString(R.string.file_send, name)) { tmp -> upload(from, name, tmp) }
-
     /** A new picture for the widget on the laptop. Not worth a line in the conversation. */
     fun sendPhoto(from: Uri, name: String) {
-        val tmp = File.createTempFile("photo", null, context.cacheDir)
-        try { upload(from, name, tmp, "photo") } finally { tmp.delete() }
-    }
-
-    private fun upload(from: Uri, name: String, tmp: File, kind: String = ""): String {
-        val input = context.contentResolver.openInputStream(from) ?: throw IOException("That file cannot be read.")
-        input.use { i ->
-            tmp.outputStream().use { o ->
-                val b = ByteArray(64 * 1024)
-                var n = 0L
-                while (true) {
-                    val k = i.read(b)
-                    if (k < 0) break
-                    n += k
-                    // Checked here too: not every app says how big its file is.
-                    if (n > MAX_FILE) throw IOException(context.getString(R.string.file_big))
-                    o.write(b, 0, k)
-                }
-            }
-        }
-        return file("put", "id" to UUID.randomUUID().toString(), "name" to name, "path" to tmp.path, "kind" to kind).getString("msg")
+        val fd = context.contentResolver.openFileDescriptor(from, "r") ?: throw IOException("That photo cannot be read.")
+        val m = JSONObject().put("t", "push").put("id", UUID.randomUUID().toString()).put("name", name).put("size", fd.statSize).put("kind", "photo")
+        val r = move("push", m, fd.detachFd())
+        if (r.getString("state") != "done") throw IOException(r.optString("msg"))
     }
 
     /** Sends live sound from [pipe] until either side ends it. Returns what to tell the user, or null if they stopped it here. */
@@ -595,7 +552,6 @@ class Laptop private constructor(private val context: Context) {
         /** Changes to reminders may wait a day in the relay (seconds). */
         private const val SYNC_TTL = 86_400L
         private const val NEWS_TTL = 100L
-        const val MAX_FILE = 25L * 1024 * 1024
         val pool: ExecutorService = Executors.newCachedThreadPool()
         @Volatile private var it: Laptop? = null
         fun get(c: Context): Laptop = it ?: synchronized(this) { it ?: Laptop(c.applicationContext).also { l -> it = l } }

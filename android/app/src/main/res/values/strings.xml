@@ -140,4 +140,5 @@
     <string name="photos_text">Each picture you take from now on goes to the laptop when both are on the same Wi-Fi, into its LinkAgent folder. The newest ones show in the widget there.</string>
     <string name="view_wifi">For this the phone has to be on the same Wi-Fi as the laptop, or on the cable.</string>
     <string name="quiet_access">The phone stays loud. In the LinkAgent app, switch on "Notifications on the laptop" once, then it can be quiet, too.</string>
+    <string name="files_far">The laptop is not near. Files go straight between the two, over the same Wi-Fi or the cable.</string>
 </resources>

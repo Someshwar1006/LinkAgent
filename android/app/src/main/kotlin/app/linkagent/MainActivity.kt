@@ -96,11 +96,17 @@ class MainActivity : ComponentActivity(), Acts {
                 @Suppress("DEPRECATION")
                 val uri = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 val text = i.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-                if (uri?.scheme == "content") offerFile(uri)
+                if (uri?.scheme == "content") offerFiles(listOf(uri))
                 else if (!text.isNullOrEmpty()) shared(text)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val l = i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.filter { it.scheme == "content" }
+                if (!l.isNullOrEmpty()) offerFiles(l)
             }
             TYPE -> { view.tab = Tab.CHAT; view.type = true }
         }
+        if (i.getStringExtra("page") == "files") view.page = Page.FILES
         i.action = null
     }
 
@@ -108,7 +114,7 @@ class MainActivity : ComponentActivity(), Acts {
     private fun shared(text: String) {
         val link = Regex("https?://\\S+").find(text)?.value
         ask(Ask(if (link != null) "Send this link to the laptop?" else "Send this text to the laptop?", text.take(300), listOfNotNull(
-            link?.let { "Open it there" to { say("open $it") } },
+            link?.let { "Go on there" to { say("open ${Handoff.link(this, it)}") } },
             link?.let { "Download it there" to { say("download $it"); view.tab = Tab.DOWNLOADS } },
             "Copy it to its clipboard" to { laptop.sendClipboard(link ?: text) },
         )))
@@ -199,12 +205,12 @@ class MainActivity : ComponentActivity(), Acts {
     }
 
     override fun add() = ask(Ask("Send something", options = listOf(
-        "A photo or file" to { file.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")) },
+        "Photos or files" to { more(More.FILE_SEND) },
+        "A whole folder" to { more(More.FOLDER_SEND) },
+        "A scan of paper" to { view.page = Page.PAPER },
         "What I copied on this phone" to { sendClipboard() },
         "Get what I copied on the laptop" to { laptop.send("send my clipboard to my phone") },
     ), strong = false))
-
-    private val file = registerForActivityResult(StartActivityForResult()) { r -> r.data?.data?.let(::offerFile) }
 
     override fun load(name: String, size: Long): ImageBitmap? = laptop.picture(name, size)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
 
@@ -258,20 +264,71 @@ class MainActivity : ComponentActivity(), Acts {
 
     // ---- Files and clipboard
 
-    /** Asks before sending the file. */
-    private fun offerFile(uri: Uri) {
+    /** Asks before sending what another app shared. */
+    private fun offerFiles(l: List<Uri>) {
         var name = "file"
-        var size = -1L
-        runCatching {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
-                if (it.moveToFirst()) {
-                    name = it.getString(0) ?: name
-                    if (!it.isNull(1)) size = it.getLong(1)
-                }
+        runCatching { contentResolver.query(l[0], arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) name = it.getString(0) ?: name } }
+        ask(Ask("Send this to ${store.laptop?.getString("name")}?", if (l.size == 1) name else "$name and ${l.size - 1} more", listOf("Send" to { sendFiles(l) })))
+    }
+
+    private fun sendFiles(l: List<Uri>) { if (l.isNotEmpty()) { Moves.send(this, l); view.page = Page.FILES } }
+
+    private val many = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { sendFiles(it) }
+    private val tree = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Moves.sendFolder(this, u) }
+    private val photo = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) later({ Scanner.load(Scanner.photo(this)) }) { b -> if (b != null) view.paper.take(b) }
+    }
+
+    override fun folder(path: String, then: (Shelf?, String) -> Unit) = later({ laptop.folder(path) }) { (s, bad) -> then(s, bad) }
+
+    override fun getFolder(s: Shelf) = ask(Ask("Get \"${s.name}\"?", "The whole folder goes to Download/LinkAgent on this phone.", listOf("Get it" to {
+        later({ laptop.folder(s.path, true) }) { (all, bad) ->
+            if (all == null) toast(bad)
+            else {
+                val size = all.list.sumOf { it.size }
+                val free = android.os.StatFs(filesDir.path).availableBytes
+                if (size + 500_000_000 > free) toast("That is ${Job.size(size)}, and this phone has ${Job.size(free)} left.")
+                else if (size < 300_000_000) Moves.get(this, all.list, s.name)
+                else ask(Ask("That is ${Job.size(size)}", "${all.list.size} files", listOf("Get them" to { Moves.get(this, all.list, s.name) })))
             }
         }
-        if (size > Laptop.MAX_FILE) return toast(getString(R.string.file_big))
-        ask(Ask("Send this to ${store.laptop?.getString("name")}?", if (size < 0) name else "$name, ${Job.size(size)}", listOf("Send" to { laptop.sendFile(uri, name) })))
+        Unit
+    })))
+
+    override fun file(i: Item) = ask(Ask(i.name, Job.size(i.size), listOfNotNull(
+        "Save on this phone" to { Moves.get(this, listOf(i)) },
+        if (i.shows) "Open on the laptop" to { later({ laptop.show(i.path) }) { toast(it) } } else null,
+    )))
+
+    override fun open(m: Move) {
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(m.uri ?: return, kind(m.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(i) }.onFailure { toast("No app here opens this kind of file.") }
+    }
+
+    override fun again(m: Move) = Moves.again(this, m)
+
+    override fun camera(p: Paper) {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) return allow.launch(arrayOf(Manifest.permission.CAMERA))
+        Scanner.photo(this).delete()
+        Scanner.photo(this).createNewFile()
+        runCatching { photo.launch(Scanner.uri(this)) }.onFailure { toast("This phone has no camera app for this.") }
+    }
+
+    override fun paper(p: Paper, cut: Boolean) {
+        val b = p.photo
+        if (cut) {
+            if (b == null) return
+            val at = p.at.toList()
+            later({ Scanner.clean(Scanner.cut(b, at), p.look) }) { p.pages.add(it); p.photo = null }
+        } else {
+            val l = p.pages.toList()
+            val name = "Scan " + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm")) + ".pdf"
+            later({
+                val f = java.io.File(java.io.File(filesDir, "scans").apply { mkdirs(); listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() } }, name)
+                f.outputStream().use { Scanner.pdf(l, it) }
+                f
+            }) { f -> p.pages.clear(); Moves.send(this, f, name); view.page = Page.FILES }
+        }
     }
 
     private val offers = HashSet<String>()
@@ -296,6 +353,8 @@ class MainActivity : ComponentActivity(), Acts {
         when (what) {
             More.REMINDERS -> reminders()
             More.SOUND -> view.page = Page.SOUND
+            More.FILE_SEND -> many.launch(arrayOf("*/*"))
+            More.FOLDER_SEND -> tree.launch(null)
             More.CLIP_SEND -> sendClipboard()
             More.CLIP_GET -> ask(Ask("Clipboard", options = listOf(
                 "Get what I copied on the laptop" to { laptop.send("send my clipboard to my phone"); view.tab = Tab.CHAT },
@@ -363,6 +422,7 @@ class MainActivity : ComponentActivity(), Acts {
         Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)
         Step.SPOT -> open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
         Step.BLUE -> blue()
+        Step.TEXT -> allow.launch(arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS))
     }
 
     private val blueAllowed = registerForActivityResult(RequestMultiplePermissions()) { refresh(); if (Near.get(this).blue.allowed) blue() }

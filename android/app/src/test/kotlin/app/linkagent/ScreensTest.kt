@@ -85,7 +85,7 @@ class ScreensTest {
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
         val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
-            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "auto" to ::auto)
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "auto" to ::auto, "files" to ::files, "paper" to ::paper)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
     }
@@ -118,6 +118,43 @@ class ScreensTest {
             Line("5", at + 25, true, "and close it", "sending"),
         ), emptyList(), t.laptop, "", Way.RELAY)
         shoot("talking") { App(t, view(), object : Acts { override fun load(name: String, size: Long): ImageBitmap = pic }) }
+    }
+
+    private fun files() {
+        fun acts(s: Shelf) = object : Acts { override fun folder(path: String, then: (Shelf?, String) -> Unit) = then(s, "") }
+        val now = System.currentTimeMillis() / 1000
+        val l = listOf(Item("Series", "/s", true), Item("Wallpapers", "/w", true), Item("ubuntu-26.04-desktop-amd64.iso", "/u", size = 6_100_000_000, at = now - 600), Item("Trip to the mountains.mp4", "/t", size = 812_000_000, at = now - 4000), Item("Slow Harbour - Evening Water.flac", "/m", size = 31_400_000, at = now - 90_000), Item("IMG_2041.jpg", "/i", size = 4_100_000, at = now - 400_000), Item("Rent contract.pdf", "/p", size = 220_000, at = now - 40_000_000))
+        Moves.list.clear()
+        Moves.list += Move("Trip to the mountains.mp4", 812_000_000, false).apply { done = 517_000_000; state = "goes" }
+        shoot("files") { App(talk(), view().apply { page = Page.FILES; folder = "/d" }, acts(Shelf("Downloads", "/d", "/", l))) }
+        Moves.list.clear()
+    }
+
+    private fun paper() {
+        val b = Bitmap.createBitmap(1200, 1600, Bitmap.Config.ARGB_8888)
+        val g = android.graphics.Canvas(b)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        g.drawColor(0xFF5A4636.toInt())
+        // A sheet that lies a little turned, with a shadow over its lower half.
+        g.save(); g.rotate(6f, 600f, 800f)
+        p.color = 0xFFE9E4DA.toInt(); g.drawRect(210f, 250f, 990f, 1350f, p)
+        p.color = 0xFF23232B.toInt(); p.textSize = 58f; g.drawText("Rent contract", 280f, 380f, p)
+        p.textSize = 26f; for (k in 0..24) g.drawText("The tenant pays the rent on the first day of each month,", 280f, 460f + k * 34, p)
+        p.shader = android.graphics.LinearGradient(0f, 700f, 0f, 1350f, 0, 0x66000000, android.graphics.Shader.TileMode.CLAMP); g.drawRect(210f, 700f, 990f, 1350f, p); p.shader = null
+        g.restore()
+        val c = Scanner.corners(b)
+        val want = listOf(270f to 212f, 1045f to 293f, 930f to 1388f, 155f to 1306f)
+        for ((i, q) in want.withIndex()) assertTrue("corner $i: ${c[i].x * 1200}, ${c[i].y * 1600}", kotlin.math.hypot(c[i].x * 1200 - q.first, c[i].y * 1600 - q.second) < 30)
+        val done = Scanner.clean(Scanner.cut(b, c), Scanner.Look.CLEAN)
+        java.io.File("build/screens/scan.png").outputStream().use { done.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // Below the last line, where the shadow is darkest.
+        val strip = (done.width / 5 until done.width * 4 / 5 step 7).flatMap { x -> (15..40 step 5).map { done.getPixel(x, done.height - it) and 255 } }
+        assertTrue("the shadow is gone: ${strip.min()} to ${strip.max()}", strip.count { it > 225 } > strip.size * 0.95)
+        val f = java.io.File("build/screens/scan.pdf")
+        f.outputStream().use { Scanner.pdf(listOf(done, Scanner.clean(Scanner.cut(b, c), Scanner.Look.INK)), it) }
+        val acts = object : Acts {}
+        shoot("paper") { App(talk(), view().apply { page = Page.PAPER; paper.take(b) }, acts) }
+        shoot("pages") { App(talk(), view().apply { page = Page.PAPER; paper.pages += done; paper.pages += done }, acts) }
     }
 
     private fun auto() {

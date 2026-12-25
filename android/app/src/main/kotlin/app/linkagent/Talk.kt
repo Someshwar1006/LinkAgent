@@ -225,6 +225,7 @@ class Talk private constructor(private val context: Context) {
             runCatching { Laptop.get(context).sync(true) }.onSuccess { store["rems"] = rems }.onFailure { Log.i("LinkAgent", "reminders later: $it") }
         }
         for (o in n.optJSONArray("orders").all()) Ringing.act(context, o)
+        if (whole && way == Way.LOCAL && Later.any(context)) Laptop.pool.execute { runCatching { Later.send(context, Laptop.get(context)) } }
         if (n.optBoolean("files")) Laptop.pool.execute { runCatching { Laptop.get(context).offers() } }
         if (n.has("jobs") && !n.isNull("jobs")) Progress.show(context, this)
         Widget.update(context)

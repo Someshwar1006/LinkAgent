@@ -14,11 +14,13 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
     <!-- Live sound to the laptop, asked for when the user first starts it. Android wants this for the sound of apps too -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Keeps the line to the laptop while the app is closed. Android wants the second for that kind of service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
@@ -68,6 +70,7 @@
             </intent-filter>
             <intent-filter android:label="@string/share_label">
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
@@ -123,6 +126,8 @@
             </intent-filter>
         </service>
         <!-- Runs only while sound is live -->
+        <service android:name=".MoveService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <provider android:name=".ScanProvider" android:authorities="${applicationId}.scan" android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".SoundService" android:exported="false" android:foregroundServiceType="microphone|mediaProjection" />
         <service android:name=".HearService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <!-- Besides the app itself only Android's own debugging shell can start these two: the laptop wakes the app with

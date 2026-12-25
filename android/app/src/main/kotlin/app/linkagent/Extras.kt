@@ -170,8 +170,8 @@ class PhotoJob : JobService() {
             val m = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val what = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.SIZE)
             val new = ArrayList<Triple<Long, String, Long>>()
-            c.contentResolver.query(m, what, "${MediaStore.Images.Media.DATE_ADDED} > ? AND ${MediaStore.Images.Media.IS_PENDING} = 0", arrayOf("$since"), "${MediaStore.Images.Media.DATE_ADDED} ASC")?.use {
-                while (it.moveToNext()) if (it.getLong(3) in 1..Laptop.MAX_FILE) new += Triple(it.getLong(0), it.getString(1) ?: "photo.jpg", it.getLong(2))
+            c.contentResolver.query(m, what, "${MediaStore.Images.Media.DATE_ADDED} > ? AND ${MediaStore.Images.Media.IS_PENDING} = 0 AND ${MediaStore.Images.Media.RELATIVE_PATH} NOT LIKE 'Download/LinkAgent%'", arrayOf("$since"), "${MediaStore.Images.Media.DATE_ADDED} ASC")?.use {
+                while (it.moveToNext()) if (it.getLong(3) > 0) new += Triple(it.getLong(0), it.getString(1) ?: "photo.jpg", it.getLong(2))
             }
             for ((id, name, at) in new.takeLast(20)) {
                 Laptop.get(c).sendPhoto(ContentUris.withAppendedId(m, id), name)

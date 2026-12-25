@@ -85,12 +85,33 @@ class ScreensTest {
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
         val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
-            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "auto" to ::auto, "files" to ::files, "paper" to ::paper)
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "lists" to ::lists, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "paper" to ::paper)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
     }
 
     private fun chat() { shoot("chat") { App(talk(), view(), none) } }
+    /** A picture on the laptop's desktop, and what the app makes of it. */
+    private fun wall() {
+        val b = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        p.shader = android.graphics.LinearGradient(0f, 0f, 0f, 720f, intArrayOf(0xFF0A4A5C.toInt(), 0xFF2F9C95.toInt(), 0xFFF3C98B.toInt()), null, android.graphics.Shader.TileMode.CLAMP)
+        Canvas(b).apply { drawRect(0f, 0f, 1280f, 720f, p); p.shader = null; p.color = 0xFFFFE9C4.toInt(); drawCircle(880f, 300f, 70f, p); p.color = 0xFF083642.toInt(); drawRect(0f, 520f, 1280f, 720f, p) }
+        Wall.wear(b)
+        shoot("wall") { App(talk(), view(), none) }
+        shoot("wall2") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) }
+        Wall.wear(null)
+        assertTrue(Ink.accent == VIOLET)
+    }
+
+    private fun lists() {
+        val t = System.currentTimeMillis()
+        fun one(n: Int, list: String, text: String, done: Boolean = false) = Thing("$n", list, text, done, false, t + n)
+        Lists.get(c).pretend(listOf(one(1, "shopping", "Milk"), one(2, "shopping", "Brown bread"), one(3, "shopping", "Eggs, a dozen"), one(4, "shopping", "Coffee", true), one(5, "to do", "Call the bank"),
+            one(6, "to do", "Renew the bus pass"), one(7, "notes", "The plumber comes on Monday between 10 and 12."), one(8, "films to see", "Dune")))
+        shoot("lists") { App(talk(), view().also { it.page = Page.LISTS }, none) }
+        shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) }
+    }
     private fun downloads() { shoot("downloads") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) } }
     private fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }
     private fun settings() { shoot("settings") { App(talk(), view().also { it.page = Page.SETTINGS }, none) } }

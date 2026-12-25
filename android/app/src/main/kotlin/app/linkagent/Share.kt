@@ -61,12 +61,24 @@ object Share {
 
     private fun audio(c: Context) = c.getSystemService(AudioManager::class.java)
 
-    fun headphones(c: Context): AudioDeviceInfo? = audio(c).getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in KINDS }
+    /** This phone plays on the laptop over Bluetooth, as on a speaker. */
+    var blue by mutableStateOf(false); private set
+
+    private fun laptop(c: Context, d: AudioDeviceInfo): Boolean {
+        if (d.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) return false
+        val it = Near.get(c).blue.device() ?: return false
+        return d.address.equals(it.address, true) || runCatching { d.productName?.toString() == it.name }.getOrDefault(false)
+    }
+
+    fun headphones(c: Context): AudioDeviceInfo? = audio(c).getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in KINDS && !laptop(c, it) }
 
     /** Reads where the headphones are and how loud it is. */
     fun look(c: Context) {
         val store = Store.get(c)
         val mine = headphones(c)
+        val was = blue
+        blue = audio(c).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { laptop(c, it) }
+        if (blue) toLaptop = true else if (was && !SoundService.on) toLaptop = false
         val there = Talk.get(c).laptop.headphones
         at = chosen ?: if (mine != null) Side.PHONE else if (there.isNotEmpty()) Side.LAPTOP else if (toPhone) Side.PHONE else at
         name = if (at == Side.PHONE) mine?.productName?.toString()?.takeIf { it != Build.MODEL } ?: "" else there
@@ -74,7 +86,7 @@ object Share {
         sent = store["sent"]?.toFloatOrNull() ?: 1f
         auto = store["share"] == "1"
         pause = store["call_pause"] != "0"
-        phone = if (toLaptop) sent * 100 else audio(c).let { it.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / it.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
+        phone = if (toLaptop && !blue) sent * 100 else audio(c).let { it.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / it.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
     }
 
     fun move(c: Context, to: Side) { chosen = to; look(c) }
@@ -86,7 +98,7 @@ object Share {
 
     fun phoneLevel(c: Context, v: Int) {
         phone = v.toFloat()
-        if (at == Side.LAPTOP) { sent = v / 100f; Store.get(c)["sent"] = "$sent" }
+        if (at == Side.LAPTOP && !blue) { sent = v / 100f; Store.get(c)["sent"] = "$sent" }
         else audio(c).let { it.setStreamVolume(AudioManager.STREAM_MUSIC, (v / 100f * it.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).roundToInt(), 0) }
     }
 

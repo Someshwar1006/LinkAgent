@@ -208,6 +208,7 @@ class Talk private constructor(private val context: Context) {
             }
             n.optJSONObject("laptop")?.let {
                 laptop = machine(it)
+                it.optJSONArray("paper").let { p -> Wall.take(context, p?.getString(0) ?: "", p?.getLong(1) ?: 0) }
                 it.optString("blue").ifEmpty { null }?.let { b -> if (store["blue"] != b) store["blue"] = b }
             }
             n.optJSONObject("notices")?.let { announced(it.optJSONArray("list").all(), it.optBoolean("whole")) }
@@ -225,6 +226,8 @@ class Talk private constructor(private val context: Context) {
             runCatching { Laptop.get(context).sync(true) }.onSuccess { store["rems"] = rems }.onFailure { Log.i("LinkAgent", "reminders later: $it") }
         }
         for (o in n.optJSONArray("orders").all()) Ringing.act(context, o)
+        if (whole && way == Way.LOCAL) n.optLong("lists").toString().let { r -> Lists.get(context).run { if (due(r)) sync(r) } }
+        n.optLong("app").let { if (it > 0 && it.toString() != store["app_there"]) store["app_there"] = it.toString() }
         if (whole && way == Way.LOCAL && Later.any(context)) Laptop.pool.execute { runCatching { Later.send(context, Laptop.get(context)) } }
         if (n.optBoolean("files")) Laptop.pool.execute { runCatching { Laptop.get(context).offers() } }
         if (n.has("jobs") && !n.isNull("jobs")) Progress.show(context, this)

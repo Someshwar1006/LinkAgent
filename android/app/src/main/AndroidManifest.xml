@@ -38,6 +38,9 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Its own new version, which the laptop has. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Only the user can give this, over the cable: to switch on wireless debugging for phone apps on the laptop. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- Only the user can give this too, in Android's settings: it lets LinkAgent switch the hotspot for the laptop. -->
@@ -80,6 +83,7 @@
             android:name=".ScanActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
+        <receiver android:name=".UpdateReceiver" android:exported="false" />
         <receiver android:name=".PushReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="org.unifiedpush.android.connector.MESSAGE" />

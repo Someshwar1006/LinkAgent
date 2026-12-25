@@ -70,6 +70,7 @@ class Laptop private constructor(private val context: Context) {
                 store["ack"] = null
                 reminders.clear()
                 talk.forget()
+                Lists.get(context).forget()
                 store.laptop = c
                 null
             }
@@ -289,6 +290,21 @@ class Laptop private constructor(private val context: Context) {
                 val (ok, answer) = Ringing.run(context, p.getString("act"))
                 return store.add(Entry(UUID.randomUUID().toString(), text, answer, ok, now))
             }
+            // The laptop does these when it is near. Otherwise this phone can do them alone.
+            "lists" -> if (talk.way != Way.LOCAL && talk.way != Way.RELAY) {
+                val (ok, answer) = Lists.get(context).say(text)
+                return store.add(Entry(UUID.randomUUID().toString(), text, answer, ok, now))
+            }
+            "spot" -> if (talk.way != Way.LOCAL) {
+                val e = Entry(UUID.randomUUID().toString(), text, context.getString(R.string.sending), true, now, now + 60_000)
+                store.add(e)
+                pool.execute {
+                    val on = p.getBoolean("on")
+                    val wrong = Hotspot.set(context, on)
+                    store.settle(e.id, wrong == null, wrong ?: if (on) "The hotspot is on. The laptop joins it if it knows it." else "The hotspot is off.", null)
+                }
+                return
+            }
             "clipboard" -> return start(entry(text).apply { copy = true; this.then = then })
             "ask" -> return store.add(Entry(UUID.randomUUID().toString(), text, p.getString("msg"), false, now))
         }
@@ -411,6 +427,12 @@ class Laptop private constructor(private val context: Context) {
         return r
     }
 
+    /** Brings [new] entries of the lists, and gets those of the laptop from number [from] on. Null if it is not near. */
+    fun lists(new: org.json.JSONArray, from: Int, answer: Boolean): JSONObject? {
+        val r = direct("", null, false, JSONObject().put("t", "lists").put("id", "l").put("items", new).put("from", if (answer) from else Int.MAX_VALUE))
+        return r.takeIf { it.optJSONArray("items") != null }
+    }
+
     /** The laptop need not keep what it got of this file so far. */
     fun dropped(id: String) { direct("", null, false, JSONObject().put("t", "drop").put("id", id).put("got", false)) }
 
@@ -502,6 +524,17 @@ class Laptop private constructor(private val context: Context) {
     fun blue(): Pair<Boolean, String> = direct("", null, true, JSONObject().put("t", "blue").put("id", "b")).let {
         if (it.getString("state") == "done") it.optBoolean("ok") to it.optString("msg")
         else false to "The laptop did not answer. For this it has to be near once, on the same Wi-Fi or the cable."
+    }
+
+    /** Plays this phone's sound on the laptop over Bluetooth, or ends that. Returns what is wrong, or null. */
+    fun tune(on: Boolean): String? {
+        val name = runCatching { Near.get(context).blue.adapter?.name }.getOrNull().orEmpty()
+        val r = direct("", null, true, JSONObject().put("t", "tune").put("id", "t").put("on", on).put("name", name))
+        return when {
+            r.getString("state") != "done" -> context.getString(R.string.files_far)
+            r.optBoolean("ok") -> null
+            else -> r.optString("msg")
+        }
     }
 
     /** Fetches mail, acts on it, and settles commands that ran out of time. Returns whether the laptop is online. */

@@ -10,7 +10,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
@@ -129,7 +131,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Controls", Draw.SLIDERS), DOWNLOADS("Downloads", Draw.DOWN) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, PAPER }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, PAPER, LISTS }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES, LINK, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -152,6 +154,8 @@ class View {
     /** Where the files page was last. */
     var folder = ""
     val paper = Paper()
+    /** The list that is shown. */
+    var list by mutableStateOf("shopping")
     /** Goes up to begin again. */
     var tries by mutableStateOf(0)
     /** What the volume keys do while slides are shown: true is the next one. */
@@ -165,7 +169,12 @@ class View {
 
 @Composable
 fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.back)) {
-    AnimatedContent(if (v.locked) null else if (!v.paired) Page.PAIR else v.page, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "page") { p ->
+    AnimatedContent(if (v.locked) null else if (!v.paired) Page.PAIR else v.page, transitionSpec = {
+        // Pages come from the right and go back there.
+        val back = targetState == Page.MAIN
+        val move = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(0.9f, 420f)
+        (fadeIn(tween(220)) + slideInHorizontally(move) { if (back) -it / 7 else it / 5 }) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(move) { if (back) it / 5 else -it / 7 })
+    }, label = "page") { p ->
         when (p) {
             null -> Locked(a)
             Page.PAIR -> PairPage(v, a)
@@ -176,6 +185,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.AUTO -> AutoPage(t, v, a)
             Page.FILES -> FilesPage(v, a)
             Page.PAPER -> PaperPage(v.paper, v, a)
+            Page.LISTS -> ListsPage(v)
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
             Page.MAIN -> Main(t, v, a)
@@ -196,7 +206,11 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
 @Composable
 private fun Main(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
     Box(Modifier.weight(1f)) {
-        AnimatedContent(v.tab, transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(90)) }, label = "tab") {
+        AnimatedContent(v.tab, transitionSpec = {
+            val way = if (targetState > initialState) 1 else -1
+            val move = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(0.9f, 480f)
+            (fadeIn(tween(200)) + slideInHorizontally(move) { way * it / 6 }) togetherWith (fadeOut(tween(110)) + slideOutHorizontally(move) { -way * it / 6 })
+        }, label = "tab") {
             when (it) {
                 Tab.CHAT -> ChatPage(t, v, a)
                 Tab.CONTROLS -> ControlsPage(t, v, a)
@@ -273,6 +287,7 @@ private fun ChatPage(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize()) {
     // The landscape lies over the top of the conversation, and what scrolls up disappears behind it.
     Box(Modifier.fillMaxWidth().height(216.dp).background(Brush.verticalGradient(0f to Ink.back, 0.72f to Ink.back, 1f to Ink.back.copy(alpha = 0f)))) {
         Landscape(R.drawable.scene_head, Modifier.fillMaxSize(), clear = true)
+        if (Wall.pic == null) Stars(Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Ink.back.copy(alpha = 0.75f), 0.3f to Ink.back.copy(alpha = 0.35f), 0.62f to Color.Transparent, 1f to Ink.back)))
         // The names stay readable whatever the sky does behind them.
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Ink.back.copy(alpha = 0.72f), 0.42f to Ink.back.copy(alpha = 0.45f), 0.7f to Color.Transparent)))
@@ -281,7 +296,7 @@ private fun ChatPage(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize()) {
                 T(t.laptop.name.ifEmpty { v.name.ifEmpty { "My laptop" } }, Modifier.semantics { heading() }, size = 22f, weight = 650, lines = 1)
                 val (s, c) = wayText(t)
                 Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).background(c, CircleShape)); T(s, size = 14f, color = Ink.soft, lines = 1)
+                    Pulse(c, t.here); T(s, size = 14f, color = Ink.soft, lines = 1)
                 }
                 t.laptop.battery?.let { T("Battery $it%" + if (t.laptop.charging) ", charging" else "", size = 14f, color = Ink.soft) }
             }
@@ -334,6 +349,16 @@ private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifi
         }
     }
     if (l.buttons.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { for (b in l.buttons) Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
+}
+
+/** The dot beside the connection. It breathes while the laptop is there. */
+@Composable
+private fun Pulse(c: Color, alive: Boolean) {
+    val x = if (!alive) 0f else rememberInfiniteTransition(label = "pulse").animateFloat(0f, 1f, infiniteRepeatable(tween(2400), RepeatMode.Restart), label = "pulse").value
+    Canvas(Modifier.size(8.dp)) {
+        if (alive) drawCircle(c.copy(alpha = 0.45f * (1 - x)), size.minDimension / 2 * (1 + 1.6f * x))
+        drawCircle(c)
+    }
 }
 
 @Composable
@@ -440,6 +465,9 @@ private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
         Triple("Touchpad", Draw.MOUSE) { v.page = Page.PAD },
         Triple("Files", Draw.FOLDER) { v.page = Page.FILES },
         Triple("Scan", Draw.CAMERA) { v.page = Page.PAPER },
+        Triple("Lists", Draw.CHECK) { v.page = Page.LISTS },
+        Triple("My day", Draw.CLOCK) { a.say("morning brief"); v.tab = Tab.CHAT },
+        Triple("Go on here", Draw.TURN) { a.say("continue on my phone"); v.tab = Tab.CHAT },
         Triple("Find a file", Draw.FIND) { a.more(More.FIND_FILE) },
         Triple("Clipboard", Draw.CLIP) { a.more(More.CLIP_GET) },
         Triple("Headphones", Draw.HEAD) { v.page = Page.SOUND },

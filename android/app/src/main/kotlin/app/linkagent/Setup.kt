@@ -9,6 +9,7 @@ import android.os.PowerManager
  * Without those with a [why] LinkAgent does not work as it should, so they are asked for when the app opens.
  */
 enum class Step(val icon: String, val short: String, val title: String, val text: String, val why: String = "") {
+    NEW(Draw.DOWN, "a new version", "A new version of LinkAgent", "It is ready on the laptop. Android asks before it installs it"),
     AWAKE(Draw.LINK, "connection", "Stay connected in your pocket", "Lets Android keep the line to the laptop while the phone sleeps",
         "This phone stops LinkAgent a few seconds after its screen goes dark, and the laptop loses it. Choose Allow in Android's question, and that ends."),
     SHOW(Draw.BELL, "messages", "Let LinkAgent speak up", "Its notifications are switched off, so reminders and finished downloads stay silent",
@@ -19,6 +20,7 @@ enum class Step(val icon: String, val short: String, val title: String, val text
     TEXT(Draw.SEND, "SMS", "Text from the laptop", "Say \"text mum I'm late\" there. It always asks before it sends. Needs SMS and contacts");
 
     fun missing(c: Context): Boolean = when (this) {
+        NEW -> Update.waits(c)
         AWAKE -> !c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
         SHOW -> !c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
         NOTES -> !AlarmListener.allowed(c) || Store.get(c)["notes"] != "1"

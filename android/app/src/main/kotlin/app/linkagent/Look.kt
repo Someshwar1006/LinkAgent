@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -38,6 +40,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -62,7 +66,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
-import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -94,6 +97,8 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+val VIOLET = Color(0xFFB9A7F5)
+
 /** The colours of the wallpaper's night, and what is drawn with them. */
 object Ink {
     val back = Color(0xFF0B0D18)
@@ -104,10 +109,13 @@ object Ink {
     val field = Color(0xFF1D2138)
     val button = Color(0xFF262B4A)
     val unlit = Color(0xFF2B3052)
-    val bubble = Color(0xFF2D2956)
+    var bubble by mutableStateOf(Color(0xFF2D2956))
+        internal set
     val line = Color(0xFF3A3F66)
     val hair = Color(0xFF1D2138)
-    val accent = Color(0xFFB9A7F5)
+    /** The night's violet, or the colour of the picture on the laptop's desktop. */
+    var accent by mutableStateOf(VIOLET)
+        internal set
     val ink = Color(0xFF14112A)
     val good = Color(0xFF8EE3B0)
     val bad = Color(0xFFFFB3A1)
@@ -128,25 +136,32 @@ fun style(size: Float = 16f, weight: Int = 400, color: Color = Ink.text, align: 
 )
 
 @Composable
-fun T(text: String, m: Modifier = Modifier, size: Float = 16f, weight: Int = 400, color: Color = Ink.text, lines: Int = Int.MAX_VALUE, align: TextAlign = TextAlign.Start) =
-    BasicText(text, m, style(size, weight, color, align), maxLines = lines, overflow = if (lines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis)
+fun T(text: String, m: Modifier = Modifier, size: Float = 16f, weight: Int = 400, color: Color = Ink.text, lines: Int = Int.MAX_VALUE, align: TextAlign = TextAlign.Start, strike: Boolean = false) =
+    BasicText(text, m, style(size, weight, color, align).let { if (strike) it.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else it }, maxLines = lines, overflow = if (lines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis)
 
-/** A light veil over whatever is pressed. */
+/** A light veil over whatever is pressed, which gives way a little and springs back. */
 object Veil : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode = Node(interactionSource)
     override fun hashCode() = 1
     override fun equals(other: Any?) = other === this
     private class Node(val from: InteractionSource) : Modifier.Node(), DrawModifierNode {
-        var down = false
+        /** 0 at rest, 1 pressed, a little below 0 when it springs back. */
+        private val at = androidx.compose.animation.core.Animatable(0f)
         override fun onAttach() {
             coroutineScope.launch {
                 from.interactions.collect {
-                    down = when (it) { is PressInteraction.Press -> true; is PressInteraction.Release, is PressInteraction.Cancel -> false; else -> down }
-                    invalidateDraw()
+                    val to = when (it) { is PressInteraction.Press -> 1f; is PressInteraction.Release, is PressInteraction.Cancel -> 0f; else -> return@collect }
+                    launch { at.animateTo(to, if (to == 1f) tween(90) else spring(0.42f, 520f)) }
                 }
             }
         }
-        override fun ContentDrawScope.draw() { drawContent(); if (down) drawRect(Color.White, alpha = 0.12f) }
+        override fun ContentDrawScope.draw() {
+            val x = at.value
+            // Wide things move by about as many dots as small ones.
+            val s = 1f - x * (10.dp.toPx() / maxOf(size.width, 1f)).coerceAtMost(0.07f)
+            scale(s, s) { this@draw.drawContent() }
+            if (x > 0f) scale(s, s) { drawRect(Color.White, alpha = 0.1f * x.coerceAtMost(1f)) }
+        }
     }
 }
 
@@ -464,7 +479,80 @@ fun Landscape(which: Int, m: Modifier = Modifier, hour: Float? = null, clear: Bo
             delay(10 * 60_000)
         }
     }
+    if (hour == null) Wall.pic?.let { p ->
+        Image(p, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        return@BoxWithConstraints
+    }
     // It takes a moment to draw, so it dawns instead of jumping in.
     val light by animateFloatAsState(if (pic == null) 0f else 1f, tween(600), label = "dawn")
     pic?.let { Image(it.asImageBitmap(), null, Modifier.size(maxWidth, maxHeight).graphicsLayer { alpha = light }, contentScale = ContentScale.Crop) }
+}
+
+/** The picture on the laptop's desktop. The app wears it, and takes its colour from it. */
+object Wall {
+    var pic by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+        private set
+    private fun file(c: Context) = java.io.File(c.filesDir, "wall.jpg")
+
+    /** What was there last. */
+    fun load(c: Context) = wear(runCatching { BitmapFactory.decodeFile(file(c).path) }.getOrNull())
+
+    fun wear(b: Bitmap?) {
+        val (a, u) = b?.let(::colours) ?: (VIOLET to Color(0xFF2D2956))
+        Ink.accent = a; Ink.bubble = u; pic = b?.asImageBitmap()
+    }
+
+    /** The laptop has another one now, or one that is drawn by a program: then the app draws its own landscape. */
+    fun take(c: Context, name: String, size: Long) {
+        val s = Store.get(c)
+        if ((s["wall"] ?: "") == name) return
+        Laptop.pool.execute {
+            runCatching {
+                if (name.isEmpty()) file(c).delete() else Laptop.get(c).picture(name, size)?.copyTo(file(c), true) ?: return@execute
+                s["wall"] = name
+                load(c)
+            }
+        }
+    }
+
+    /** The strongest colour in it, as light as the violet is, so that everything on it stays readable. And a dark one. */
+    fun colours(b: Bitmap): Pair<Color, Color>? {
+        val small = Bitmap.createScaledBitmap(b, 48, 48, true)
+        val px = IntArray(48 * 48).also { small.getPixels(it, 0, 48, 0, 0, 48, 48) }
+        val hsv = FloatArray(3)
+        val weight = FloatArray(24)
+        for (p in px) {
+            android.graphics.Color.colorToHSV(p, hsv)
+            weight[(hsv[0] / 15).toInt() % 24] += hsv[1] * hsv[1] * hsv[2]
+        }
+        // Neighbours count too: a sky has more than one blue.
+        val sum = FloatArray(24) { weight[it] + 0.6f * (weight[(it + 1) % 24] + weight[(it + 23) % 24]) }
+        val i = sum.indices.maxBy { sum[it] }
+        // A grey picture has no colour of its own.
+        if (sum[i] < 48 * 48 * 0.02f) return null
+        val hue = i * 15f + 7.5f
+        // The eye sees yellow and green as brighter than blue.
+        return Color.hsl(hue, 0.78f, if (hue in 45f..190f) 0.74f else 0.81f) to Color.hsl(hue, 0.32f, 0.25f)
+    }
+}
+
+/** A few of the landscape's stars that come and go. */
+@Composable
+fun Stars(m: Modifier) {
+    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "stars")
+    val x by t.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(14_000, easing = androidx.compose.animation.core.LinearEasing)), label = "stars")
+    val all = remember { val r = java.util.Random(7); List(16) { floatArrayOf(r.nextFloat(), r.nextFloat() * 0.62f, r.nextFloat(), 1f + r.nextInt(3)) } }
+    androidx.compose.foundation.Canvas(m) {
+        for ((px, py, off, n) in all) {
+            // Whole numbers of blinks per round, so that nothing jumps when it starts again.
+            val w = kotlin.math.sin((x * n + off) * 2 * Math.PI).toFloat().coerceAtLeast(0f)
+            drawCircle(Color.White.copy(alpha = 0.75f * w * w), (0.8f + 0.9f * off).dp.toPx(), Offset(px * size.width, py * size.height))
+        }
+        // One falls now and then.
+        val f = (x - 0.62f) / 0.045f
+        if (f in 0f..1f) {
+            val a = Offset(size.width * (0.45f + 0.4f * f), size.height * (0.06f + 0.34f * f))
+            drawLine(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.8f * (1 - f))), a - Offset(46.dp.toPx(), 26.dp.toPx()), a), a - Offset(46.dp.toPx(), 26.dp.toPx()), a, 1.6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+    }
 }

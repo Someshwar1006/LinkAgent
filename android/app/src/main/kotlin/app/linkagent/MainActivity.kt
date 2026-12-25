@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity(), Acts {
         val dark = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(dark, dark)
         super.onCreate(saved)
+        if (Wall.pic == null) Laptop.pool.execute { Wall.load(applicationContext) }
         store = Store.get(this)
         laptop = Laptop.get(this)
         talk = Talk.get(this)
@@ -417,6 +418,7 @@ class MainActivity : ComponentActivity(), Acts {
     }
 
     override fun step(s: Step) = when (s) {
+        Step.NEW -> if (Update.allowed(this)) { Update.start(this); toast("Getting it from the laptop") } else open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
         Step.SHOW -> open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         Step.AWAKE -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)
@@ -516,11 +518,23 @@ class MainActivity : ComponentActivity(), Acts {
             Share.toPhone -> HearService.focus(this)
             else -> HearService.start(this)
         } else when {
-            what == Hear.LAPTOP -> SoundService.stop(this)
+            what == Hear.LAPTOP -> { if (Share.blue) tune(false); if (SoundService.on) SoundService.stop(this) }
             else -> {
                 if (what == Hear.PHONE) quietly("pause")
-                if (!SoundService.on) record(true)
+                if (Share.toLaptop) return
+                // Over Bluetooth Android asks nothing. The other way is for a laptop without it.
+                if (Near.get(this).blue.paired) tune(true)
+                else ask(Ask("This phone's sound on the laptop", "Pair the two over Bluetooth once, and it works like a speaker, without a question from Android.",
+                    listOf("Pair over Bluetooth" to { blue() }, "Use the Wi-Fi this time" to { record(true) })))
             }
+        }
+    }
+
+    private fun tune(on: Boolean) {
+        if (on) toast("Connecting the sound")
+        later({ laptop.tune(on).also { if (it == null) Thread.sleep(1500) } }) { wrong ->
+            if (wrong != null) toast(wrong)
+            Share.look(this)
         }
     }
 

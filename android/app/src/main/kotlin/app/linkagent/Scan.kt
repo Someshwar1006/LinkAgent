@@ -61,7 +61,7 @@ import kotlin.math.roundToInt
 
 /** Turns photos of paper into clean pages. Everything happens on the phone. */
 object Scanner {
-    enum class Look(val label: String) { CLEAN("Clean"), INK("Black and white"), PHOTO("As it is") }
+    enum class Look(val label: String) { CLEAN("Clean"), INK("B & W"), PHOTO("As it is") }
 
     /** The photo upright and not larger than needed. */
     fun load(f: File, most: Int = 2600): Bitmap? {
@@ -289,7 +289,7 @@ fun PaperPage(p: Paper, v: View, a: Acts) = Column(Modifier.fillMaxSize().backgr
             T("Put the paper on something darker, and take a photo from above.", color = Ink.soft, align = androidx.compose.ui.text.style.TextAlign.Center)
         } else LazyRow(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             itemsIndexed(p.pages) { i, b ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillParentMaxWidth(if (p.pages.size == 1) 1f else 0.88f), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
                     Image(remember(b) { b.asImageBitmap() }, "Page ${i + 1}", Modifier.weight(1f, false).aspectRatio(b.width / b.height.toFloat(), true).clip(RoundedCornerShape(10.dp)))
                     Btn("Remove", kind = Kind.PLAIN, height = 40.dp) { p.pages.removeAt(i) }
                 }
@@ -298,7 +298,7 @@ fun PaperPage(p: Paper, v: View, a: Acts) = Column(Modifier.fillMaxSize().backgr
     }
     Column(Modifier.padding(20.dp, 0.dp, 20.dp, 14.dp), Arrangement.spacedBy(10.dp)) {
         if (photo != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (l in Scanner.Look.entries) Btn(l.label, Modifier.weight(if (l == Scanner.Look.INK) 1.5f else 1f), if (p.look == l) Kind.STRONG else Kind.SOLID, height = 44.dp) { p.look = l } }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (l in Scanner.Look.entries) Btn(l.label, Modifier.weight(1f), if (p.look == l) Kind.STRONG else Kind.SOLID, height = 44.dp) { p.look = l } }
             Btn("Use this page", Modifier.fillMaxWidth(), Kind.STRONG, Draw.CHECK, 54.dp) { a.paper(p, true) }
         } else {
             Btn(if (p.pages.isEmpty()) "Take a photo" else "Add a page", Modifier.fillMaxWidth(), if (p.pages.isEmpty()) Kind.STRONG else Kind.SOLID, Draw.CAMERA, 54.dp) { a.camera(p) }

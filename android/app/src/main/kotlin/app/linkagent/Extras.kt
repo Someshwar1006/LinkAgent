@@ -82,6 +82,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Pictures in messages, in the same letters as the laptop: with "-" and "_" and nothing at the end. */
+object Packed {
+    fun pack(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    fun unpack(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE)
+}
+
 /** Tells the laptop which apps this phone has, so that they can stand in its menu. Only names and icons, only at home. */
 object Apps {
     @Synchronized fun tell(c: Context) {
@@ -90,7 +96,8 @@ object Apps {
         val p = c.packageManager
         val list = p.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .map { it.activityInfo }.filter { it.packageName != c.packageName }.distinctBy { it.packageName }.sortedBy { it.packageName }
-        val print = (list.joinToString { "${it.packageName} ${it.loadLabel(p)}" } + store.laptop?.getString("laptop")).hashCode().toString()
+        // The number goes up when all of it has to be told again: before 2 the icons did not arrive.
+        val print = "2 " + (list.joinToString { "${it.packageName} ${it.loadLabel(p)}" } + store.laptop?.getString("laptop")).hashCode()
         if (list.isEmpty() || store["apps_told"] == print) return
         // In parts, because a message to the laptop has a limit.
         for ((n, part) in list.chunked(8).withIndex()) {
@@ -124,7 +131,7 @@ object Apps {
         val o = ByteArrayOutputStream()
         @Suppress("DEPRECATION")
         b.compress(if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP, 80, o)
-        return Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP)
+        return Packed.pack(o.toByteArray())
     }
 }
 

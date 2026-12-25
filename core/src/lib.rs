@@ -123,8 +123,10 @@ pub fn base64(b: &[u8]) -> String {
     out
 }
 
+/// Also reads what others write, Android for one: with "+" and "/", and filled up with "=".
 pub fn unbase64(s: &str) -> Result<Vec<u8>, Error> {
     let bad = || Error::Format("Damaged data.".into());
+    let s = s.trim_end_matches('=');
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     for c in s.as_bytes().chunks(4) {
         if c.len() == 1 {
@@ -132,7 +134,8 @@ pub fn unbase64(s: &str) -> Result<Vec<u8>, Error> {
         }
         let mut n = 0u32;
         for i in 0..4 {
-            let v = c.get(i).map_or(Some(0), |x| B64.iter().position(|b| b == x)).ok_or_else(bad)?;
+            let of = |x: &u8| B64.iter().position(|b| *b == match x { b'+' => b'-', b'/' => b'_', x => *x });
+            let v = c.get(i).map_or(Some(0), of).ok_or_else(bad)?;
             n = n << 6 | v as u32;
         }
         out.extend_from_slice(&n.to_be_bytes()[1..c.len()]);
@@ -598,6 +601,17 @@ mod tests {
         let mut frame = a.seal(&ToLaptop::Ping { id: String::new() }).unwrap();
         frame[3] ^= 1;
         assert!(b.open::<ToLaptop>(&frame).is_err());
+    }
+
+    /// The app has the same line in its tests. What it packs itself looked different before, and still has to be read.
+    #[test]
+    fn pictures_in_messages() {
+        let b = [0xfb, 0xef, 0xbe, 0xff, 0xff, 0xff, 1];
+        assert_eq!(base64(&b), "----____AQ");
+        for s in ["----____AQ", "++++////AQ=="] {
+            assert_eq!(unbase64(s).unwrap(), b);
+        }
+        assert!(unbase64("a").is_err() && unbase64("ab c").is_err());
     }
 
     /// A panic would stop the agent, or the app. Overflow counts as one in test builds.

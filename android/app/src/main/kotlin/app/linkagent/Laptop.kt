@@ -231,7 +231,7 @@ class Laptop private constructor(private val context: Context) {
                     collect(5, false, seal(id, null, m))
                     for (i in 0 until 4) { data = parts.remove(id); if (data != null) break; collect(5, false) }
                 }
-                val b = android.util.Base64.decode(data ?: return null, android.util.Base64.DEFAULT)
+                val b = Packed.unpack(data ?: return null)
                 if (b.isEmpty()) return null
                 out.write(b)
                 at += b.size

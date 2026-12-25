@@ -149,6 +149,13 @@ class ScreensTest {
         assertEquals("Keep it on", n.actions[1].title)
     }
 
+    /** The laptop has the same line in its tests. */
+    @Test fun pictures() {
+        val b = byteArrayOf(0xfb.toByte(), 0xef.toByte(), 0xbe.toByte(), -1, -1, -1, 1)
+        assertEquals("----____AQ", Packed.pack(b))
+        assertEquals(b.toList(), Packed.unpack("----____AQ").toList())
+    }
+
     @Test fun codes() {
         fun code(s: String) = AlarmListener.code(s)
         assertEquals("482913", code("Your verification code is 482913. Do not share it."))

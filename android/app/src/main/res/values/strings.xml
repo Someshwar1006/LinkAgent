@@ -138,4 +138,6 @@
     <string name="notes_text">For this LinkAgent needs Android\'s \"notification access\". Android gives access to all notifications or none.\n\nThey go straight to your laptop over your Wi-Fi, encrypted, and nowhere else. Silent ones stay here.\n\nTurn on LinkAgent in the list that opens next.</string>
     <string name="photos">New photos on the laptop</string>
     <string name="photos_text">Each picture you take from now on goes to the laptop when both are on the same Wi-Fi, into its LinkAgent folder. The newest ones show in the widget there.</string>
+    <string name="view_wifi">For this the phone has to be on the same Wi-Fi as the laptop, or on the cable.</string>
+    <string name="quiet_access">The phone stays loud. In the LinkAgent app, switch on "Notifications on the laptop" once, then it can be quiet, too.</string>
 </resources>

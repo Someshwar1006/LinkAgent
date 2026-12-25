@@ -526,6 +526,18 @@ class Laptop private constructor(private val context: Context) {
         }
     }
 
+    /** Shows the laptop's screen, or with [picture] false is only its mouse, until either side ends it. [ready] gets the app's end of the line. */
+    fun view(screen: String, picture: Boolean, ready: (ParcelFileDescriptor) -> Unit): String? {
+        val l = store.laptop ?: return "No laptop is connected."
+        val there = direct("", null, true).getString("state") == "done"
+        if (!there || (picture && roads.via == Via.BLUE)) return context.getString(R.string.view_wifi)
+        val (ours, theirs) = ParcelFileDescriptor.createSocketPair().let { it[0] to it[1] }
+        ready(ours)
+        val r = Native.ask("view", "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), "id" to UUID.randomUUID().toString(), "screen" to screen, "picture" to picture, "fd" to theirs.detachFd())
+        Log.i("LinkAgent", "view: $r")
+        return r.optString("msg").ifEmpty { null } ?: if (r.getString("state") in setOf("done", "refused")) null else "The connection to the laptop was lost."
+    }
+
     /** Sends [m] if the laptop is near, and says whether it arrived. */
     fun near(m: JSONObject): Boolean = direct("", null, false, m).let { it.getString("state") == "done" && it.optBoolean("ok", true) }.also { if (it) Apps.debug(context) }
 

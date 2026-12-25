@@ -75,6 +75,7 @@ object Ringing {
         return when (what) {
             "find" -> if (Finder.start(c)) true to c.getString(R.string.find_on) else false to c.getString(R.string.find_off)
             "spoton", "spotoff" -> Hotspot.set(c, what == "spoton").let { bad -> (bad == null) to (bad ?: c.getString(R.string.done)) }
+            "quieton", "quietoff" -> if (AlarmListener.quiet(what == "quieton")) true to c.getString(R.string.done) else false to c.getString(R.string.quiet_access)
             // Only asks. Nothing is heard until somebody here says yes.
             "listen" -> { SoundService.ask(c); true to c.getString(R.string.sound_asked) }
             "unlisten" -> if (SoundService.stop(c)) true to c.getString(R.string.stopped) else false to c.getString(R.string.sound_none)
@@ -322,6 +323,12 @@ class AlarmListener : NotificationListenerService() {
 
         /** Whether the user switched on Android's "notification access". */
         fun allowed(c: Context) = c.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(ComponentName(c, AlarmListener::class.java))
+
+        /** Do not disturb. Who may read the notifications may switch this, too. */
+        fun quiet(on: Boolean): Boolean {
+            val l = it ?: return false
+            return runCatching { l.requestInterruptionFilter(if (on) INTERRUPTION_FILTER_PRIORITY else INTERRUPTION_FILTER_ALL) }.isSuccess
+        }
 
         fun answer(id: String, text: String?) { it?.let { l -> l.mainExecutor.execute { l.answered(id, text) } } }
 

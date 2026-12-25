@@ -78,7 +78,7 @@ data class Player(
 data class Machine(
     val name: String = "", val battery: Int? = null, val charging: Boolean = false, val volume: Int? = null, val muted: Boolean = false,
     val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "", val routines: List<String> = emptyList(),
-    val players: List<Player> = emptyList(),
+    val players: List<Player> = emptyList(), val quiet: Boolean = false,
 )
 
 private fun JSONArray?.all(): List<JSONObject> = this?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()
@@ -88,6 +88,12 @@ private fun JSONObject.int(k: String) = if (isNull(k)) null else getInt(k)
 data class Picture(val name: String, val size: Long, val screens: List<Area> = emptyList())
 
 fun areas(a: JSONArray?) = a.all().map { Area(it.getString("name"), it.getDouble("x").toFloat(), it.getDouble("y").toFloat(), it.getDouble("w").toFloat(), it.getDouble("h").toFloat()) }
+
+/** What a program on the laptop announced. Only for the page in the app. */
+data class Notice(val id: Long, val rev: Long, val at: Long, val app: String, val title: String, val text: String)
+
+/** Something the laptop does by itself, with its switch. */
+data class Auto(val name: String, val text: String, val on: Boolean)
 
 /** The conversation with the laptop and what runs there, as this phone last heard. Kept in a private file. */
 class Talk private constructor(private val context: Context) {
@@ -102,6 +108,10 @@ class Talk private constructor(private val context: Context) {
     var laptop by mutableStateOf(Machine()); private set
     var way by mutableStateOf<Way?>(null)
     val here get() = way == Way.LOCAL || way == Way.RELAY
+    /** What programs on the laptop announced, newest first, and how many of them nobody has looked at. */
+    var notices by mutableStateOf<List<Notice>>(emptyList()); private set
+    var auto by mutableStateOf<List<Auto>>(emptyList())
+    var unread by mutableStateOf(0); private set
     /** By which way it is reached, if it is near. */
     var via by mutableStateOf<Via?>(null)
     /** The laptop said that it goes to sleep, and nothing since. It knocks when it is back. */
@@ -116,6 +126,7 @@ class Talk private constructor(private val context: Context) {
             synced = o.getLong("rev")
             for (l in o.getJSONArray("lines").all()) raw[l.getString("id")] = l
             o.optJSONObject("laptop")?.let { laptop = machine(it) }
+            announced(o.optJSONArray("notices").all(), true)
         }
         rebuild()
         store.listen { rebuild() }
@@ -126,7 +137,22 @@ class Talk private constructor(private val context: Context) {
         o.optJSONArray("routines")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
         o.optJSONArray("players").all().map {
             Player(it.getString("name"), it.optString("title"), it.optBoolean("playing"), it.optBoolean("skips"), it.int("volume"), it.optBoolean("muted"), it.optLong("long"), it.optLong("at"))
-        })
+        }, o.optBoolean("quiet"))
+
+    private fun announced(l: List<JSONObject>, whole: Boolean) {
+        val new = l.map { Notice(it.getLong("id"), it.optLong("rev"), it.getLong("at"), it.optString("app"), it.optString("title"), it.optString("text")) }
+        val all = LinkedHashMap<Long, Notice>()
+        for (n in (if (whole) emptyList() else notices) + new) all[n.id] = n
+        notices = all.values.sortedByDescending { it.rev }.take(60)
+        count()
+    }
+
+    private fun count() { val seen = store["notices"]?.toLongOrNull() ?: 0; unread = notices.count { it.rev > seen } }
+
+    fun looked() { notices.firstOrNull()?.let { store["notices"] = it.rev.toString() }; unread = 0 }
+
+    /** The laptop is told separately. */
+    fun clearNotices() { synchronized(this) { notices = emptyList(); unread = 0; save(null) } }
 
     private fun line(o: JSONObject): Line {
         val card = o.optJSONObject("card")
@@ -184,10 +210,14 @@ class Talk private constructor(private val context: Context) {
                 laptop = machine(it)
                 it.optString("blue").ifEmpty { null }?.let { b -> if (store["blue"] != b) store["blue"] = b }
             }
+            n.optJSONObject("notices")?.let { announced(it.optJSONArray("list").all(), it.optBoolean("whole")) }
             if (whole) synced = n.getLong("rev")
             save(n.optJSONObject("laptop"))
         }
         if (whole) asleep = n.optBoolean("asleep")
+        n.optJSONArray("auto")?.let { l -> auto = l.all().map { Auto(it.getString("name"), it.getString("text"), it.getBoolean("on")) } }
+        // Ready to paste. Android lets apps write there at any time, but only read while they are open.
+        n.optString("clip").ifEmpty { null }?.let { runCatching { context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("LinkAgent", it)) } }
         rebuild()
         // Reminders ring from this phone's own list, so it has to know every change.
         val rems = n.optLong("reminders").toString()
@@ -211,7 +241,9 @@ class Talk private constructor(private val context: Context) {
     private var saved: JSONObject? = null
     private fun save(m: JSONObject?) {
         if (m != null) saved = m
-        val o = JSONObject().put("rev", synced).put("lines", JSONArray(raw.values)).put("laptop", saved)
+        val o = JSONObject().put("rev", synced).put("lines", JSONArray(raw.values)).put("laptop", saved).put("notices", JSONArray(notices.map {
+            JSONObject().put("id", it.id).put("rev", it.rev).put("at", it.at).put("app", it.app).put("title", it.title).put("text", it.text)
+        }))
         runCatching { File(file.path + ".new").let { it.writeText(o.toString()); it.renameTo(file) } }.onFailure { Log.w("LinkAgent", "talk: $it") }
     }
 
@@ -244,7 +276,7 @@ class Talk private constructor(private val context: Context) {
     @Synchronized fun clear() { raw.clear(); jobs = emptyList(); after = ""; save(null); store.clear(); rebuild() }
 
     /** Nothing of the laptop stays on a phone that was locked out. */
-    @Synchronized fun forget() { synced = 0; saved = null; laptop = Machine(); store["blue"] = null; store["rems"] = null; clear(); Progress.show(context, this) }
+    @Synchronized fun forget() { synced = 0; saved = null; laptop = Machine(); notices = emptyList(); unread = 0; store["blue"] = null; store["rems"] = null; clear(); Progress.show(context, this) }
 
     @Volatile var watchers = 0
         private set
@@ -314,6 +346,7 @@ class Talk private constructor(private val context: Context) {
 
     /** Only for pictures of the screens on the computer. */
     fun pretend(l: List<Line>, j: List<Job>, m: Machine, then: String, w: Way, v: Via = Via.WIFI) { lines = l; jobs = j; laptop = m; after = then; way = w; via = v }
+    fun pretend(l: List<Notice>) { notices = l; unread = l.size }
 
     companion object {
         private const val KEEP = 300

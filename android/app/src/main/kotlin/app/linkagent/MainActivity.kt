@@ -145,6 +145,16 @@ class MainActivity : ComponentActivity(), Acts {
     private var telling = false
 
     /** While a finger moves over a slider only its newest value counts. Every press of a button counts. */
+    override fun remote(picture: Boolean) = Remote(laptop, picture)
+
+    override fun dispatchKeyEvent(e: android.view.KeyEvent): Boolean {
+        val turn = view.slides
+        val next = when (e.keyCode) { android.view.KeyEvent.KEYCODE_VOLUME_UP -> true; android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> false; else -> null }
+        if (turn == null || next == null) return super.dispatchKeyEvent(e)
+        if (e.action == android.view.KeyEvent.ACTION_DOWN && e.repeatCount == 0) turn(next)
+        return true
+    }
+
     override fun quietly(text: String) {
         val slider = text.trimEnd { it.isDigit() }
         synchronized(waiting) {

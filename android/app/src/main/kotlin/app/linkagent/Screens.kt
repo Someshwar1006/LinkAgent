@@ -109,6 +109,8 @@ interface Acts {
     fun wide(on: Boolean) {}
     fun turn() {}
     fun scan() {}
+    /** The live screen, or only the mouse and the keyboard. Opened and closed by the page that shows it. */
+    fun remote(picture: Boolean): Remote? = null
     fun paste() {}
     fun hear(what: Hear) {}
     fun mic() {}
@@ -117,7 +119,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Controls", Draw.SLIDERS), DOWNLOADS("Downloads", Draw.DOWN) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, PHOTOS, WINDOWS, ROUTINES, LINK }
 
 /** A question in this app's own look. */
@@ -137,6 +139,10 @@ class View {
     var switches by mutableStateOf<Map<More, Boolean>>(emptyMap())
     var locked by mutableStateOf(false)
     var full by mutableStateOf<Shot?>(null)
+    /** Goes up to begin again. */
+    var tries by mutableStateOf(0)
+    /** What the volume keys do while slides are shown: true is the next one. */
+    var slides: ((Boolean) -> Unit)? = null
     /** Counts how often somebody came back after a while. The conversation then starts at its end. */
     var back by mutableStateOf(0)
     /** What the user still has to allow, and whether that was put off. */
@@ -153,6 +159,10 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.SETTINGS -> SettingsPage(v, a)
             Page.SOUND -> SoundPage(t, v, a)
             Page.SCREEN -> ScreenPage(v, a)
+            Page.NOTICES -> NoticesPage(t, v, a)
+            Page.AUTO -> AutoPage(t, v, a)
+            Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
+            Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
             Page.MAIN -> Main(t, v, a)
         }
     }
@@ -259,6 +269,12 @@ private fun ChatPage(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize()) {
                     Box(Modifier.size(8.dp).background(c, CircleShape)); T(s, size = 14f, color = Ink.soft, lines = 1)
                 }
                 t.laptop.battery?.let { T("Battery $it%" + if (t.laptop.charging) ", charging" else "", size = 14f, color = Ink.soft) }
+            }
+            Box(Modifier.padding(end = 8.dp)) {
+                Round(Draw.BELL, if (t.unread > 0) "Laptop notifications, ${t.unread} new" else "Laptop notifications", back = Color(0x99191D33), ink = Ink.soft) { v.page = Page.NOTICES }
+                if (t.unread > 0) Box(Modifier.align(Alignment.TopEnd).widthIn(min = 20.dp).height(20.dp).background(Ink.accent, CircleShape).padding(horizontal = 5.dp), Alignment.Center) {
+                    T(if (t.unread > 9) "9+" else "${t.unread}", size = 12f, weight = 650, color = Ink.ink, lines = 1)
+                }
             }
             Round(Draw.MORE, "More", back = Color(0x99191D33), ink = Ink.soft) { v.page = Page.SETTINGS }
         }
@@ -404,20 +420,70 @@ private fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
         }
     }
     val tiles = listOf(
-        Triple("See screen", Draw.SCREEN) { v.page = Page.SCREEN },
+        // From far away there are only single pictures.
+        Triple("See screen", Draw.SCREEN) { v.page = if (t.way == Way.LOCAL && t.via != Via.BLUE) Page.LIVE else Page.SCREEN },
+        Triple("Touchpad", Draw.MOUSE) { v.page = Page.PAD },
         Triple("Find a file", Draw.FIND) { a.more(More.FIND_FILE) },
-        Triple("Games", Draw.GAMES) { a.say("list games"); v.tab = Tab.CHAT },
         Triple("Clipboard", Draw.CLIP) { a.more(More.CLIP_GET) },
+        Triple("Headphones", Draw.HEAD) { v.page = Page.SOUND },
+        Triple(if (m.quiet) "Not quiet" else "Quiet", Draw.QUIET) { a.quietly(if (m.quiet) "do not disturb off" else "do not disturb") },
+        Triple("Ring laptop", Draw.BELL) { a.say("ring my laptop"); v.tab = Tab.CHAT },
+        Triple("Hotspot", Draw.SPOT) { a.say("hotspot on"); v.tab = Tab.CHAT },
+        Triple("Games", Draw.GAMES) { a.say("list games"); v.tab = Tab.CHAT },
+        Triple("Reminders", Draw.CLOCK) { a.more(More.REMINDERS) },
+        Triple("By itself", Draw.SPARK) { v.page = Page.AUTO },
+        Triple(if (m.muted) "Unmute" else "Mute", Draw.VOLUME) { a.quietly(if (m.muted) "unmute" else "mute") },
         Triple("Lock", Draw.LOCK) { a.quietly("lock") },
         Triple("Sleep", Draw.MOON) { a.say("sleep"); v.tab = Tab.CHAT },
-        Triple("Headphones", Draw.HEAD) { v.page = Page.SOUND },
-        Triple(if (m.muted) "Unmute" else "Mute", Draw.VOLUME) { a.quietly(if (m.muted) "unmute" else "mute") },
-        Triple("Reminders", Draw.CLOCK) { a.more(More.REMINDERS) },
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (r in tiles.chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((name, icon, act) in r) Column(Modifier.weight(1f).height(78.dp).background(Ink.field, RoundedCornerShape(18.dp)).press(name, RoundedCornerShape(18.dp), act = act), Arrangement.spacedBy(8.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                 Icon(icon, color = Ink.accent); T(name, size = 14f, weight = 600, lines = 1)
+            }
+            repeat(3 - r.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+/** What programs on the laptop announced. It stays in the app and never rings. */
+@Composable
+private fun NoticesPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    val list = t.notices
+    LaunchedEffect(list.firstOrNull()?.rev) { t.looked() }
+    Row(Modifier.fillMaxWidth().padding(8.dp, 0.dp, 20.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { Head("Notifications", "From the laptop. They only show here.") { v.page = Page.MAIN } }
+        if (list.isNotEmpty()) Btn("Clear", kind = Kind.OUTLINE, height = 40.dp) { t.clearNotices(); a.quietly("clear laptop notifications") }
+    }
+    if (list.isEmpty()) Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Icon(Draw.BELL, color = Ink.accent, size = 34.dp)
+        T("Nothing new", size = 22f, weight = 650, align = TextAlign.Center)
+        T("When a program on the laptop announces something, you can read it here.", color = Ink.dim, align = TextAlign.Center)
+    } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp, 10.dp, 20.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(list, { it.id }) { n ->
+            Column(Modifier.fillMaxWidth().animateItem().background(Ink.card, RoundedCornerShape(20.dp)).padding(16.dp, 12.dp), Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+                    T(n.app, Modifier.weight(1f), size = 13f, weight = 600, color = Ink.accent, lines = 1)
+                    T(clock(n.at), size = 13f, color = Ink.dim, lines = 1)
+                }
+                if (n.title.isNotEmpty()) T(n.title, size = 16f, weight = 600, lines = 2)
+                if (n.text.isNotEmpty()) SelectionContainer { T(n.text, size = 15f, color = Ink.soft, lines = 6) }
+            }
+        }
+    }
+}
+
+/** What happens without being asked. Each has a switch. */
+@Composable
+private fun AutoPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    Row(Modifier.padding(8.dp, 0.dp, 20.dp, 0.dp)) { Head("By itself", "What the laptop does without being asked.") { v.page = Page.MAIN } }
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp, 10.dp, 20.dp, 24.dp), Arrangement.spacedBy(10.dp)) {
+        if (t.auto.isEmpty()) T("Shows up as soon as the laptop is connected.", color = Ink.dim)
+        for (p in t.auto) {
+            val flip = { a.quietly("auto ${p.name} ${if (p.on) "off" else "on"}") }
+            Row(Modifier.fillMaxWidth().background(Ink.card, RoundedCornerShape(20.dp)).padding(16.dp, 14.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                T(p.text, Modifier.weight(1f), size = 15f, weight = 500, color = if (p.on) Ink.text else Ink.dim)
+                Switch(p.on, p.text) { flip() }
             }
         }
     }
@@ -556,6 +622,7 @@ private fun SettingsPage(v: View, a: Acts) = Column(Modifier.fillMaxSize().verti
     }
     Group("Together")
     Item(Draw.LINK, "Always connected", "Finds the laptop by itself, also from your pocket", on[More.LINK] == true) { a.more(More.LINK) }
+    Item(Draw.SPARK, "What happens by itself", "Power cuts, codes, quiet games and more") { v.page = Page.AUTO }
     Item(Draw.HEAD, "Headphones and sound", "Hear the phone and the laptop at once") { v.page = Page.SOUND }
     Item(Draw.BELL, "Notifications on the laptop", "Read and answer them there. One-time codes get a copy button", on[More.NOTES] == true) { a.more(More.NOTES) }
     Item(Draw.CALL, "Calls on the laptop", "See who calls, answer or reject. Music pauses", on[More.CALLS] == true) { a.more(More.CALLS) }

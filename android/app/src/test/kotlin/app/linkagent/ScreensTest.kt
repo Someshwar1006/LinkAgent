@@ -85,7 +85,7 @@ class ScreensTest {
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
         val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
-            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk)
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "auto" to ::auto)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
     }
@@ -118,6 +118,30 @@ class ScreensTest {
             Line("5", at + 25, true, "and close it", "sending"),
         ), emptyList(), t.laptop, "", Way.RELAY)
         shoot("talking") { App(t, view(), object : Acts { override fun load(name: String, size: Long): ImageBitmap = pic }) }
+    }
+
+    private fun auto() {
+        val l = listOf(Auto("power", "In a power cut: dim the screen, tell how long the battery lasts, and sleep before it is empty", true), Auto("codes", "Copy one-time codes from the phone to this laptop", true), Auto("games", "Keep notifications quiet while a game runs", false))
+        shoot("auto") { App(talk().apply { auto = l }, view().apply { page = Page.AUTO }, object : Acts {}) }
+    }
+
+    private fun pad() {
+        val acts = object : Acts { override fun remote(picture: Boolean) = Remote(null, picture).pretend(listOf("Laptop", "Monitor"), 1920, 1080) }
+        shoot("pad") { App(talk(), view().apply { page = Page.PAD }, acts) }
+        RuntimeEnvironment.setQualifiers("w844dp-h390dp-land-xhdpi")
+        shoot("live") { App(talk(), view().apply { page = Page.LIVE }, acts) }
+    }
+
+    private fun notices() {
+        val t = talk()
+        val now = System.currentTimeMillis() / 1000
+        t.pretend(listOf(
+            Notice(3, 3, now - 120, "Firefox", "Download finished", "ubuntu-26.04-desktop-amd64.iso is in your Downloads folder."),
+            Notice(2, 2, now - 2400, "Steam", "Update finished", "Hades II is ready to play."),
+            Notice(1, 1, now - 9000, "Discover", "14 updates are available", ""),
+        ))
+        shoot("notices") { App(t, view().apply { page = Page.NOTICES }, none) }
+        shoot("chat") { App(t.also { it.pretend(it.notices) }, view(), none) }
     }
 
     private fun nothing() { val t = talk(Way.OFFLINE); t.pretend(emptyList(), emptyList(), Machine("My laptop"), "", Way.OFFLINE); shoot("nothing") { App(t, view(), none) } }

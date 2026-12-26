@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -112,7 +111,7 @@ fun Deck(t: Talk, v: View, a: Acts) {
         Quick("Memory", Glyph.CHIP, Color(0xFFF2D27E), say("whats using memory")),
     )
     var seen by remember { mutableStateOf(true) }
-    val now = ticks(seen) { 20 }
+    val now = ticks(seen) { 15 }
     Column(Modifier.seen { seen = it }, Arrangement.spacedBy(10.dp)) {
         l.chunked(3).forEachIndexed { y, r -> Row(Modifier.rise(4 + y), Arrangement.spacedBy(10.dp)) { r.forEachIndexed { x, q -> Key(q, x, y, now, Modifier.weight(1f)) } } }
     }
@@ -153,24 +152,19 @@ private fun Key(q: Quick, col: Int, row: Int, now: State<Float>, m: Modifier) {
     }
 }
 
-/** Where the page ends: the hills at this hour, and the numbers that say how the laptop is doing. */
+/** The smaller numbers that say how the laptop is doing. */
 @Composable
-fun Horizon(x: Vitals) {
+fun Health(x: Vitals) {
     val l = listOfNotNull(
         x.gpu?.let { Triple("$it", "°C", "Graphics") }, x.drive?.let { Triple("$it", "°C", "Drive") }, x.fans.maxOrNull()?.takeIf { it > 0 }?.let { Triple("${it / 100}", "00 rpm", "Fans") },
-        x.up.takeIf { it > 0 }?.let { if (it < 3600) Triple("${it / 60}", "min", "Switched on") else if (it < 172_800) Triple("${it / 3600}", "hours", "Switched on") else Triple("${it / 86_400}", "days", "Switched on") },
+        x.up.takeIf { it > 0 }?.let { if (it < 3600) Triple("${it / 60}", "min", "Switched on") else if (it < 172_800) Triple("${it / 3600}", "h", "Switched on") else Triple("${it / 86_400}", "days", "Switched on") },
     )
     if (l.isEmpty()) return
-    val shape = RoundedCornerShape(26.dp)
-    Box(Modifier.rise(7).fillMaxWidth().height(158.dp).clip(shape).border(1.dp, Ink.hair, shape)) {
-        Landscape(R.drawable.scene_wide, Modifier.fillMaxSize(), clear = true)
-        if (Wall.pic == null) Stars(Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Ink.back.copy(alpha = 0.25f), Ink.back.copy(alpha = 0.86f)))))
-        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp, 18.dp), Arrangement.SpaceBetween, Alignment.Bottom) {
-            for ((n, unit, name) in l) Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) { Digits(n, 3.6.dp); T(unit, size = 12f, weight = 600, color = Ink.soft, lines = 1) }
-                T(name, size = 12.5f, weight = 600, color = Ink.soft, lines = 1)
-            }
+    Rule()
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Bottom) {
+        for ((n, unit, name) in l) Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) { Digits(n, 3.dp, color = if (unit == "°C") heat(n.toInt()).let { if (it == Ink.accent) Ink.text else it } else Ink.text); T(unit, size = 11.5f, weight = 600, color = Ink.soft, lines = 1) }
+            T(name, size = 12.5f, weight = 600, color = Ink.dim, lines = 1)
         }
     }
 }

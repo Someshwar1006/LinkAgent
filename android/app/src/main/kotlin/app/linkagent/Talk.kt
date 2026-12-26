@@ -40,7 +40,10 @@ data class Line(
 data class Stage(val text: String, val state: String? = null, val note: String = "")
 
 /** What an AI agent or a build on the laptop says about its work. [phase] is "running", "waiting", "done" or "failed". */
-data class Report(val from: String, val task: String, val text: String, val phase: String, val percent: Int?, val at: Long)
+data class Report(val from: String, val task: String, val text: String, val phase: String, val percent: Int?, val at: Long) {
+    /** At work, or waiting for somebody. One that has said nothing for an hour has probably died. */
+    val active get() = phase == "waiting" || phase == "running" && System.currentTimeMillis() / 1000 - at < 3600
+}
 
 /** How hot, how busy and how full the laptop is. */
 data class Vitals(

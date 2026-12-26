@@ -12,10 +12,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PointMode
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.lerp
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -36,7 +33,8 @@ fun ticks(on: Boolean = true, fps: () -> Int = { 30 }): State<Float> {
         while (true) {
             val n = fps()
             // Asking for the next picture only when it is due lets the screen rest in between.
-            if (n < 60) kotlinx.coroutines.delay(1000L / n - 8)
+            // All of them wait for the same beat, so that ten moving pictures still make the screen draw once and not ten times.
+            if (n < 60) { val beat = 1000L / n; kotlinx.coroutines.delay(beat - android.os.SystemClock.uptimeMillis() % beat) }
             withFrameNanos { now ->
                 // Coming back after a while goes on from where it was.
                 if (last != 0L) t.floatValue += ((now - last) / 1e9f).coerceAtMost(0.1f)
@@ -47,22 +45,19 @@ fun ticks(on: Boolean = true, fps: () -> Int = { 30 }): State<Float> {
     return t
 }
 
-private const val STEPS = 6
-
-/** Draws a field of dots. Dots of the same brightness go to the screen together, which is much faster than one by one. */
+/** Draws a field of dots, all in one go. */
 fun DrawScope.field(cols: Int, rows: Int, unlit: Color, ink: (Float) -> Color, at: Offset = Offset.Zero, wide: Float = size.width, light: (Int, Int) -> Float) {
     val cell = wide / cols
-    val lit = Array(STEPS + 1) { ArrayList<Offset>() }
+    val inks = Grain.scale(unlit, ink)
+    Grain.begin()
     for (y in 0 until rows) for (x in 0 until cols) {
         val v = light(x, y)
         // Below zero there is no dot at all.
         if (v < 0f) continue
-        lit[(v.coerceAtMost(1f) * STEPS + 0.5f).toInt()] += Offset(at.x + (x + 0.5f) * cell, at.y + (y + 0.5f) * cell)
+        val k = v.coerceAtMost(1f)
+        Grain.add(at.x + (x + 0.5f) * cell, at.y + (y + 0.5f) * cell, cell * (0.44f + 0.34f * k), inks[(k * Grain.STEPS + 0.5f).toInt()])
     }
-    for ((i, l) in lit.withIndex()) if (l.isNotEmpty()) {
-        val v = i / STEPS.toFloat()
-        drawPoints(l, PointMode.Points, if (i == 0) unlit else lerp(unlit, ink(v), 0.25f + 0.75f * v), cell * (0.44f + 0.34f * v), StrokeCap.Round)
-    }
+    Grain.end(this)
 }
 
 @Composable

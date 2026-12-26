@@ -172,10 +172,10 @@ object Update {
 
     /** What this version brings. */
     val NEWS = listOf(
-        Triple(Draw.IMAGE, "Pictures in the chat", "Claude and other agents can show you what they made"),
-        Triple(Draw.CHAT, "Everybody has a colour", "Claude is orange, your laptop is blue"),
-        Triple(Draw.CLIP, "Hold to copy", "And what you copy on the laptop is here at once"),
-        Triple(Draw.LINK, "Share a reel", "Send it to LinkAgent and open it on the laptop"),
+        Triple(Draw.SPARK, "Smoother and lighter", "Less work for the phone, and longer battery"),
+        Triple(Draw.LAPTOP, "All of the laptop's health on top", "Temperatures, fans and how long it is on"),
+        Triple(Draw.FILM, "Watch a render fill up", "Videos and builds at the top of Activity"),
+        Triple(Draw.CHAT, "How to use", "In Settings, with sentences to try"),
     )
 }
 

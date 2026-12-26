@@ -25,8 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PointMode
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -112,7 +110,17 @@ fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260
         val (sy, cy) = sin(spin[0]) to cos(spin[0])
         val lean = 0.42f + 0.16f * sin(now * 0.5f)
         val (sl, cl) = sin(lean) to cos(lean)
-        val lit = Array(HUES * DEEP) { ArrayList<Offset>() }
+        val dot = radius * 2.6f / sqrt(dots.toFloat())
+        val dimmed = (away * 8).toInt() / 8f
+        val inks = Grain.set("core", accent, dimmed) {
+            List(HUES * DEEP) {
+                val k = (it / DEEP) / (HUES - 1f)
+                val warm = if (k < 0.5f) lerp(accent, ROSE, k * 2) else lerp(ROSE, GOLD, k * 2 - 1)
+                val depth = (it % DEEP + 1f) / DEEP
+                lerp(warm, Ink.dim, 0.75f * dimmed).copy(alpha = (0.16f + 0.84f * depth * depth) * (1f - 0.45f * dimmed))
+            }
+        }
+        Grain.begin()
         for (i in 0 until dots) {
             val x = ball[i * 3]; val y = ball[i * 3 + 1]; val z = ball[i * 3 + 2]
             val swell = 1f + 0.045f * sin(now * 1.5f + y * 3f) + 0.2f * think * sin(y * 6.5f - now * 7f) + loud * 0.34f * sin(y * 5f + now * 9f) * sin(i * 0.9f + now * 6f) + 0.3f * joy.value * sin(i * 1.7f).let { it * it }
@@ -126,24 +134,17 @@ fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260
             val near = 1f / (1.35f - 0.35f * z2.coerceIn(-1.4f, 1.4f))
             val deep = (((z2 + 1f) / 2f).coerceIn(0f, 0.999f) * DEEP).toInt()
             val hue = (((y2 + 1f) / 2f).coerceIn(0f, 0.999f) * HUES).toInt()
-            var at = Offset(center.x + x1 * near * radius, center.y + y2 * near * radius)
+            var ax = center.x + x1 * near * radius
+            var ay = center.y + y2 * near * radius
             if (press > 0.01f && finger != Offset.Unspecified) {
-                val off = at - finger
-                val gap = off.getDistance().coerceAtLeast(1f)
+                val ox = ax - finger.x; val oy = ay - finger.y
+                val gap = sqrt(ox * ox + oy * oy).coerceAtLeast(1f)
                 val room = radius * 0.62f
-                if (gap < room) at += off / gap * ((room - gap) * 0.75f * press)
+                if (gap < room) { val far1 = (room - gap) * 0.75f * press / gap; ax += ox * far1; ay += oy * far1 }
             }
-            lit[hue * DEEP + deep] += at
+            Grain.add(ax, ay, dot * (0.42f + 0.5f * (deep + 1f) / DEEP), inks[hue * DEEP + deep])
         }
-        val dot = radius * 2.6f / sqrt(dots.toFloat())
-        for (d in 0 until DEEP) for (h in 0 until HUES) {
-            val l = lit[h * DEEP + d]
-            if (l.isEmpty()) continue
-            val k = h / (HUES - 1f)
-            val warm = if (k < 0.5f) lerp(accent, ROSE, k * 2) else lerp(ROSE, GOLD, k * 2 - 1)
-            val depth = (d + 1f) / DEEP
-            drawPoints(l, PointMode.Points, lerp(warm, Ink.dim, 0.75f * away).copy(alpha = (0.16f + 0.84f * depth * depth) * (1f - 0.45f * away)), dot * (0.42f + 0.5f * depth), StrokeCap.Round)
-        }
+        Grain.end(this)
     }
 }
 
@@ -155,7 +156,9 @@ fun Sea(m: Modifier, busy: Float, color: Color, on: Boolean = true) {
     Canvas(m) {
         val now = t.value
         val rows = 15; val cols = 36
-        val lit = Array(4) { l -> Array(3) { ArrayList<Offset>() } }
+        val inks = Grain.set("sea", color) { List(12) { lerp(Ink.line, color, 0.2f + it / 3 * 0.27f).copy(alpha = 0.35f + 0.22f * (it % 3) + 0.05f * (it / 3)) } }
+        val one = 1.dp.toPx()
+        Grain.begin()
         for (j in 0 until rows) {
             val d = j / (rows - 1f)
             val base = size.height * (0.2f + 0.78f * d.pow(1.55f))
@@ -165,12 +168,11 @@ fun Sea(m: Modifier, busy: Float, color: Color, on: Boolean = true) {
                 val wave = sin(i * 0.38f + now * 0.9f + j * 0.35f) * 0.5f + sin(i * 0.17f - now * 0.6f + j * 0.62f) * 0.5f
                 val up = wave * size.height * (0.035f + 0.15f * high) * (0.4f + d)
                 val h = ((wave + 1f) / 2f).coerceIn(0f, 0.999f)
-                lit[(h * 4).toInt()][(d * 2.99f).toInt()] += Offset(center.x + x * spread, base - up)
+                val hi = (h * 4).toInt(); val di = (d * 2.99f).toInt()
+                Grain.add(center.x + x * spread, base - up, (1.7f + 1.2f * di + 0.35f * hi) * one, inks[hi * 3 + di])
             }
         }
-        for (h in 0 until 4) for (d in 0 until 3) lit[h][d].let { l ->
-            if (l.isNotEmpty()) drawPoints(l, PointMode.Points, lerp(Ink.line, color, 0.2f + h * 0.27f).copy(alpha = 0.35f + 0.22f * d + 0.05f * h), (1.7f + 1.2f * d + 0.35f * h).dp.toPx(), StrokeCap.Round)
-        }
+        Grain.end(this)
     }
 }
 
@@ -183,7 +185,8 @@ fun Vinyl(m: Modifier, plays: Boolean, color: Color = Ink.accent) {
     Canvas(m) {
         turn[0] += (t.value - turn[1]).coerceIn(0f, 0.2f) * speed * 1.7f; turn[1] = t.value
         val r = size.minDimension / 2
-        val lit = Array(5) { ArrayList<Offset>() }
+        val inks = Grain.set("vinyl") { List(5) { lerp(Ink.unlit, Ink.shade(it / 4f, true), if (it == 0) 0f else 0.25f + 0.18f * it) } }
+        Grain.begin()
         for (k in 3..10) {
             val n = k * 6
             for (i in 0 until n) {
@@ -192,10 +195,11 @@ fun Vinyl(m: Modifier, plays: Boolean, color: Color = Ink.accent) {
                 val shine = cos((a - 0.8f) * 2).coerceAtLeast(0f).pow(12) * 0.5f + cos(a - turn[0]).coerceAtLeast(0f).pow(22) * (0.3f + 0.5f * speed) * (0.5f + 0.05f * k)
                 val beat = 0.18f * speed * (0.5f + 0.5f * sin(t.value * 6f + k * 1.3f))
                 val b = a + turn[0] * 0.25f
-                lit[((0.1f + shine + beat).coerceIn(0f, 0.999f) * 5).toInt()] += Offset(center.x + cos(b) * r * k / 10.6f, center.y + sin(b) * r * k / 10.6f)
+                val i5 = ((0.1f + shine + beat).coerceIn(0f, 0.999f) * 5).toInt()
+                Grain.add(center.x + cos(b) * r * k / 10.6f, center.y + sin(b) * r * k / 10.6f, r * (0.045f + 0.011f * i5), inks[i5])
             }
         }
-        for (i in 0 until 5) if (lit[i].isNotEmpty()) drawPoints(lit[i], PointMode.Points, lerp(Ink.unlit, Ink.shade(i / 4f, true), if (i == 0) 0f else 0.25f + 0.18f * i), r * (0.045f + 0.011f * i), StrokeCap.Round)
+        Grain.end(this)
         drawCircle(color, r * 0.2f)
         drawCircle(Ink.back, r * 0.045f)
     }
@@ -204,8 +208,10 @@ fun Vinyl(m: Modifier, plays: Boolean, color: Color = Ink.accent) {
 /** The parts of a page come up one after the other. [n] is its place in the row. */
 @Composable
 fun Modifier.rise(n: Int): Modifier {
-    val x = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { delay(n.coerceAtMost(8) * 45L); x.animateTo(1f, spring(0.78f, 260f)) }
+    // Only the first time. What scrolls back into sight is there already.
+    val been = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val x = remember { Animatable(if (been.value) 1f else 0f) }
+    LaunchedEffect(Unit) { if (!been.value) { been.value = true; delay(n.coerceAtMost(8) * 45L); x.animateTo(1f, spring(0.78f, 260f)) } }
     return graphicsLayer { val k = x.value; alpha = k.coerceIn(0f, 1f); translationY = (1 - k) * 34.dp.toPx(); scaleX = 0.96f + 0.04f * k; scaleY = scaleX }
 }
 

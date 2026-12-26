@@ -123,7 +123,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -185,6 +185,8 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.AUTO -> AutoPage(t, v, a)
             Page.FILES -> FilesPage(v, a)
             Page.UPDATE -> UpdatePage(v, a)
+            Page.NEWS -> NewsPage(v)
+            Page.HELP -> HelpPage(v)
             Page.VOICE -> { val c = androidx.compose.ui.platform.LocalContext.current; VoicePage(t, v, a, remember { Hearing(c.applicationContext) }) }
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
@@ -196,6 +198,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
         when {
             v.full != null -> v.full = null
             v.asks.isNotEmpty() -> v.asks.removeAt(v.asks.lastIndex).gone()
+            v.page == Page.NEWS || v.page == Page.HELP -> v.page = Page.SETTINGS
             v.page != Page.MAIN -> v.page = Page.MAIN
             else -> v.tab = Tab.CHAT
         }
@@ -247,7 +250,7 @@ private fun Dock(t: Talk, v: View) = BoxWithConstraints(Modifier.fillMaxWidth().
             Column(Modifier.weight(1f).fillMaxSize().press(x.label, RoundedCornerShape(31.dp)) { v.tab = x }, Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                 Box(Modifier.graphicsLayer { translationY = -1.5.dp.toPx() * up; scaleX = 1f + 0.08f * up; scaleY = scaleX }) {
                     Icon(x.icon, color = ink)
-                    val spot = when (x) { Tab.DOWNLOADS -> if (t.jobs.any { it.active }) Ink.accent else null; Tab.LINK -> if (t.way == null) null else if (t.here) Ink.good else Ink.bad; else -> null }
+                    val spot = when (x) { Tab.DOWNLOADS -> if (t.jobs.any { it.active }) Ink.accent else t.reports.firstOrNull { it.active }?.let { Who.colour(it.from) }; Tab.LINK -> if (t.way == null) null else if (t.here) Ink.good else Ink.bad; else -> null }
                     if (spot != null) Box(Modifier.align(Alignment.TopEnd).size(7.dp).background(spot, CircleShape))
                 }
                 T(x.label, size = 12f, weight = 600, color = ink, lines = 1)
@@ -400,17 +403,22 @@ private fun Badge(j: Job) {
 private fun DownloadsPage(t: Talk, v: View, a: Acts) {
     val running = t.jobs.filter { it.active }
     val over = t.jobs.filter { !it.active }
+    // What programs do counts as much as what is downloaded.
+    val (works, told) = t.reports.partition { it.active }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).statusBarsPadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp, 0.dp, 20.dp, 20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             item {
                 val end = running.mapNotNull { it.left }.maxOrNull()?.let { ". The last one ends at about ${clock(System.currentTimeMillis() / 1000 + it)}" } ?: ""
-                Head("Activity", if (running.isEmpty()) "No downloads right now." else "${running.size} running$end.")
+                val n = running.size + works.count { it.phase == "running" }
+                val wait = works.count { it.phase == "waiting" }
+                Head("Activity", if (n > 0) "$n running$end${if (wait > 0) ", $wait waiting" else ""}.".replace("., ", ", ") else if (wait > 0) "$wait waiting." else "Nothing is running right now.")
             }
             item("pool") {
                 val j = running.firstOrNull()
+                val r = if (j == null) works.firstOrNull() else null
                 val ask = { q: String -> { a.say(q); v.tab = Tab.CHAT } }
                 val mint = Color(0xFF8FD9C4)
-                val color = if (j == null) mint else if (j.phase == "paused") Ink.dim else kindOf(j.name).second
+                val color = if (r != null) Who.colour(r.from) else if (j == null) mint else if (j.phase == "paused") Ink.dim else kindOf(j.name).second
                 val shape = RoundedCornerShape(28.dp)
                 Column(Modifier.animateItem().fillMaxWidth().background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(Ink.card, color, 0.1f), Ink.card)), shape).border(1.dp, androidx.compose.ui.graphics.lerp(Ink.hair, color, 0.2f), shape).padding(18.dp), Arrangement.spacedBy(16.dp)) {
                     if (j != null) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Bottom) {
@@ -420,9 +428,13 @@ private fun DownloadsPage(t: Talk, v: View, a: Acts) {
                             T(if (j.phase == "paused") "Paused" else if (j.speed > 0) "${Job.size(j.speed)}/s" else "", size = 14f, color = Ink.soft)
                         }
                     }
+                    if (r != null) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Bottom) {
+                        if (r.percent != null) Percent(r.percent.toFloat(), 10.dp) else Working()
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Mark(color, Modifier.size(22.dp), true); T(r.from, size = 15f, weight = 650, color = color, lines = 1) }
+                    }
                     // It rains harder the faster it comes: a light rain at 100 kB a second, a heavy one from 10 MB on.
-                    val fast = when { j == null -> 0.12f; j.phase == "paused" -> 0f; j.speed <= 0 -> 0.4f; else -> (kotlin.math.log10(j.speed / 100_000f) / 2f).coerceIn(0.15f, 1f) }
-                    Pool((j?.percent ?: 0) / 100f, fast, color)
+                    val fast = when { r != null -> if (r.phase == "running") 0.55f else 0f; j == null -> 0.12f; j.phase == "paused" -> 0f; j.speed <= 0 -> 0.4f; else -> (kotlin.math.log10(j.speed / 100_000f) / 2f).coerceIn(0.15f, 1f) }
+                    Pool((j?.percent ?: r?.percent ?: 0) / 100f, fast, color)
                     if (j != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             T(j.name, weight = 600, lines = 1)
@@ -430,6 +442,11 @@ private fun DownloadsPage(t: Talk, v: View, a: Acts) {
                         }
                         if (j.canPause) Round(if (j.phase == "paused") Draw.PLAY else Draw.PAUSE, if (j.phase == "paused") "Go on" else "Pause") { a.job(j.id, if (j.phase == "paused") "resume" else "pause") }
                         if (j.canCancel) Round(Draw.CLOSE, "Cancel") { a.job(j.id, "cancel") }
+                    } else if (r != null) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        T(r.task.ifEmpty { r.from }, weight = 600, lines = 2)
+                        val said = listOfNotNull(if (r.phase == "waiting") "Waiting" else null, r.text.ifEmpty { null }).joinToString(". ")
+                        if (said.isNotEmpty()) T(said, size = 14f, color = Ink.soft, lines = 3)
+                        T("Last heard at ${clock(r.at)}", size = 12.5f, color = Ink.dim, lines = 1)
                     } else Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         T("Paste a link below and watch it fill up. Downloads you start on the laptop land here too.", size = 14f, color = Ink.soft)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -439,6 +456,7 @@ private fun DownloadsPage(t: Talk, v: View, a: Acts) {
                     }
                 }
             }
+            items(if (running.isEmpty()) works.drop(1) else works, { "r ${it.from} ${it.task}" }) { r -> Box(Modifier.animateItem()) { ReportCard(r) } }
             items(running.drop(1), { it.id }) { j ->
                 Column(Modifier.animateItem().fillMaxWidth().background(Ink.card, RoundedCornerShape(22.dp)).padding(14.dp, 12.dp), Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -459,8 +477,8 @@ private fun DownloadsPage(t: Talk, v: View, a: Acts) {
                     }
                 }
             }
-            if (t.reports.isNotEmpty()) item { T("Agents and builds", Modifier.padding(top = 4.dp).semantics { heading() }, size = 14f, weight = 600, color = Ink.dim) }
-            items(t.reports, { "r ${it.from} ${it.task}" }) { r -> Box(Modifier.animateItem()) { ReportCard(r) } }
+            if (told.isNotEmpty()) item { T("Agents and builds", Modifier.padding(top = 4.dp).semantics { heading() }, size = 14f, weight = 600, color = Ink.dim) }
+            items(told, { "r ${it.from} ${it.task}" }) { r -> Box(Modifier.animateItem()) { ReportCard(r) } }
             if (over.isNotEmpty()) item { T("Earlier", Modifier.padding(top = 4.dp).semantics { heading() }, size = 14f, weight = 600, color = Ink.dim) }
             items(over, { it.id }) { j ->
                 Row(Modifier.animateItem().fillMaxWidth().background(Ink.card, RoundedCornerShape(22.dp)).padding(14.dp, 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -500,6 +518,9 @@ private fun SettingsPage(v: View, a: Acts) = Column(Modifier.fillMaxSize().verti
         Group("Finish setting up")
         Column(Modifier.padding(4.dp, 0.dp).background(Ink.card, RoundedCornerShape(22.dp)).padding(4.dp)) { for (s in v.steps) Option(s.icon, s.title, s.text) { a.step(s) } }
     }
+    Group("LinkAgent")
+    Option(Draw.CHAT, "How to use", "What you can say and do, with examples to try") { v.page = Page.HELP }
+    Option(Draw.SPARK, "What's new", "Version ${RELEASES[0].version}, and those before it") { v.page = Page.NEWS }
     Group("Together")
     Option(Draw.LINK, "Always connected", "Finds the laptop by itself, also from your pocket", on[More.LINK] == true) { a.more(More.LINK) }
     Option(Draw.SPARK, "What happens by itself", "Power cuts, codes, quiet games and more") { v.page = Page.AUTO }

@@ -86,7 +86,7 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("chat" to ::chat, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
+        val all = listOf("chat" to ::chat, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
@@ -147,12 +147,19 @@ class ScreensTest {
         ), emptyList(), t.laptop, "", Way.LOCAL)
         shoot("agents") { App(t, view().also { it.later = true; it.copied = true }, object : Acts { override fun load(name: String, size: Long): ImageBitmap = pic }) }
     }
+    private fun guide() {
+        for ((n, p) in listOf("news" to Page.NEWS, "help" to Page.HELP, "settings2" to Page.SETTINGS)) shoot(n) { App(talk(), view().also { it.page = p }, none) }
+    }
     private fun bottom() {
         RuntimeEnvironment.setQualifiers("w390dp-h2100dp-port-hdpi")
         shoot("bottom") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) }
         RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-xhdpi")
         val t = talk(); t.pretend(t.lines, t.jobs.filter { !it.active }, t.laptop, "", Way.LOCAL)
+        val now = System.currentTimeMillis() / 1000
+        t.pretend(now, emptyList())
         shoot("idle") { App(t, view().also { it.tab = Tab.DOWNLOADS }, none) }
+        t.pretend(now, listOf(Report("Shorts Factory", "The man who walked barefoot to the sea", "Recording the voice, line 14 of 32", "running", 43, now), Report("Claude", "Phone app build", "All tests pass", "done", 100, now - 900)))
+        shoot("render") { App(t, view().also { it.tab = Tab.DOWNLOADS }, none) }
     }
     private fun downloads() { shoot("downloads") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) } }
     private fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }

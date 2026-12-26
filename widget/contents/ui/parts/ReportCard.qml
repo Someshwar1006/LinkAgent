@@ -13,7 +13,9 @@ Rectangle {
         id: light
         x: 16; y: 18; width: 9; height: 9; radius: 5
         color: card.r.phase === "failed" ? Style.bad : card.r.phase === "done" ? Style.good : card.r.phase === "waiting" ? "#ffcf9e" : Style.accent
-        SequentialAnimation on opacity { running: card.on && card.visible; loops: Animation.Infinite; alwaysRunToEnd: true; NumberAnimation { to: 0.3; duration: 600 } NumberAnimation { to: 1; duration: 600 } }
+        // Two steps a second. A soft change would make the whole desktop draw sixty times a second for hours.
+        opacity: card.on && beat.low ? 0.4 : 1
+        Timer { id: beat; property bool low: false; interval: 700; repeat: true; running: card.on && card.visible; onTriggered: low = !low }
     }
     Column {
         id: all

@@ -363,8 +363,9 @@ fun ReportCard(r: Report) = Column(Modifier.fillMaxWidth().background(Brush.line
 /** The dot beside the connection. It breathes while the laptop is there. */
 @Composable
 fun Pulse(c: Color, alive: Boolean) {
-    val x = if (!alive) 0f else rememberInfiniteTransition(label = "pulse").animateFloat(0f, 1f, infiniteRepeatable(tween(2400), RepeatMode.Restart), label = "pulse").value
+    val t = ticks(alive) { 15 }
     Canvas(Modifier.size(8.dp)) {
+        val x = if (alive) t.value / 2.4f % 1f else 0f
         if (alive) drawCircle(c.copy(alpha = 0.45f * (1 - x)), size.minDimension / 2 * (1 + 1.6f * x))
         drawCircle(c)
     }
@@ -372,9 +373,9 @@ fun Pulse(c: Color, alive: Boolean) {
 
 @Composable
 fun Working() {
-    val beat = rememberInfiniteTransition(label = "beat")
-    val x by beat.animateFloat(0f, 5f, infiniteRepeatable(tween(1100), RepeatMode.Restart), label = "x")
+    val t = ticks()
     Canvas(Modifier.size(44.dp, 20.dp)) {
+        val x = t.value / 1.1f % 1f * 5f
         for (i in 0 until 4) {
             val near = (1 - kotlin.math.abs(x - i - 0.5f) / 1.6f).coerceIn(0f, 1f)
             for (y in 0..1) drawCircle(Ink.accent.copy(alpha = 0.3f + 0.7f * near), 3.dp.toPx(), Offset((4 + i * 12).dp.toPx(), (4 + y * 12).dp.toPx()))

@@ -23,6 +23,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,23 +62,23 @@ fun heat(c: Int?): Color = when {
 
 /** The laptop: how it is, what plays there, and everything that can be done with it. */
 @Composable
-fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(20.dp, 0.dp, 20.dp, 24.dp), Arrangement.spacedBy(22.dp)) {
+fun ControlsPage(t: Talk, v: View, a: Acts) = LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+    // What is out of sight does not exist, so it costs nothing.
     val m = t.laptop
-    Head(m.name.ifEmpty { "Laptop" }, if (t.here) "Changes show there right away." else wayText(t).first)
-    m.vitals?.let { Box(Modifier.rise(0)) { Body(m, it, t.here) } }
-    if (m.players.isNotEmpty()) Column(Modifier.rise(1), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    item("head") { Head(m.name.ifEmpty { "Laptop" }, if (t.here) "Changes show there right away." else wayText(t).first) }
+    m.vitals?.let { item("body") { Box(Modifier.rise(0)) { Body(m, it, t.here) } } }
+    if (m.players.isNotEmpty()) item("plays") { Column(Modifier.rise(1), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Playing(m.players[0], a)
         for (p in m.players.drop(1)) Beside(p, a)
-    }
+    } }
     val loud = m.players.filter { it.volume != null }
-    Column(Modifier.rise(2), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    item("loud") { Column(Modifier.rise(2), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         DotSlider("Volume", Draw.VOLUME, m.volume, if (m.muted) "muted" else if ((m.volume ?: 0) > 100) "boosted" else "", off = m.muted, most = 150) { n, last -> if (!last) a.quietly("volume $n") }
         for (p in loud) SmallSlider(p.name, p.volume!!, p.muted, { a.quietly(if (p.muted) "unmute ${p.name}" else "mute ${p.name}") }) { n, last -> if (!last) a.quietly("${p.name} volume $n") }
-    }
-    DotSlider("Brightness", Draw.SUN, m.brightness) { n, last -> if (last) a.quietly("brightness ${n.coerceAtLeast(5)}") }
-    Tiles(t, v, a)
-    Deck(t, v, a)
-    m.vitals?.let { Horizon(it) }
+    } }
+    item("bright") { DotSlider("Brightness", Draw.SUN, m.brightness) { n, last -> if (last) a.quietly("brightness ${n.coerceAtLeast(5)}") } }
+    item("tiles") { Tiles(t, v, a) }
+    item("deck") { Deck(t, v, a) }
 }
 
 /** The laptop's own state, and a sea that is as rough as it is busy and as warm as it is hot. */
@@ -102,6 +104,7 @@ private fun Body(m: Machine, x: Vitals, live: Boolean) {
                 Gauge("Busy", x.load?.toFloat() ?: 0f, x.load?.let { "$it%" } ?: "", Ink.accent)
                 if (x.of > 0) Gauge("Memory", x.memory * 100f / x.of, "%.1f of %.0f GB".format(x.memory / 1024f, x.of / 1024f), Ink.accent)
             }
+            Health(x)
         }
     }
 }

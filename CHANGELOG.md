@@ -2,12 +2,20 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.18: No lights at all
+
+27 December 2026
+
+- Hold Lights out for a second choice: no lights at all, not even progress or heat.
+- When something is finished, the dark keyboard goes dark again. Only the heat stays.
+- Asked for its version, the laptop reads it instead of letting the AI guess.
+
 ## 1.17: Seen from bed
 
 27 December 2026
 
 - Lights out turns the number pad into a thermometer, from blue to purple. Pure red means the graphics card, the SSD or the memory is over your limit.
-- The whole keyboard can glow in one colour when your phone rings, somebody writes, Claude waits, or something is done or failed. Each has its own switch and colour, and all are off at first.
+- The whole keyboard can glow in one colour when your phone rings, somebody writes, Claude waits, or something failed. Each has its own switch and colour, and all are off at first.
 - Paint your keyboard with a finger, key by key, in any colour.
 - “Show me” plays all signals, so that you can see from where you lie whether you can tell them apart.
 

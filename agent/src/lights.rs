@@ -243,7 +243,8 @@ impl Work {
         let f = keyboard::mouse(sys).ok_or(std::io::ErrorKind::NotFound)??;
         if dark {
             let now = keyboard::mouse_light(&f)?;
-            if now != 0 {
+            // A glow of ours is not the user's light.
+            if now != 0 && self.kept.mouse.is_none() {
                 self.kept.mouse = Some(now);
                 self.save();
             }
@@ -442,11 +443,14 @@ pub struct Lights {
     tx: Option<Sender<Order>>,
     /// Everything is dark, screens too.
     pub out: bool,
+    /// And the keyboard and the mouse show nothing at all.
+    pub total: bool,
     /// Keyboard and mouse are dark because the user said so.
     pub dark: bool,
     pub wish: Wish,
     file: PathBuf,
-    sent: bool,
+    /// Whether the keyboard and the mouse were told to be dark.
+    sent: (bool, bool),
     went: Arc<AtomicU8>,
     seen: Arc<Mutex<Seen>>,
     /// The bar as it is, and everything that is shown.
@@ -483,8 +487,9 @@ impl Lights {
     /// Passes on what the user asked for.
     pub fn settle(&mut self) {
         let dark = self.out || self.dark;
-        if std::mem::replace(&mut self.sent, dark) != dark {
-            self.send(Order::Dark { on: dark, mouse: !(self.out && self.wish.mouse_lit) });
+        let mouse = dark && !(self.out && !self.total && self.wish.mouse_lit);
+        if std::mem::replace(&mut self.sent, (dark, mouse)) != (dark, mouse) {
+            self.send(Order::Dark { on: dark, mouse: mouse || !dark });
             (self.shown, self.moved, self.since, self.scene) = (None, None, None, None);
             self.gauge = Default::default();
             self.signals.clear();
@@ -494,7 +499,7 @@ impl Lights {
     /// Tells the dark keyboard what there is to show. Only "lights out" does.
     pub fn tell(&mut self, runs: Option<Option<u8>>) {
         self.progress(runs);
-        let s = if self.out {
+        let s = if self.out && !self.total {
             let signal = self.signals.first(&self.wish.signals, Instant::now()).map(|t| t.colour);
             Scene { bar: self.shown, signal, heat: self.gauge.shows().filter(|_| self.wish.heat), bright: level(self.wish.glow), mouse: self.wish.mouse_tells }
         } else {
@@ -560,7 +565,7 @@ impl Lights {
     /// What the app shows.
     pub fn seen(&self) -> Seen {
         let s = self.seen.lock().unwrap().clone();
-        Seen { out: self.out, dark: self.dark, bar: self.wish.bar, bar_colour: self.wish.colour, bar_style: self.wish.style, mouse_stays: self.wish.mouse_lit, heat: self.wish.heat, limits: self.wish.limits, signals: self.wish.signals.clone(), mouse_tells: self.wish.mouse_tells, glow: self.wish.glow, ..s }
+        Seen { out: self.out, total: self.out && self.total, dark: self.dark, bar: self.wish.bar, bar_colour: self.wish.colour, bar_style: self.wish.style, mouse_stays: self.wish.mouse_lit, heat: self.wish.heat, limits: self.wish.limits, signals: self.wish.signals.clone(), mouse_tells: self.wish.mouse_tells, glow: self.wish.glow, ..s }
     }
 
     /// Looks which of the two are plugged in, which costs next to nothing. A new one is asked how it is set.
@@ -726,6 +731,14 @@ mod tests {
         assert_eq!(sent(&rx).len(), 1);
         l.tell(None);
         assert_eq!(sent(&rx), [Order::Scene(None)]);
+        // No lights at all means none, whatever runs or waits.
+        l.gauge.over = true;
+        l.wish.heat = true;
+        l.total = true;
+        l.since = Instant::now().checked_sub(SETTLED);
+        l.tell(Some(Some(50)));
+        assert!(sent(&rx).is_empty());
+        (l.total, l.wish.heat, l.shown, l.gauge) = (false, false, None, Default::default());
         l.wish.bar = false;
         l.since = Instant::now().checked_sub(SETTLED);
         l.tell(Some(None));

@@ -140,6 +140,22 @@ object Pics {
         return if (seed == 3) (0.5f + 0.5f * sin(t * 1.7f + x)) * 0.8f else 0f
     }
 
+    /** All light shrinks to one point and goes out, as on an old television. [shut] goes from 0, lit, to 1. */
+    fun last(x: Int, y: Int, t: Float, n: Int, m: Int, shut: Float): Float {
+        val d = hypot((x - (n - 1) / 2f) / (n / 2f), (y - (m - 1) / 2f) / (m / 2f) * 0.55f)
+        // What is left: one ember that breathes.
+        if (shut >= 1f) return if (d < 0.6f / n) 0.3f + 0.2f * sin(t * 1.3f) else 0f
+        val edge = (1f - shut) * 1.25f
+        val inside = if (d < edge) 0.35f + 0.2f * sin(t * 2f + x * 0.5f - y * 0.4f) else 0f
+        return (inside + bump(d - edge, 0.09f) * (0.4f + 0.6f * shut)).coerceIn(0f, 1f)
+    }
+
+    /** The same again and again, with a pause in the dark. */
+    fun lasts(x: Int, y: Int, t: Float, n: Int, m: Int): Float {
+        val s = (t % 4.2f) / 2.2f
+        return last(x, y, t, n, m, if (s >= 1f) 1f else s * s)
+    }
+
     /** Sparks that wander, for what happens by itself. */
     fun sparks(x: Int, y: Int, t: Float, n: Int, m: Int): Float {
         var v = 0f

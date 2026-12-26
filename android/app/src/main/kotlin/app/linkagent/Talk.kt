@@ -175,7 +175,7 @@ class Talk private constructor(private val context: Context) {
                 l.optBoolean("bar", true), colour("bar_colour"), l.optString("bar_style", "fill"), l.optBoolean("mouse_stays"),
                 l.optBoolean("heat"), l.optJSONArray("limits")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(),
                 l.optJSONArray("signals")?.let { a -> List(a.length()) { a.getJSONObject(it) }.map { s -> val c = s.getJSONArray("colour"); Sign(s.getString("what"), s.optBoolean("on"), (c.getInt(0) shl 16) or (c.getInt(1) shl 8) or c.getInt(2)) } } ?: emptyList(),
-                l.optBoolean("mouse_tells"), l.optInt("glow"), l.optString("keys"))
+                l.optBoolean("mouse_tells"), l.optInt("glow"), l.optString("keys"), l.optBoolean("total"))
         }, o.optString("front"))
 
     private fun announced(l: List<JSONObject>, whole: Boolean) {

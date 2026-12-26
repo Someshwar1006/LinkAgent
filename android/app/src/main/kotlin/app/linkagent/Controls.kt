@@ -2,6 +2,10 @@ package app.linkagent
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -146,7 +150,7 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         l.chunked(2).forEachIndexed { i, r -> Row(Modifier.rise(3 + i), horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (x in r) Big(x, Modifier.weight(1f)) } }
-        Big(Tile("Lights out", if (m.lights?.out == true) "Tap to light everything up" else "All dark, still on and unlocked", Draw.MOON, m.lights?.out == true, Color(0xFFB9A7F5), { a.quietly(if (m.lights?.out == true) "lights on" else "lights out") }) { x, y, now -> if (m.lights?.out == true) Pics.night(x, y, now, 45, ROWS) else Lamp.keys(x, y, now) }, Modifier.rise(6), 45)
+        Dark(m.lights, null, 6, a)
         AnimatedVisibility(m.lights?.any == true, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             val k = m.lights
             Big(Tile(if (k?.keyboard != true) "Mouse" else if (k.mouse != null || k.asks) "Keyboard and mouse" else "Keyboard", "Colours, effects, and progress in the dark", Draw.KEYS, color = Color(0xFF7DE8A0), act = { v.page = Page.LAMPS }) { x, y, now -> Lamp.fill(x, y, now, 45) }, Modifier, 45)
@@ -155,11 +159,32 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
     }
 }
 
+/** Lights out. Held down it offers to leave out even what the keyboard tells. [show] is for the drawings. */
 @Composable
-private fun Big(x: Tile, m: Modifier, columns: Int = COLS) {
+internal fun Dark(l: Lamps?, show: Boolean?, order: Int, a: Acts) {
+    var open by remember { mutableStateOf(show == true) }
+    val out = l?.out == true; val total = l?.total == true
+    val shut = remember { Animatable(if (total) 1f else 0f) }
+    LaunchedEffect(total) { if (total) { shut.snapTo(0f); shut.animateTo(1f, tween(1600, easing = FastOutSlowInEasing)) } else shut.snapTo(0f) }
+    val violet = Color(0xFFB9A7F5)
+    Column(Modifier.rise(order)) {
+        Big(Tile(if (total) "No lights at all" else "Lights out", if (out) "Tap to light everything up" else "Tap for dark, hold for no lights at all", Draw.MOON, out, violet, { open = false; a.quietly(if (out) "lights on" else "lights out") }) { x, y, now ->
+            if (total) Pics.last(x, y, now, 45, ROWS, shut.value) else if (out) Pics.night(x, y, now, 45, ROWS) else Lamp.keys(x, y, now)
+        }, columns = 45, hold = { open = !open })
+        AnimatedVisibility(open, enter = expandVertically(spring(0.72f, 320f)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(12.dp)) {
+                Big(Tile("Lights out", "Progress and heat stay", Draw.MOON, out && !total, violet, { open = false; a.quietly("lights out") }) { x, y, now -> Pics.night(x, y, now, COLS, ROWS) }, Modifier.weight(1f).animateEnterExit(slideInHorizontally(spring(0.7f, 300f)) { -it / 2 }, fadeOut()))
+                Big(Tile("No lights at all", "Really nothing", Draw.MOON, total, Color(0xFFFFB87A), { open = false; a.quietly("no lights at all") }) { x, y, now -> Pics.lasts(x, y, now, COLS, ROWS) }, Modifier.weight(1f).animateEnterExit(slideInHorizontally(spring(0.7f, 300f)) { it / 2 }, fadeOut()))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Big(x: Tile, m: Modifier = Modifier, columns: Int = COLS, hold: (() -> Unit)? = null) {
     val on by animateFloatAsState(if (x.on) 1f else 0f, tween(300), label = "on")
     val shape = RoundedCornerShape(24.dp)
-    Column(m.background(lerp(Ink.card, Ink.button, on), shape).border(1.dp, lerp(Ink.hair, x.color, on), shape).press(x.name, shape, act = x.act).padding(14.dp, 16.dp, 14.dp, 14.dp), Arrangement.spacedBy(14.dp)) {
+    Column(m.background(lerp(Ink.card, Ink.button, on), shape).border(1.dp, lerp(Ink.hair, x.color, on), shape).press(x.name, shape, held = if (hold != null) "More" else null, hold = hold, act = x.act).padding(14.dp, 16.dp, 14.dp, 14.dp), Arrangement.spacedBy(14.dp)) {
         Field(columns, ROWS, color = x.color, unlit = lerp(Ink.unlit, Ink.line, on), light = x.light)
         Column {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(x.icon, color = x.color, size = 18.dp); T(x.name, size = 16f, weight = 650, lines = 1) }

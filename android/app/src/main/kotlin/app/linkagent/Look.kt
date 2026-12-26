@@ -13,7 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -166,8 +166,8 @@ object Veil : IndicationNodeFactory {
 }
 
 @Composable
-fun Modifier.press(label: String? = null, shape: Shape = RoundedCornerShape(14.dp), on: Boolean = true, act: () -> Unit): Modifier =
-    clip(shape).clickable(remember { MutableInteractionSource() }, Veil, on, label, Role.Button, act)
+fun Modifier.press(label: String? = null, shape: Shape = RoundedCornerShape(14.dp), on: Boolean = true, held: String? = null, hold: (() -> Unit)? = null, act: () -> Unit): Modifier =
+    clip(shape).combinedClickable(remember { MutableInteractionSource() }, Veil, on, label, Role.Button, held, hold, onClick = act)
 
 /** The Enter key of a real keyboard, such as the laptop's when this app is in a window there. With Shift it starts a new line. */
 fun Modifier.enter(act: () -> Unit): Modifier = onPreviewKeyEvent {
@@ -253,7 +253,7 @@ fun Btn(text: String, m: Modifier = Modifier, kind: Kind = Kind.SOLID, icon: Str
                 Kind.OUTLINE -> Modifier.border(1.dp, Ink.line, shape)
                 Kind.PLAIN -> Modifier
             })
-            .press(null, shape, on, act).padding(horizontal = 18.dp),
+            .press(null, shape, on, act = act).padding(horizontal = 18.dp),
         Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, color = ink, size = 20.dp)

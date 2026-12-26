@@ -43,7 +43,7 @@ data class Lamps(
     val out: Boolean = false, val dark: Boolean = false, val keyboard: Boolean = false, val mode: Int = 0, val colour: Int? = null, val bright: Int = 0,
     val mouse: Int? = null, val dpi: Int? = null, val asks: Boolean = false,
     val bar: Boolean = true, val barColour: Int? = 0x00FF00, val barStyle: String = "fill", val mouseStays: Boolean = false,
-    val heat: Boolean = false, val limits: List<Int> = emptyList(), val signals: List<Sign> = emptyList(), val mouseTells: Boolean = false, val glow: Int = 0, val keys: String = "",
+    val heat: Boolean = false, val limits: List<Int> = emptyList(), val signals: List<Sign> = emptyList(), val mouseTells: Boolean = false, val glow: Int = 0, val keys: String = "", val total: Boolean = false,
 ) {
     /** The colour of the key at this place. */
     fun at(slot: Int) = keys.takeIf { it.length >= slot * 6 + 6 }?.substring(slot * 6, slot * 6 + 6)?.toIntOrNull(16)
@@ -309,7 +309,7 @@ private fun Heat(l: Lamps, live: Boolean, a: Acts) = Part("Heat on the number pa
     }
 }
 
-private val SIGNS = mapOf("call" to "Your phone rings", "failed" to "Something failed", "claude" to "Claude or an agent writes", "message" to "Somebody messaged you", "done" to "Something finished")
+private val SIGNS = mapOf("call" to "Your phone rings", "failed" to "Something failed", "claude" to "Claude or an agent writes", "message" to "Somebody messaged you")
 
 /** What else the dark keyboard tells, all keys in one colour. */
 @Composable

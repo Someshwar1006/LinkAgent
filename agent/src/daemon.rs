@@ -846,7 +846,9 @@ impl Phones {
         };
         self.reports_rev = self.chat.touch();
         if over {
-            self.signal(if state == State::Failed { Signal::Failed } else { Signal::Done });
+            if state == State::Failed {
+                self.signal(Signal::Failed);
+            }
             self.agent.log("cli", "report", true, &from);
             let said = said.replacen(", just now", "", 1);
             let said = said.strip_prefix(&format!("{from}, ")).map(String::from).unwrap_or(said);
@@ -2417,7 +2419,9 @@ impl Phones {
             let text = describe(j);
             self.agent.log("jobs", &j.name, ok, &text);
             let state = if ok { State::Done } else { State::Failed };
-            self.signal(if ok { Signal::Done } else { Signal::Failed });
+            if !ok {
+                self.signal(Signal::Failed);
+            }
             let mut buttons = Vec::new();
             if ok && j.by != "Program" && j.total > 0 && !std::path::Path::new(&j.note).is_dir() {
                 buttons.push(button("Send to phone", &format!("send {} to my phone", j.name)));
@@ -2488,7 +2492,9 @@ impl Phones {
                     }
                     if let Some((ok, what)) = over {
                         let (text, state) = if ok { (format!("Partition Manager is done: {what}."), State::Done) } else { (format!("Partition Manager stopped before the end: {what}. Look at the laptop."), State::Failed) };
-                        self.signal(if ok { Signal::Done } else { Signal::Failed });
+                        if !ok {
+                            self.signal(Signal::Failed);
+                        }
                         self.announce(&text, state, None, Vec::new());
                     }
                 }
@@ -2530,7 +2536,7 @@ impl Phones {
     }
 
     /// Every light and screen off. The laptop goes on, awake and unlocked.
-    async fn blackout(&mut self) -> Result<String, String> {
+    async fn blackout(&mut self, total: bool) -> Result<String, String> {
         if self.blackout.is_none() {
             let open = self.agent.exec.stay_open().await;
             // A dark laptop that locks itself is not what was asked for.
@@ -2538,7 +2544,7 @@ impl Phones {
             let awake = if self.agent.exec.dry { None } else { crate::exec::stay_awake().await };
             self.blackout = Some((open, awake, self.agent.exec.key_light(Some(0)).await));
         }
-        self.lights.out = true;
+        (self.lights.out, self.lights.total) = (true, total);
         self.glint();
         if let Err(e) = self.agent.exec.screens_lit(false).await {
             self.lit().await;
@@ -2552,7 +2558,7 @@ impl Phones {
 
     /// Ends "lights out".
     async fn lit(&mut self) {
-        (self.lights.out, self.lights.dark) = (false, false);
+        (self.lights.out, self.lights.total, self.lights.dark) = (false, false, false);
         if let Some((open, _, keys)) = self.blackout.take() {
             if let Some(n) = open {
                 self.agent.exec.may_lock(n).await;
@@ -2570,8 +2576,12 @@ impl Phones {
         let rule = if self.mouse_asks() { " The mouse stays lit until you allow it once: see \"Lights out\" in the app's guide." } else { "" };
         match l {
             Out => {
-                let s = self.blackout().await?;
+                let s = self.blackout(false).await?;
                 Ok(s + self.mouse_word(rule).await)
+            }
+            Total => {
+                self.blackout(true).await?;
+                Ok(format!("No lights at all, not even progress or heat. The laptop is still on and unlocked. Moving its mouse or saying \"lights on\" brings everything back.{}", self.mouse_word(rule).await))
             }
             Screens => self.agent.exec.screens_lit(false).await.map(|_| "The screens are off. Moving the mouse wakes them.".into()),
             On => {
@@ -2608,7 +2618,7 @@ impl Phones {
                     return Err("The lights are off. Say \"lights on\" first.".into());
                 }
                 self.lights.show();
-                Ok("Look at your keyboard: progress, cold and hot, then a call, a failure, Claude, a message and something finished.".into())
+                Ok("Look at your keyboard: progress, cold and hot, then a call, a failure, Claude and a message.".into())
             }
             MouseStays(lit) => self.prefer(|w| w.mouse_lit = lit, if lit { "The mouse keeps its light in lights out." } else { "The mouse goes dark in lights out." }),
             Mine | All(_) | Keys(..) | Theme(_) | Blend(_) | Wallpaper | Mode(_) | Bright(_) | MouseLight(_) | Dpi(_) => {

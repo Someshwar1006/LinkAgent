@@ -220,7 +220,6 @@ pub enum Signal {
     /// An agent asks something, or wrote.
     Claude,
     Message,
-    Done,
 }
 
 /// Whether the keyboard shows it, and in which colour.
@@ -234,7 +233,7 @@ pub struct Tell {
 impl Tell {
     /// Nothing is on before the user wants it.
     pub fn all() -> Vec<Tell> {
-        [(Signal::Call, [255, 255, 255]), (Signal::Failed, [255, 0, 0]), (Signal::Claude, [255, 80, 0]), (Signal::Message, [0, 0, 255]), (Signal::Done, [0, 255, 0])]
+        [(Signal::Call, [255, 255, 255]), (Signal::Failed, [255, 0, 0]), (Signal::Claude, [255, 80, 0]), (Signal::Message, [0, 0, 255])]
             .map(|(what, colour)| Tell { what, on: false, colour }).into()
     }
 }
@@ -244,6 +243,8 @@ impl Tell {
 #[serde(default)]
 pub struct Lights {
     pub out: bool,
+    /// Out, and the keyboard shows nothing at all.
+    pub total: bool,
     pub dark: bool,
     /// There is a keyboard whose lights can be set. The rest is only known once somebody asked for it.
     pub keyboard: bool,

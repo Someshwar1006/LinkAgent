@@ -32,9 +32,13 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.18", "27 December 2026", "No lights at all", listOf(
+        "Hold Lights out for a second choice: no lights at all, not even progress or heat",
+        "When something is finished, the dark keyboard goes dark again. Only the heat stays",
+        "Asked for its version, the laptop reads it instead of letting the AI guess")),
     Release("1.17", "27 December 2026", "Seen from bed", listOf(
         "Lights out turns the number pad into a thermometer, from blue to purple. Pure red means the graphics card, the SSD or the memory is over your limit",
-        "The whole keyboard can glow in one colour when your phone rings, somebody writes, Claude waits, or something is done or failed. Each has its own switch and colour, and all are off at first",
+        "The whole keyboard can glow in one colour when your phone rings, somebody writes, Claude waits, or something failed. Each has its own switch and colour, and all are off at first",
         "Paint your keyboard with a finger, key by key, in any colour",
         "\u201cShow me\u201d plays all signals, so that you can see from where you lie whether you can tell them apart")),
     Release("1.16.1", "27 December 2026", "Knock on wood", listOf(
@@ -126,7 +130,7 @@ private class Topic(val icon: String, val color: Color, val name: String, val te
 private val TOPICS = listOf(
     Topic(Draw.CHAT, Color(0xFFB9A7F5), "Just say it", "Write as you would to a friend. Typing mistakes are fine. If something is risky, it asks first.", listOf("how hot is my laptop", "what did i miss", "open youtube on laptop and play lofi")),
     Topic(Draw.DOWN, Color(0xFF8FD9C4), "Downloads and files", "Paste a link on the Activity page, or ask. With the plus in the chat you send files to the laptop.", listOf("how is my download going", "find the pdf i downloaded yesterday", "shut down when it's done")),
-    Topic(Draw.MOON, Color(0xFFB9A7F5), "Lights out", "One switch on the Laptop page. Screens, keyboard and mouse go dark while the laptop stays on and unlocked. Moving the mouse brings everything back. While something runs, the keyboard fills up with green, and the number pad shows how hot the laptop is: pure red is over your limit. Colours, limits and more signals are on the page Keyboard and mouse. The mouse needs a permission once: run this in the LinkAgent folder on the laptop, then plug the mouse out and in.\n\n$MOUSE_RULE", listOf("lights out", "lights on", "keyboard sunset", "keyboard progress blue")),
+    Topic(Draw.MOON, Color(0xFFB9A7F5), "Lights out", "One switch on the Laptop page. Screens, keyboard and mouse go dark while the laptop stays on and unlocked. Moving the mouse brings everything back. While something runs, the keyboard fills up with green, and the number pad shows how hot the laptop is: pure red is over your limit. Hold the switch for no lights at all. Colours, limits and more signals are on the page Keyboard and mouse. The mouse needs a permission once: run this in the LinkAgent folder on the laptop, then plug the mouse out and in.\n\n$MOUSE_RULE", listOf("lights out", "no lights at all", "lights on", "keyboard sunset", "keyboard progress blue")),
     Topic(Draw.FILM, Color(0xFFFF9E9E), "Cinema", "On the Laptop page. Videos play from the laptop while both are in the same Wi-Fi. Tap twice on a side to jump ten seconds. If a video does not play, open it in another player such as VLC.", listOf("download ubuntu", "download blender")),
     Topic(Draw.BELL, Color(0xFFF0925F), "Pings and agents", "Get told when something ends. Claude and other agents write into the chat themselves.", listOf("tell me when the render is done", "what is claude doing", "is the build done")),
     Topic(Draw.HEAD, Color(0xFFFFB87A), "Music and sound", "Soundbridge on the Laptop page plays the laptop here, or this phone there. If this phone is silent, tap \u201cSound back to this phone\u201d.", listOf("pause spotify", "spotify volume 40", "whats playing")),

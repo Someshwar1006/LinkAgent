@@ -6,6 +6,8 @@ use crate::fuzzy::distance;
 pub enum Light {
     /// Every light and screen off, while the laptop stays on and unlocked.
     Out,
+    /// The same, and the keyboard and mouse tell nothing: no progress, no heat, no signals.
+    Total,
     /// Everything as it was.
     On,
     /// Only the keyboard and the mouse.
@@ -137,7 +139,6 @@ fn told(words: &[&str]) -> Option<Light> {
         "failed" | "failure" => Signal::Failed,
         "claude" | "agents" => Signal::Claude,
         "message" | "messages" => Signal::Message,
-        "done" | "finished" => Signal::Done,
         _ => return None,
     });
     let switch = |w: &str| match w { "on" => Some(true), "off" => Some(false), _ => None };
@@ -180,6 +181,10 @@ pub fn read(input: &str) -> Option<Light> {
     let is = |l: &[&str]| words.iter().any(|w| l.contains(w));
     if matches!(low.trim_end_matches(['.', '!']), "blackout" | "black out" | "stealth mode" | "blackout mode") {
         return Some(Light::Out);
+    }
+    let plain = low.trim_end_matches(['.', '!']).trim_start_matches("really ");
+    if matches!(plain, "no lights" | "no lights at all" | "no light at all" | "absolutely no lights" | "total darkness" | "complete darkness" | "pitch black" | "completely dark" | "totally dark" | "lights out completely" | "all lights out completely") {
+        return Some(Light::Total);
     }
     let board = has(&["keyboard", "keybord"]) || is(&["kb", "keys"]);
     let mouse = has(&["mouse"]);
@@ -244,6 +249,7 @@ mod tests {
         for s in ["lights out", "Lights out!", "turn off all the lights", "blackout", "keyboard mouse and screens off", "Lights off", "turn off the keyboard lights and the displays"] {
             assert_eq!(read(s), Some(Light::Out), "{s}");
         }
+        for s in ["no lights at all", "Really no lights", "total darkness", "pitch black!"] { assert_eq!(read(s), Some(Light::Total), "{s}"); }
         for s in ["keyboard lights off", "turn off the keybord and mouse lights", "mouse light off", "keyboard off", "turn off my mouse light"] { assert_eq!(read(s), Some(Light::Dark), "{s}"); }
         for s in ["turn off my screens", "displays off"] { assert_eq!(read(s), Some(Light::Screens), "{s}"); }
         for s in ["lights on", "keyboard lights on", "turn the lights back on", "screens on"] { assert_eq!(read(s), Some(Light::On), "{s}"); }

@@ -133,15 +133,19 @@ mod tests {
         let mut s = Signals::default();
         let mut want = Tell::all();
         want.iter_mut().for_each(|w| w.on = true);
-        s.add(Signal::Done, t);
+        s.add(Signal::Failed, t);
         s.add(Signal::Message, t + Duration::from_secs(300));
+        assert_eq!(s.first(&want, t + Duration::from_secs(300)).unwrap().what, Signal::Failed);
+        s.end(Signal::Failed);
         assert_eq!(s.first(&want, t + Duration::from_secs(301)).unwrap().what, Signal::Message);
         s.add(Signal::Call, t + Duration::from_secs(302));
         assert_eq!(s.first(&want, t + Duration::from_secs(303)).unwrap().what, Signal::Call);
         s.end(Signal::Call);
+        assert_eq!(s.first(&want, t + Duration::from_secs(304)).unwrap().what, Signal::Message);
         want.iter_mut().find(|w| w.what == Signal::Message).unwrap().on = false;
-        assert_eq!(s.first(&want, t + Duration::from_secs(304)).unwrap().what, Signal::Done);
-        assert!(s.first(&want, t + Duration::from_secs(700)).is_none());
+        assert!(s.first(&want, t + Duration::from_secs(305)).is_none());
+        want.iter_mut().for_each(|w| w.on = true);
+        assert!(s.first(&want, t + Duration::from_secs(901)).is_none(), "nobody looked");
         assert!(Tell::all().iter().all(|t| !t.on), "off until somebody switches them on");
     }
 }

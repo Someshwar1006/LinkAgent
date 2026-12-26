@@ -1,7 +1,10 @@
 package app.linkagent
 
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.background
 import android.content.ComponentName
@@ -53,7 +56,7 @@ class ScreensTest {
             Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf(
                 Player("Spotify", "Evening Water by Slow Harbour", true, true, 62, false, 214, System.currentTimeMillis() / 1000 - 97),
                 Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps(keyboard = true, mode = 16, bright = 75, mouse = 80, dpi = 1600, heat = true, limits = listOf(95, 78, 80), glow = 75,
-                signals = listOf(Sign("call", true, 0xFFFFFF), Sign("failed", true, 0xFF0000), Sign("claude", true, 0xFF5000), Sign("message", false, 0x0000FF), Sign("done", false, 0x00FF00)),
+                signals = listOf(Sign("call", true, 0xFFFFFF), Sign("failed", true, 0xFF0000), Sign("claude", true, 0xFF5000), Sign("message", false, 0x0000FF)),
                 keys = (0 until 126).joinToString("") { k -> "%06x".format(if (k in listOf(44, 64, 65, 66)) 0xFF5000 else if (k in 1..12) 0x00D0FF else 0x5A28C8) }), front = "Blender"), "Shut down", way,
         )
         pretend(System.currentTimeMillis() / 1000 - 3, listOf(Report("Claude", "Phone app build", "Compiling, then the tests", "running", 62, at)))
@@ -92,7 +95,7 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "lamps" to ::lamps, "now" to ::now, "settings" to ::settings,
+        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "hold" to ::hold, "lamps" to ::lamps, "now" to ::now, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
@@ -200,6 +203,12 @@ class ScreensTest {
         shoot("lamps") { App(talk(), view().also { it.page = Page.LAMPS }, none) }
     }
     private fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }
+    /** Lights out, held down. */
+    private fun hold() {
+        RuntimeEnvironment.setQualifiers("w390dp-h700dp-port-hdpi")
+        shoot("hold") { Column(Modifier.background(Ink.back).padding(16.dp), Arrangement.spacedBy(24.dp)) { Dark(Lamps(), true, 0, none); Dark(Lamps(out = true, total = true), false, 0, none) } }
+        RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-xhdpi")
+    }
     /** Long pages from top to bottom. */
     private fun long() {
         RuntimeEnvironment.setQualifiers("w390dp-h1700dp-port-hdpi")

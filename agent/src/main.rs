@@ -15,6 +15,7 @@ mod autostart;
 mod blue;
 mod bus;
 mod care;
+mod chores;
 mod chat;
 mod daemon;
 mod daily;

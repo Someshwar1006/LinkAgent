@@ -250,7 +250,7 @@ class Talk private constructor(private val context: Context) {
                 it.optJSONArray("paper").let { p -> Wall.take(context, p?.getString(0) ?: "", p?.getLong(1) ?: 0) }
                 it.optString("blue").ifEmpty { null }?.let { b -> if (store["blue"] != b) store["blue"] = b }
             }
-            n.optJSONArray("reports")?.let { l -> reports = l.all().map { Report(it.optString("from"), it.optString("task"), it.optString("text"), it.optString("phase"), it.int("percent"), it.optLong("at")) }.sortedByDescending { it.at } }
+            n.optJSONArray("reports")?.let { l -> reports = l.all().map { Report(it.optString("from"), it.optString("task"), it.optString("text"), if (it.optString("phase") == "paused") "waiting" else it.optString("phase"), it.int("percent"), it.optLong("at")) }.sortedByDescending { it.at } }
             heard = System.currentTimeMillis() / 1000
             n.optJSONObject("notices")?.let { announced(it.optJSONArray("list").all(), it.optBoolean("whole")) }
             if (whole) synced = n.getLong("rev")

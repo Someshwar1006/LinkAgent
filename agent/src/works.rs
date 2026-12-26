@@ -32,6 +32,12 @@ impl Works {
         Ok(over)
     }
 
+    /// Whether somebody of one of these names says how far it is.
+    pub fn tells(&self, by: &[String], now: i64) -> bool {
+        let fresh = |x: &&Report| x.phase == Phase::Paused || x.phase == Phase::Running && now - x.at < 600;
+        self.0.iter().filter(fresh).any(|x| words(&x.from).any(|w| by.contains(&w)))
+    }
+
     /// Forgets what has been over for a while, and what nobody has said anything about for a day.
     pub fn tidy(&mut self, now: i64) -> bool {
         let n = self.0.len();
@@ -167,10 +173,14 @@ fn words(s: &str) -> impl Iterator<Item = String> + '_ {
     s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 3).map(str::to_lowercase)
 }
 
+/// The words in the name of a script, if that is what these arguments run.
+pub fn script_words(args: &[String]) -> Vec<String> {
+    script_of(args).into_iter().flat_map(|s| words(&s.0).collect::<Vec<_>>()).collect()
+}
+
 /// Whether the one who started it says itself how far it is. "ffmpeg" next to the card of the film it makes would be the same work twice.
 fn told(r: &Run, reports: &Works, now: i64) -> bool {
-    let fresh = |x: &&Report| x.phase == Phase::Paused || x.phase == Phase::Running && now - x.at < 600;
-    reports.0.iter().filter(fresh).any(|x| words(&x.from).any(|w| r.by.contains(&w)))
+    reports.tells(&r.by, now)
 }
 
 /// What runs and has an end, the newest first.
@@ -190,7 +200,7 @@ fn running(proc: &Path, asked: &str) -> Vec<Run> {
         let mut l = Vec::new();
         for _ in 0..16 {
             let Some(x) = all.get(&p) else { break };
-            l.extend(script_of(&x.args).into_iter().flat_map(|s| words(&s.0).collect::<Vec<_>>()));
+            l.extend(script_words(&x.args));
             p = x.parent;
         }
         l

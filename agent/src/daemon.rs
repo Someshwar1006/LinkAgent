@@ -548,6 +548,10 @@ struct Phones {
     /// What rings here because of an alarm: the sound, and the notification with it.
     alarm: Option<(Option<tokio::process::Child>, u32)>,
     reports_rev: u64,
+    /// Commands in a terminal that take long, and where the programs of this laptop are listed.
+    chores: crate::chores::Chores,
+    proc: Option<std::path::PathBuf>,
+    glance: Option<std::time::Instant>,
     triggers: crate::triggers::Triggers,
     senses: Senses,
     /// A game runs.
@@ -2442,6 +2446,19 @@ impl Phones {
                 self.jobs_rev = self.chat.touch();
             }
         }
+        if let Some(proc) = &self.proc {
+            // Switched off, there is nothing to see.
+            let on = self.care.on("commands");
+            if !on && !self.chores.list().is_empty() {
+                self.chores = Default::default();
+                self.reports_rev = self.chat.touch();
+            } else if on && self.glance.is_none_or(|t| t.elapsed() >= Duration::from_secs(4)) {
+                self.glance = Some(std::time::Instant::now());
+                if self.chores.look(proc, &self.agent.works.borrow(), now) {
+                    self.reports_rev = self.chat.touch();
+                }
+            }
+        }
         if self.jobs.watching() {
             let l = self.jobs.look(now).await;
             self.jobs_rev = self.chat.touch();
@@ -2462,7 +2479,9 @@ impl Phones {
     fn next_look(&mut self) {
         let every = if self.jobs.watching() {
             Duration::from_secs(1)
-        } else if self.jobs.desk_busy() {
+        } else if self.chores.busy() {
+            Duration::from_secs(5)
+        } else if self.jobs.desk_busy() || self.proc.is_some() {
             Duration::from_secs(10)
         } else if self.steam.is_some() {
             // Something may be started there. A look at an empty folder costs next to nothing.
@@ -2605,7 +2624,7 @@ impl Phones {
         n.reminders = self.rems;
         // The widget says 0 the first time, a phone comes with a number from before.
         if self.reports_rev > since || fresh || since == 0 {
-            n.reports = Some(self.agent.works.borrow().0.clone());
+            n.reports = Some(self.agent.works.borrow().0.iter().cloned().chain(self.chores.list()).collect());
         }
         if !device.is_empty() {
             n.app = if self.care.on("updates") { self.app } else { 0 };
@@ -3413,6 +3432,10 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         thinking: false,
         alarm: None,
         reports_rev: 0,
+        chores: Default::default(),
+        glance: None,
+        // Tests have programs of their own to look at, or none.
+        proc: std::env::var_os("LINKAGENT_PROC").map(Into::into).or_else(|| (!agent.exec.dry).then(|| "/proc".into())),
         triggers: crate::triggers::Triggers::load(agent.paths.root.join("data/triggers.json"), &Zoned::now()),
         senses: Senses::default(),
         gaming: None,

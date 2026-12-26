@@ -32,6 +32,11 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.14.1", "26 December 2026", "What the terminal is doing", listOf(
+        "Commands on the laptop that take long, such as copying, unpacking and building, show on the Activity page, with how far they are if that can be told. Switch it off under \"By itself\".",
+        "When Claude waits for you, the Laptop page and the Activity page say so.",
+        "Lights out switches off the mouse's light too.",
+    )),
     Release("1.14", "26 December 2026", "The card that knows", listOf(
         "The top of the Laptop page shows what matters most right now: heat and who causes it, a low battery, a full drive, a question, or the program that is open",
         "Its dots turn into a picture of it, and its buttons do something about it. Swipe for the next one",

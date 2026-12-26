@@ -98,7 +98,8 @@ fn calls() {
         assert!(l.output().contains("The sound stays on the phone."));
         assert!(l.cli(&["do", "answer"]).contains("No phone has reported a call"));
         assert!(l.cli(&["do", "hang up"]).contains("Told the phone to end the call"));
-        assert!(matches!(held.join().unwrap(), Ok(ToPhone::Act { act: PhoneAct::Reject, .. })));
+        let r = held.join().unwrap();
+        assert!(matches!(r, Ok(ToPhone::Act { act: PhoneAct::Reject, .. })), "{r:?}");
     });
     c.ask(&ToLaptop::Quiet { id: "c1-on".into() }).unwrap();
     until("logged", || l.log().contains("call with Mum ended after 0 min"));

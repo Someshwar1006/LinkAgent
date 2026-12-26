@@ -366,6 +366,8 @@ fn waits_for_things() {
     until("full", || full(told(100, true)) == ["Your phone is at 100%. You can unplug it."]);
     told(19, false);
     until("low", || full(told(19, false)).last().is_some_and(|t| t == "Your phone is at 19%. It is not charging."));
-    assert!(say("stop the render").contains("No render is running that I know of") || say("stop the render").contains("only you can end that"));
+    // Something may run on this laptop right now, and be over a moment later.
+    let r = say("stop the render");
+    assert!(r.contains("No render is running that I know of") || r.contains("only you can end that"), "{r}");
     std::fs::remove_dir_all(home).unwrap();
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The parts: the word for the switch, and what it does.
-pub const PARTS: [(&str, &str); 11] = [
+pub const PARTS: [(&str, &str); 12] = [
     ("power", "In a power cut: dim the screen, tell how long the battery lasts, and sleep before it is empty"),
     ("data", "On the phone's hotspot: big downloads wait for the Wi-Fi"),
     ("codes", "Copy one-time codes from the phone to this laptop"),
@@ -16,6 +16,7 @@ pub const PARTS: [(&str, &str); 11] = [
     ("brief", "A short overview in the morning"),
     ("nudges", "Remind you of somebody who waits for an answer"),
     ("summaries", "Tell long conversations in a sentence, with the small AI on this laptop"),
+    ("commands", "Show commands that take long, such as copying and building, on the Activity page"),
     ("updates", "Keep the app on the phone up to date"),
 ];
 

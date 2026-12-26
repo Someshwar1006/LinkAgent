@@ -210,7 +210,7 @@ fun UpdatePage(v: View, a: Acts) = Column(Modifier.fillMaxSize().statusBarsPaddi
             T(when (x) {
                 Update.Stage.READY -> "A new LinkAgent is ready"
                 Update.Stage.GETTING -> "On its way"
-                Update.Stage.INSTALLING -> "Settling in"
+                Update.Stage.INSTALLING -> "Back in a few seconds"
                 Update.Stage.ASKING -> "Android has a question"
                 Update.Stage.FAILED -> "That did not work"
                 Update.Stage.DONE -> "LinkAgent is new again"
@@ -226,7 +226,7 @@ fun UpdatePage(v: View, a: Acts) = Column(Modifier.fillMaxSize().statusBarsPaddi
             }
             else T(when (x) {
                 Update.Stage.READY -> "It comes straight from your laptop. Your chats and settings stay."
-                Update.Stage.INSTALLING -> "The app closes for a moment. It opens again by itself, or you open it."
+                Update.Stage.INSTALLING -> "Android closes the app while it is replaced. That is not a crash. It opens again by itself with what is new."
                 Update.Stage.ASKING -> "Tap Update there. Google Play Protect may want to check it first."
                 else -> Update.trouble
             }, Modifier.padding(horizontal = 12.dp), size = 15f, color = Ink.dim, align = TextAlign.Center)

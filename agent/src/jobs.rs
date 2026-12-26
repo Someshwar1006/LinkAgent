@@ -6,7 +6,7 @@ use linkagent_core::intent::Power;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
 
 const MAX_JOBS: usize = 40;
@@ -26,10 +26,41 @@ enum Kind {
     /// KDE's, with its number there.
     Desk(u32),
     Fetch(Box<Fetch>),
-    /// A program, by a descriptor that becomes readable when it ends.
-    Watch(OwnedFd),
+    /// A program, by a descriptor that becomes readable when it ends. A script may also just rest after its last piece of work.
+    Watch(OwnedFd, Option<Pulse>),
     /// A session of Claude Code, by its log and when that was last looked at.
     Talk(PathBuf, Option<std::time::SystemTime>),
+}
+
+/// Whether a script that somebody waits for still works.
+struct Pulse {
+    pid: u32,
+    worked: f64,
+    at: Instant,
+    /// It has worked since somebody waits, and since when it does not.
+    busy: bool,
+    quiet: Option<Instant>,
+}
+
+/// So often it is looked at, and after so long without work it counts as done.
+const BEAT: Duration = Duration::from_secs(30);
+const QUIET: Duration = Duration::from_secs(5 * 60);
+
+impl Pulse {
+    fn new(pid: u32, worked: f64, at: Instant) -> Pulse {
+        Pulse { pid, worked, at, busy: false, quiet: None }
+    }
+
+    /// `worked`: for how many seconds it has worked in all. True once it is done.
+    fn feel(&mut self, worked: f64, now: Instant) -> bool {
+        let share = (worked - self.worked) / now.duration_since(self.at).as_secs_f64().max(0.001);
+        (self.worked, self.at) = (worked, now);
+        if share > 0.03 {
+            (self.busy, self.quiet) = (true, None);
+            return false;
+        }
+        self.busy && now.duration_since(*self.quiet.get_or_insert(now)) >= QUIET
+    }
 }
 
 struct Entry {
@@ -83,6 +114,7 @@ pub fn describe(j: &Job) -> String {
         },
         Phase::Paused => format!("{} is paused{}.", j.name, j.percent.map(|p| format!(" at {p}%")).unwrap_or_default()),
         Phase::Done if j.by == "Claude" && !j.note.is_empty() => format!("{} is finished. It said: \u{201c}{}\u{201d}", j.name, j.note),
+        Phase::Done if j.by == "Program" && !j.note.is_empty() => format!("{} looks finished. {}", j.name, j.note),
         Phase::Done => format!("{} is finished.", j.name),
         Phase::Failed if j.by == "Claude" => format!("{} {}", j.name, j.note),
         Phase::Failed if j.note == LOST => format!("I lost sight of {}. {LOST}", j.name),
@@ -243,7 +275,13 @@ impl Jobs {
             }
             return Ok(l.into_iter().map(|(log, name)| self.follow(name, "Claude", Kind::Talk(log, None))).collect());
         }
-        let run = || crate::works::find(Path::new("/proc"), name).map(|r| (r.pid as i32, r.name));
+        let proc = Path::new("/proc");
+        let mut script = false;
+        let run = || {
+            let r = crate::works::find(proc, name)?;
+            script = !r.known;
+            Some((r.pid as i32, r.name))
+        };
         let none = || if name.is_empty() { "Nothing is running that I could wait for.".to_string() } else { format!("No \"{name}\" is running right now.") };
         let (pid, title) = program(name)?.or_else(run).ok_or_else(none)?;
         // SAFETY: a plain system call; the descriptor is ours from here on.
@@ -252,7 +290,8 @@ impl Jobs {
             return Err(format!("{title} just ended."));
         }
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        Ok(vec![self.follow(title, "Program", Kind::Watch(fd))])
+        let pulse = script.then(|| Pulse::new(pid as u32, crate::works::worked(proc, pid as u32), Instant::now()));
+        Ok(vec![self.follow(title, "Program", Kind::Watch(fd, pulse))])
     }
 
     /// One that somebody waits for, once.
@@ -337,7 +376,15 @@ impl Jobs {
             let j = &mut e.job;
             match &mut e.kind {
                 Kind::Desk(_) => {}
-                Kind::Watch(fd) => {
+                Kind::Watch(fd, pulse) => {
+                    if let Some(p) = pulse.as_mut().filter(|p| p.at.elapsed() >= BEAT) {
+                        if p.feel(crate::works::worked(Path::new("/proc"), p.pid), Instant::now()) {
+                            (j.phase, j.percent, e.ended) = (Phase::Done, Some(100), Some(now));
+                            j.note = "It has done nothing for 5 minutes.".into();
+                            out.push(Event::Done(j.clone()));
+                            continue;
+                        }
+                    }
                     let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                     // SAFETY: one valid pollfd, and no waiting.
                     if unsafe { libc::poll(&mut p, 1, 0) } == 1 {
@@ -426,7 +473,7 @@ impl Jobs {
         let e = self.list.iter_mut().find(|e| e.job.id == id).ok_or("That one is gone.")?;
         match &mut e.kind {
             Kind::Desk(n) => return Ok(Some(*n)),
-            Kind::Watch(_) | Kind::Talk(..) => self.list.retain(|e| e.job.id != id),
+            Kind::Watch(..) | Kind::Talk(..) => self.list.retain(|e| e.job.id != id),
             Kind::Fetch(f) => {
                 // Ends curl. What it saved stays.
                 f.child = None;
@@ -455,6 +502,19 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_that_rests() {
+        let t = Instant::now();
+        let at = |n: u64| t + Duration::from_secs(n);
+        let mut p = Pulse::new(1, 10.0, t);
+        // It has not begun yet, however long that takes.
+        assert!((1..40).all(|i| !p.feel(10.0, at(i * 30))));
+        assert!(!p.feel(40.0, at(1200)) && !p.feel(40.1, at(1230)));
+        // A short rest between two pieces of work.
+        assert!(!p.feel(40.2, at(1500)) && !p.feel(60.0, at(1530)) && !p.feel(60.1, at(1560)));
+        assert!(!p.feel(60.2, at(1830)) && p.feel(60.3, at(1870)));
+    }
 
     #[test]
     fn names() {

@@ -108,9 +108,10 @@ struct Proc {
     args: Vec<String>,
     parent: u32,
     dir: String,
-    /// For how long it runs, and how long it has worked, in seconds.
+    /// For how long it runs, how long it has worked, and how long those it started and that are over have, in seconds.
     age: f64,
     cpu: f64,
+    past: f64,
 }
 
 fn procs(proc: &Path) -> HashMap<u32, Proc> {
@@ -128,9 +129,16 @@ fn procs(proc: &Path) -> HashMap<u32, Proc> {
         let l: Vec<f64> = stat.rsplit(')').next()?.split_whitespace().skip(1).map(|n| n.parse().unwrap_or(0.0)).collect();
         let dir = std::fs::read_link(p.join("cwd")).ok().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
         let at = |i: usize| l.get(i).copied().unwrap_or(0.0);
-        Some((pid, Proc { args, parent: at(0) as u32, dir, age: (up - at(18) / 100.0).max(0.0), cpu: (at(10) + at(11)) / 100.0 }))
+        Some((pid, Proc { args, parent: at(0) as u32, dir, age: (up - at(18) / 100.0).max(0.0), cpu: (at(10) + at(11)) / 100.0, past: (at(12) + at(13)) / 100.0 }))
     };
     std::fs::read_dir(proc).into_iter().flatten().flatten().filter_map(|d| one(d.path())).collect()
+}
+
+/// How long a program and all that it started have worked so far, in seconds.
+pub fn worked(proc: &Path, pid: u32) -> f64 {
+    let all = procs(proc);
+    let under = |mut p: u32| (0..16).any(|_| p == pid || { p = all.get(&p).map_or(0, |x| x.parent); false });
+    all.iter().filter(|(p, _)| under(**p)).map(|(_, x)| x.cpu + x.past).sum()
 }
 
 /// The first word after the name that says what it does: "npm run", "factory stock".
@@ -148,8 +156,8 @@ pub struct Run {
     step: String,
     dir: String,
     secs: u64,
-    /// One of the well-known ones, which mostly build something.
-    known: bool,
+    /// One of the well-known ones, which mostly build something and always end.
+    pub known: bool,
 }
 
 /// What runs and has an end, the newest first.
@@ -341,6 +349,7 @@ mod tests {
         let l: Vec<(String, u32, String, u64)> = running(&d, "render").into_iter().map(|r| (r.name, r.pid, r.step, r.secs)).collect();
         assert_eq!(l, [("cargo build".to_string(), 13, String::new(), 20), ("factory stock".into(), 10, "pick.py".into(), 9000)]);
         let find = |w: &str| find(&d, w).map(|r| r.pid);
+        assert_eq!([10, 11, 12].map(|p| worked(&d, p)), [501.0, 500.0, 1.0]);
         assert_eq!(["render", "build", "", "films", "factory", "blender"].map(find), [Some(10), Some(13), Some(10), Some(12), Some(10), None]);
         std::fs::remove_dir_all(&d).unwrap();
     }

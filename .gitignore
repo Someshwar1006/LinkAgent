@@ -1,10 +1,13 @@
 .toolchain/
 .verify/
 .env*
-bin/
+/bin
 target/
+/data
 data/
+/logs
 logs/
+/run
 run/
 *.db
 *.sqlite*

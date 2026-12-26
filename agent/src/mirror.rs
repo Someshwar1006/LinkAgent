@@ -250,12 +250,23 @@ impl PhoneApps {
         Ok(Some(list.len()))
     }
 
+    /// Entries written while LinkAgent lived in another folder lead there. Writes them anew. Says whether that was needed.
+    pub fn moved(&self) -> io::Result<bool> {
+        let Some((data, _)) = &self.menu else { return Ok(false) };
+        let Ok(old) = std::fs::read_to_string(data.join("applications").join(format!("{MARK}camera.desktop"))) else { return Ok(false) };
+        if old.contains(&format!("Exec={} ", quote(&self.root.join("linkagent")))) {
+            return Ok(false);
+        }
+        // Without a list every entry would look like one of an app that is gone.
+        let list = known(&self.root);
+        if list.is_empty() { Ok(false) } else { self.menu(&list).map(|()| true) }
+    }
+
     /// One entry for each app, in a group called "Phone".
     fn menu(&self, list: &[Known]) -> io::Result<()> {
         let Some((data, config)) = &self.menu else { return Ok(()) };
         let dir = data.join("applications");
         let bin = self.root.join("linkagent");
-        let quote = |p: &Path| format!("\"{}\"", p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
         for a in list {
             let icon = self.icon(&a.package).map_or("smartphone".into(), |p| p.display().to_string());
             let text = format!(
@@ -287,6 +298,11 @@ impl PhoneApps {
         write(&data.join("desktop-directories/linkagent-phone.directory"), "[Desktop Entry]\nType=Directory\nName=Phone\nIcon=smartphone\n")?;
         write(&config.join("menus/applications-merged/linkagent.menu"), MENU)
     }
+}
+
+/// As the desktop wants a program's path.
+fn quote(p: &Path) -> String {
+    format!("\"{}\"", p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"))
 }
 
 /// Phones that adb can talk to: serial, and whether it is ready.
@@ -950,5 +966,25 @@ mod tests {
         assert!(p.icon("com.a").is_some() && p.icon("com.c").is_none());
         assert_eq!(p.coming.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["AExec=evil", "C"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_menu_follows_the_folder() {
+        let top = std::env::temp_dir().join(format!("linkagent-test-{}-moved", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (old, new) = (top.join("old"), top.join("new place"));
+        let menu = Some((top.join("share"), top.join("config")));
+        let mut p = PhoneApps { root: old.clone(), menu: menu.clone(), coming: Vec::new() };
+        assert!(!p.moved().unwrap(), "nothing was ever written");
+        p.take(true, true, vec![PhoneApp { package: "com.a".into(), name: "A".into(), icon: String::new() }]).unwrap();
+        assert!(!p.moved().unwrap());
+        let p = PhoneApps { root: new.clone(), menu, coming: Vec::new() };
+        assert!(!p.moved().unwrap() && top.join("share/applications/linkagent-com.a.desktop").is_file(), "without a list all stays");
+        std::fs::create_dir_all(new.join("data")).unwrap();
+        std::fs::rename(old.join("data/phone"), new.join("data/phone")).unwrap();
+        assert!(p.moved().unwrap() && !p.moved().unwrap());
+        let text = std::fs::read_to_string(top.join("share/applications/linkagent-com.a.desktop")).unwrap();
+        assert!(text.contains(&format!("Exec=\"{}\" app com.a", new.join("linkagent").display())), "{text}");
+        std::fs::remove_dir_all(top).unwrap();
     }
 }

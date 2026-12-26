@@ -23,11 +23,11 @@ pub struct Mind {
     model: PathBuf,
 }
 
-/// The program that runs such models: in the path, or in the folder with the user's AI tools.
+/// The program that runs such models: beside LinkAgent, in the path, or in the folder with the user's AI tools.
 fn program(root: &Path) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let near = std::fs::read_dir(root.parent()?.join("Projects/tools/llama")).into_iter().flatten().flatten().map(|e| e.path());
-    std::env::split_paths(&path).chain(near).map(|d| d.join("llama-server")).find(|p| p.is_file())
+    std::iter::once(root.join("ai")).chain(std::env::split_paths(&path)).chain(near).map(|d| d.join("llama-server")).find(|p| p.is_file())
 }
 
 /// Starts it for one model, for this program alone. It ends when the child is dropped, and with this program.

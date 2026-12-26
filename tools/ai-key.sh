@@ -18,7 +18,8 @@ case "$code" in
   *) echo "Google could not be asked just now ($code). The key is saved anyway." ;;
 esac
 umask 077
-new=".env.local.$$"; trap 'rm -f "$new"' EXIT
+file=$(readlink -f .env.local)  # LinkAgent may live elsewhere, with a link here
+new="$file.$$"; trap 'rm -f "$new"' EXIT
 { [ ! -f .env.local ] || grep -vE "^[[:space:]]*(export +)?$name[[:space:]]*=" .env.local || true; printf '%s=%s\n' "$name" "$key"; } > "$new"
-mv -f "$new" .env.local
+mv -f "$new" "$file"
 echo "Saved. LinkAgent uses it from now on."

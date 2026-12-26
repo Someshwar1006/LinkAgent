@@ -6,7 +6,7 @@ reach the owner on the phone, ask a question and get the answer back, set remind
 Use this full path in every command. No key and no setup is needed:
 
 ```
-/run/media/someshwar/cfa75414-6b00-44ce-88a9-f3e4816668a4/LinkAgent/linkagent
+/home/someshwar/LinkAgent/linkagent
 ```
 
 The examples below call it `linkagent`.
@@ -167,7 +167,7 @@ switch them on, in the app under "Finish setting up".
 projects, with this command:
 
 ```
-claude mcp add --scope user linkagent -- /run/media/someshwar/cfa75414-6b00-44ce-88a9-f3e4816668a4/LinkAgent/linkagent mcp
+claude mcp add --scope user linkagent -- /home/someshwar/LinkAgent/linkagent mcp
 ```
 
 After that, a sentence such as "tell LinkAgent when you are done" is enough. Other agents that speak the Model Context

@@ -3422,6 +3422,9 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     let files = Transfers::new(agent.paths.root.join("data/received"));
     let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
     let apps = PhoneApps::new(&agent.paths.root, agent.exec.dry);
+    if let Err(e) = apps.moved() {
+        eprintln!("phone apps in the menu: {e}");
+    }
     let mut p = Phones {
         photos: files.photos(PHOTOS),
         apps,
@@ -4053,7 +4056,10 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                 }
                 if let Some(Press::Button(n, a)) = &b {
                     if let Some(i) = p.rings.iter().position(|r| r.note == *n) {
-                        p.decide(i, pressed(a));
+                        // Only a button that this one has.
+                        if p.rings[i].can(pressed(a)) {
+                            p.decide(i, pressed(a));
+                        }
                         continue;
                     }
                 }

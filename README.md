@@ -436,6 +436,14 @@ Stop the agent, move or copy the folder, and start it there. Phones, reminders a
 Do not run two copies at once: both would show every reminder, and they would take the relay from each other. If you used
 autostart, run `./linkagent remove-autostart` before and `./linkagent install-autostart` after moving.
 
+### Built in one place, at home in another
+
+LinkAgent may live on a fast drive while its source, tools and build files stay on a slow one. Its home then holds `bin`,
+`data`, `logs`, `run`, `.env.local`, `models/linkagent.gguf`, `ai` (the program that runs the small AI) and a link called
+`source` that leads to this folder. Here, links called `bin`, `data`, `logs`, `run` and `.env.local` lead back, so the
+scripts in `tools/` build into its home. What `source` leads to stays as closed to the phone and to the AI as LinkAgent's
+own folder. The entries of the phone apps in the menu follow at the next start.
+
 ## How times are read
 
 - `at 5` means the next 5 o'clock, morning or evening. `tomorrow at 5` means 17:00, `tomorrow at 9` means 09:00.

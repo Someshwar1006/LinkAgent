@@ -99,7 +99,9 @@ fn dirs(p: &Path) -> Vec<PathBuf> {
 /// Everything in the home folder that is hidden, and what LinkAgent keeps for itself.
 fn covered(home: &Path, root: &Path) -> Vec<PathBuf> {
     let mut l: Vec<PathBuf> = std::fs::read_dir(home).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect();
-    l.extend(["data", "keys", "logs", ".env.local", ".toolchain", "relay/.dev.vars"].map(|d| root.join(d)));
+    for r in std::iter::once(root.to_path_buf()).chain(crate::paths::workshop(root)) {
+        l.extend(["data", "keys", "logs", ".env.local", ".toolchain", "relay/.dev.vars"].map(|d| r.join(d)));
+    }
     l.retain(|p| p.symlink_metadata().is_ok_and(|m| !m.is_symlink()));
     l
 }
@@ -175,6 +177,11 @@ mod tests {
         assert_eq!(go("cat notes.txt").await.as_deref(), Ok("hello"), "lines with secrets are left out");
         assert_eq!(go("ls LinkAgent").await.as_deref(), Ok("README.md\ndata"));
         assert_eq!(go("ls LinkAgent/data").await.as_deref(), Ok("It printed nothing."), "covered");
+        // Built in one place and at home in another.
+        std::fs::create_dir_all(d.join("Home")).unwrap();
+        std::os::unix::fs::symlink(&root, d.join("Home/source")).unwrap();
+        let w = ["ls".to_string(), "LinkAgent/data".into()];
+        assert_eq!(run(&d, &d.join("Home"), &w[0], &w[1..]).await.as_deref(), Ok("It printed nothing."), "covered there, too");
         assert!(go("find . -name *.txt").await.unwrap().contains("./notes.txt"));
         assert!(!go("find . -type f").await.unwrap().contains(".ssh/id"));
         std::fs::remove_dir_all(d).unwrap();

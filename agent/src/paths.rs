@@ -12,6 +12,12 @@ pub struct Paths {
     pub root: PathBuf,
 }
 
+/// Where LinkAgent is built, if that is not where it lives: "source" in its folder leads there. What is in it, such as the
+/// key that signs the app, is as private as the rest.
+pub fn workshop(root: &Path) -> Option<PathBuf> {
+    root.join("source").canonicalize().ok()
+}
+
 impl Paths {
     /// The binary lives in <root>/bin/, so the folder can be moved freely.
     pub fn find() -> io::Result<Paths> {

@@ -18,6 +18,6 @@ Item {
         onNewData: source => disconnectSource(source)
     }
     function start() {
-        exec.connectSource('L=$(command -v linkagent || ls /run/media/"$USER"/*/LinkAgent/bin/linkagent "$HOME"/LinkAgent/bin/linkagent 2>/dev/null | head -n1); [ -n "$L" ] && "$L" start </dev/null >/dev/null 2>&1 # ' + Date.now())
+        exec.connectSource('L=$(command -v linkagent || { ls "$HOME"/LinkAgent/bin/linkagent || ls /run/media/"$USER"/*/LinkAgent/bin/linkagent; } 2>/dev/null | head -n1); [ -n "$L" ] && "$L" start </dev/null >/dev/null 2>&1 # ' + Date.now())
     }
 }

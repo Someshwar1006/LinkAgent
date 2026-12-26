@@ -299,7 +299,7 @@ impl Shelf {
         if inside(&self.received()).is_some() {
             return Ok(p);
         }
-        if real(&self.root).is_some_and(|r| p.starts_with(r)) {
+        if real(&self.root).into_iter().chain(crate::paths::workshop(&self.root)).any(|r| p.starts_with(r)) {
             return Err(no());
         }
         let drive = self.drives.iter().any(|d| inside(d).is_some() && real(d).is_some_and(|d| d != p));
@@ -347,7 +347,7 @@ impl Shelf {
             for f in read.into_iter().flatten().flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();
                 let p = f.path();
-                if name.starts_with('.') || p == self.root {
+                if name.starts_with('.') || p == self.root || crate::paths::workshop(&self.root).is_some_and(|w| p == w) {
                     continue;
                 }
                 let Ok(m) = f.metadata() else { continue };
@@ -482,6 +482,16 @@ mod tests {
         std::os::unix::fs::symlink(top.join("secret"), home.join("Downloads/link")).unwrap();
         std::os::unix::fs::symlink(home.join(".ssh"), home.join("Downloads/keys")).unwrap();
         let s = Shelf { home: home.clone(), root: root.clone(), drives: vec![top.join("media")] };
+        // It lives in the home folder, and is built on the drive.
+        let lives = home.join("LinkAgent");
+        std::fs::create_dir_all(&lives).unwrap();
+        std::os::unix::fs::symlink(&root, lives.join("source")).unwrap();
+        let moved = Shelf { home: home.clone(), root: lives.clone(), drives: vec![top.join("media")] };
+        for bad in [root.join("keys"), root.clone(), lives.clone(), lives.join("source/keys")] {
+            assert!(moved.check(&bad.to_string_lossy()).is_err(), "{}", bad.display());
+        }
+        assert!(moved.list(&drive.to_string_lossy(), 0, false).unwrap().2.is_empty());
+        std::fs::remove_dir_all(&lives).unwrap();
         let at = |p: PathBuf| p.to_string_lossy().into_owned();
         let names = |p: PathBuf, deep| s.list(&at(p), 0, deep).unwrap().2.into_iter().map(|e| e.name).collect::<Vec<_>>();
         assert_eq!(s.list("", 0, false).unwrap().2.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Downloads", "Home", "From the phone", "STICK"]);

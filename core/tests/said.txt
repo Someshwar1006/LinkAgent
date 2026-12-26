@@ -1,0 +1,91 @@
+# What people say, and the tool that has to be called. The start of its name is enough. "AI" means that the AI gets it.
+VolumeSet(40): volume 40 | set the volume to 40 | make volume 40 percent | vol 40 | sound 40 | set volum to 40 pls | volume at 40%
+VolumeSet(100): full volume | max volume | volume max
+VolumeSet(150): volume 150 | set the sound to 150 percent
+VolumeStep(10): louder | turn it up | volume up | make it louder | incrase the volume | sound up | raise the volume | turn up the volume a bit
+VolumeStep(-10): quieter | turn it down | lower the volume | volume down | make it quieter | reduce sound
+VolumeGet: how loud is it | what is the volume | whats the volume
+Mute(Some(true)): mute | mute the laptop | mute my pc | silence the laptop
+Mute(Some(false)): unmute | turn the sound back on | unmute my laptop
+BrightnessSet(30): brightness 30 | set brightness to 30 | screen brightness 30 | brightnes 30%
+BrightnessStep(: brighter | dim the screen | make the screen darker | increase brightness | lower the brightness
+Media(Pause): pause | pause the music | pause it | pause music pls | stop the music
+Media(Next): next song | next | skip this song | play the next one | nxt song | next track
+Media(Previous): previous song | go back a song | last song
+Media(Play): resume | play | continue the music | keep playing | resume the song
+Program("Spotify": play spotify | pause spotify | spotify volume 30 | set the spoty volume to 30 | mute spotify | turn spotify down
+Program("YouTube": play yt | pause youtube | youtube volume 20 | mute youtube | pause the yt video
+Media(Now): what is playing | whats playing | what song is this
+Running: whats running | whats using memory | whats slowing my laptop
+Play(: play despacito | play some lofi | play blinding lights on spotify | put on some jazz
+Open("spotify"): open spotify | launch spotify | opn spotify | start spotify | can you open spotify
+Open(: open firefox | open chrome pls | open steam | open the terminal | open settings
+Close(: close firefox | close chrome | quit spotify | kill steam
+CloseLast: close it | close that
+Lock: lock | lock my laptop | lock the pc | lock screen | lock it
+Power(Sleep): sleep | put the laptop to sleep | go to sleep
+Power(: shut down | shutdown the laptop | restart my laptop | reboot | turn off the laptop | power off
+Later(: shut down in 30 minutes | sleep in 1 hour | turn off my laptop at 11 pm | restart in 10 min
+After(Some(|asks "sleep when the download is done|asks "shut down when the download is done: shut down when the download is done | turn off the laptop after the downloads finish | sleep when its done downloading
+After(None): keep it on | dont shut down | cancel the shutdown
+Battery: battery | how much battery | whats my laptop battery | battery level | tell me the battery | is it charging
+PhoneBattery: phone battery | how much battery does my phone have | is my phone charged
+Vital(Heat): how hot is my laptop | temperature | cpu temp | temps | whats the temp of my laptop | is the laptop hot | show me the temperatures | gpu temperature | tell me the temperature | fan speed
+Vital(: how much ram is used | cpu usage | uptime | how is my laptop
+Disk: how much space is left | disk space | is my disk full | free space
+Jobs: hows my download | how is my download going | whats downloading | download status | hows my dowmalods | is my download done | how long is left on the download | downloads
+Job(Pause: pause the download | pause all downloads
+Job(Resume: resume the download | continue the download
+Job(Cancel: cancel the download | stop the download
+Fetch(: download https://example.com/a.zip | https://example.com/a.zip
+Screen: show my screen | show me my laptop screen | let me see my screen | see my screen | whats on my screen | request my screen
+Screenshot: take a screenshot | screenshot | screen shot
+Phone(Find): find my phone | ring my phone | where is my phone | wheres my phone | fnd my phoen | make my phone ring
+Ring: ring my laptop | find my laptop | make the laptop ring | where is my laptop
+Hush: stop ringing | stop | shut up | stop rining | stop the ringing | dismiss
+Phone(Stop): stop the alarm | stop alarm | turn off the alarm
+Phone(Snooze: snooze | snooze it
+Phone(Mute: mute my phone | silence my phone | put my phone on silent
+Alarm: set an alarm for 7 am | wake me up at 6 30 | alarm at 7 tomorrow | timer 10 minutes | set a timer for 5 min | alarm in 20 min | start a 10 minute timer
+ListAlarms: list alarms | show my alarms | what alarms do i have | my alarms
+CancelAlarm(: cancel my alarm | delete the 7 am alarm | remove all alarms
+Remind: remind me in 20 min to stretch | remind me to call mom at 6 | remind me tomorrow at 9 to pay rent | in 10 minutes remind me to check the oven | remnid me to drink water in 1 hr | dont let me forget to buy milk at 5pm
+ListReminders: reminders | what are my reminders | list my reminders
+CancelReminder(: cancel the reminder to call mom | delete all reminders
+Text(: text mom im on my way | text aakash hi | send hi to ravi | tell mom that dinner is ready | message aakash whats up | whatsapp mom good night | send a message to ravi saying ill be late | txt mom ok
+Sms(: sms mom im late | text mom im late by sms
+Dial(: call mom | phone aakash | ring dad | call mom please | can you call ravi
+Call("mom", true): call mom from the laptop | call mom on my pc
+Call("mom", false): call mom on my phone | call mom from the phone
+Look(: what did i miss | any new messages | any messages from mom | read my messages | did aakash text me | new mails | show my mails | any important mail | who messaged me | show my whatsapp messages | summarise my notifications | whats new
+Notices(false): laptop notifications | show the laptops notifications
+Ping(: ping "dinner is ready" | ping hello there | ping my phone | send a ping to my laptop | ping my phone saying the render is done | tell my phone im leaving
+Work(: what is claude doing | is claude done | whats the status of the build | is the build done | how far is claude | build status
+Find(: find the camera logs i downloaded last tuesday | find my resume | where is my resume pdf | find the latest pdf on my phone | search for budget.xlsx | show me the last thing i downloaded | find photos from yesterday | whats my biggest download | find the invoice from last week
+Plan(: find the latest pdf on my phone, send it to the laptop and open it | send my resume to aakash | send the latest screenshot to my phone | open the last file i downloaded | take a screenshot and send it to my phone | find my ticket and share it with ravi
+Folder(: whats in my downloads | list my downloads folder | show the files in documents
+SendFile(: send the trip plan to my phone
+Undo: undo | undo that | put the files back
+Spot(Some(true))|asks "hotspot on: hotspot on | turn on the hotspot | turn on my phones hotspot | hotpsot on
+Spot(Some(false)): hotspot off | turn off the hotspot
+SpotAuto(: hotspot auto off | hotspot auto on
+Tune(true)|asks "play my phone's sound here: play my phones sound here | phone sound on the laptop | play the phone on the laptop speakers
+Handoff: continue this on my phone | send this page to my phone | open this on my phone
+Quiet(: do not disturb | dnd on | dnd for 1 hour | be quiet for 2 hours | turn off do not disturb
+Games: list games | what games do i have | show my games
+Link(true): reconnect | connect my phone again | reconnect the phone
+Link(false): is my phone connected | connection status | how is my phone connected
+Net(: wifi status | am i online | what wifi am i on | turn off bluetooth | whats my ip
+ClipboardGet: whats in my clipboard | show the clipboard
+Say(: what time is it | whats the date | 24 * 7 | 15% of 340 | 5 km in miles | what day is it | whats 12 plus 30
+Web(: google best pizza near me | search the web for rust books | youtube lofi beats | weather tomorrow | weather
+Help: help | what can you do | what can u do
+Desk: show desktop | minimize everything | show the desktop
+Glow(: second screen brightness 20 | dim the monitor | make both screens brighter
+PhoneWindows: close the phone apps | stop using my phone
+Who: which ai are you | what model are you
+Auto(: what happens by itself | show my automations
+AI: tell me a joke | write a poem about rain | why is the sky blue | the weather is nice | what did my last commit change | is my code compiling properly | asdf qwer zxcv
+Media(Play): put on some music | play some music | play something
+Play("lofi"): play some lofi
+Play("jazz"): put on some jazz

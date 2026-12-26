@@ -368,6 +368,10 @@ fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
             let end = if n > 3 && t[n - 2] == "on" && matches!(t[n - 1], "spotify" | "steam" | "laptop") { n - 2 } else { n };
             act(Action::Play(raw[1..end].join(" ").trim_matches(['.', '!', '"', ' ']).to_string()))
         }
+        ["play", "some", w, ..] | ["put", "on", "some", w, ..] if t.len() <= 7 && !matches!(*w, "music" | "song" | "songs" | "sound" | "tunes" | "tracks" | "video" | "videos") => {
+            act(Action::Play(rest(if t[0] == "put" { 3 } else { 2 })))
+        }
+        ["put", "on", "some" | "the", "music" | "songs" | "tunes"] | ["put", "some", "music", "on"] | ["put", "on", "music"] => act(Action::Media(crate::intent::Media::Play)),
         ["play", "something" | "anything" | "some", ..] if t.len() <= 4 => act(Action::Media(crate::intent::Media::Play)),
         ["pause" | "stop", "everything" | "all"] | ["pause" | "stop", "all", "music" | "media" | "sound"] => act(Action::Media(crate::intent::Media::Pause)),
         ["show" | "see", .., "desktop"] | ["minimize" | "minimise", "everything" | "all" | "windows"] | ["minimize" | "minimise", "all", ..] | ["hide", "all" | "everything", ..] if t.len() <= 5 => act(Action::Desk),

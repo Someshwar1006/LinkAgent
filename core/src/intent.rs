@@ -325,18 +325,16 @@ const MAX: usize = 2000;
 
 /// What somebody wants to be told.
 fn told(input: &str) -> Option<&str> {
-    let mut rest = input.trim_start();
-    let mut n = 0;
-    for w in ["tell", "me", "about", "the", "my"] {
-        let end = rest.find(' ')?;
-        if rest[..end].eq_ignore_ascii_case(w) {
-            rest = rest[end..].trim_start();
-            n += 1;
-        } else if n < 2 {
-            return None;
-        }
+    let (one, rest) = input.trim_start().split_once(' ')?;
+    let (two, mut rest) = rest.trim_start().split_once(' ')?;
+    if !one.eq_ignore_ascii_case("tell") || !two.eq_ignore_ascii_case("me") {
+        return None;
     }
-    (n >= 2 && !rest.is_empty()).then_some(rest)
+    while let Some((w, more)) = rest.trim_start().split_once(' ').filter(|w| matches!(w.0.to_lowercase().as_str(), "about" | "the" | "my")) {
+        rest = more;
+        let _ = w;
+    }
+    (!rest.trim().is_empty()).then_some(rest)
 }
 
 /// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
@@ -411,6 +409,10 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
         // "ping me at 6 to call mum": a time is what makes it a reminder.
         ["ping", "me", "in" | "at" | "tomorrow" | "tonight" | "every" | "on", ..] if !raw[2].starts_with('"') && timeparse::parse(&t[2..], now, true).is_some_and(|r| r.is_ok()) => remind(&raw[2..], &t[2..], now),
         ["remind", ..] => remind(&raw[1..], &t[1..], now),
+        ["don't" | "dont" | "never", "let", "me", "forget", ..] if t.len() > 5 => {
+            let skip = 4 + usize::from(matches!(t[4], "to" | "about" | "that"));
+            remind(&raw[skip..], &t[skip..], now)
+        }
         ["set" | "add" | "create" | "make", "a" | "an", "reminder", ..] => remind(&raw[3..], &t[3..], now),
         ["set" | "add" | "create" | "make", "reminder", ..] => remind(&raw[2..], &t[2..], now),
         ["download" | "get" | "fetch", _] | ["download" | "get" | "fetch", _, "on" | "to", ..]
@@ -419,6 +421,7 @@ pub fn parse(input: &str, now: &Zoned) -> Intent {
             Intent::Do(Action::Fetch(raw[1].into()))
         }
         [one] if one.starts_with("https://") => Intent::Do(Action::Fetch(raw[0].into())),
+        ["start", rest @ ..] if rest.iter().any(|w| matches!(*w, "timer" | "countdown")) && crate::asks::alarm(&raw, &t, now).is_some() => crate::asks::alarm(&raw, &t, now).unwrap(),
         ["open" | "launch" | "start" | "run", rest @ ..] => {
             let skip = usize::from(matches!(rest.first(), Some(&"the" | &"my" | &"up")));
             let end = if rest.len() > skip + 1 && matches!(rest.last(), Some(&"app" | &"application" | &"game")) { 1 } else { 0 };
@@ -784,7 +787,8 @@ fn auto(t: &[&str]) -> Option<Action> {
 
 /// "do not disturb for 2 hours", "dnd off"
 fn quiet(t: &[&str]) -> Option<Action> {
-    let hit = t.windows(2).any(|w| matches!(w, ["not" | "don't" | "dont", "disturb"])) || t.contains(&"dnd");
+    let hush = matches!(t, ["be" | "stay" | "keep", "quiet", "for" | "until", ..]);
+    let hit = hush || t.windows(2).any(|w| matches!(w, ["not" | "don't" | "dont", "disturb"])) || t.contains(&"dnd");
     if !hit {
         return None;
     }
@@ -792,7 +796,7 @@ fn quiet(t: &[&str]) -> Option<Action> {
     for w in t {
         match *w {
             "off" | "end" | "stop" | "disable" => off = true,
-            "do" | "not" | "don't" | "dont" | "disturb" | "dnd" | "on" | "turn" | "switch" | "enable" | "start" | "for" | "me" | "mode" | "please" | "the" | "next" | "now" | "and" | "both" => {}
+            "do" | "not" | "don't" | "dont" | "disturb" | "dnd" | "be" | "stay" | "keep" | "quiet" | "on" | "turn" | "switch" | "enable" | "start" | "for" | "me" | "mode" | "please" | "the" | "next" | "now" | "and" | "both" => {}
             "a" | "an" | "one" => n = n.or(Some(1)),
             "half" => n = Some(-2),
             w if w.starts_with("hour") || w == "h" || w == "hr" || w == "hrs" => secs = Some(match n.unwrap_or(1) { -2 => 1800, n => n * 3600 }),
@@ -816,7 +820,7 @@ fn notices(t: &[&str]) -> Option<Action> {
     for w in t {
         match *w {
             "clear" | "delete" | "remove" | "dismiss" | "forget" | "close" | "clean" => clear = true,
-            "notification" | "notifications" | "notif" | "notifs" | "notices" | "alerts" | "laptop" | "computer" | "pc" | "laptop's" | "pc's" | "my" | "the" | "all" | "of"
+            "notification" | "notifications" | "notif" | "notifs" | "notices" | "alerts" | "laptop" | "computer" | "pc" | "laptop's" | "laptops" | "pc's" | "my" | "the" | "all" | "of"
             | "on" | "from" | "in" | "show" | "read" | "list" | "see" | "check" | "get" | "got" | "did" | "do" | "have" | "are" | "is" | "there" | "any" | "new" | "latest"
             | "last" | "recent" | "what" | "what's" | "whats" | "which" | "i" | "me" | "today" | "please" | "now" => {}
             _ => return None,
@@ -846,7 +850,7 @@ fn mirror(t: &[&str]) -> Option<Action> {
 
 fn whole(t: &[&str]) -> Option<Action> {
     let device = |w: &str| matches!(w, "laptop" | "computer" | "pc");
-    if let ["find" | "ring" | "locate", d] | ["where", "is", d] | ["where's" | "wheres", d] = t {
+    if let ["make" | "let", d, "ring" | "beep" | "buzz"] | ["find" | "ring" | "locate", d] | ["where", "is", d] | ["where's" | "wheres", d] = t {
         if device(d) {
             return Some(Action::Ring);
         }
@@ -930,7 +934,7 @@ fn whole(t: &[&str]) -> Option<Action> {
         ["previous"] => Action::Media(Media::Previous),
         ["previous" | "last", w] if track(w) => Action::Media(Media::Previous),
         ["what's" | "whats", "playing"] | ["what", "is", "playing"] => Action::Media(Media::Now),
-        ["undo"] | ["undo", "that"] => Action::Undo,
+        ["undo"] | ["undo", "that"] | ["put" | "move", "files" | "them", "back"] => Action::Undo,
         ["ai", "usage"] => Action::AiUsage,
         ["forget", rest @ ..] if !rest.is_empty() => Action::Forget(rest.join(" ")),
         _ => return None,
@@ -944,6 +948,8 @@ fn volume(t: &[&str]) -> Intent {
     let up = |w: &str| matches!(w, "up" | "increase" | "raise" | "louder" | "higher");
     let down = |w: &str| matches!(w, "down" | "decrease" | "lower" | "reduce" | "quieter" | "softer");
     match t {
+        // "sound 40" and "make the sound 40"
+        ["sound" | "audio", n] | ["set" | "make" | "turn", "sound" | "audio" | "volume", n] if n.parse::<u32>().is_ok() => return volume(&["volume", *n]),
         ["mute"] | ["mute", "laptop" | "sound" | "volume" | "audio"] => return Intent::Do(Action::Mute(Some(true))),
         ["unmute"] | ["unmute", "laptop" | "sound" | "volume" | "audio"] => return Intent::Do(Action::Mute(Some(false))),
         ["louder"] => return Intent::Do(Action::VolumeStep(10)),

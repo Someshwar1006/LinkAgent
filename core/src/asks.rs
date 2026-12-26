@@ -249,7 +249,9 @@ pub(crate) fn alarm(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Intent> {
 
 /// "call mom", "call aakash from the laptop". Without a place it is asked for.
 fn call(raw: &[&str], t: &[&str]) -> Option<Action> {
-    if !matches!(t.first(), Some(&("call" | "dial" | "ring"))) || t.len() < 2 {
+    // "phone aakash", but not "phone battery"
+    let phone = t.len() == 2 && t[0] == "phone" && t[1].len() > 2 && !crate::messy::known_word(t[1]) && !crate::messy::plain(t[1]);
+    if !(phone || matches!(t.first(), Some(&("call" | "dial" | "ring")))) || t.len() < 2 {
         return None;
     }
     let mut end = t.len();

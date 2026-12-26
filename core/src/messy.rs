@@ -151,12 +151,18 @@ const PHRASES: &[(&str, &str)] = &[
     ("stop notifications", "do not disturb"), ("what copy", "clipboard"), ("send clipboard", "clipboard"), ("copy clipboard phone", "clipboard"), ("what play", "what's playing"),
     ("how long till done", "downloads"), ("how long until done", "downloads"), ("disk", "disk space"), ("disk 100", "disk space"),
     ("what do", "help"), ("what help", "help"), ("undo", "undo"),
+    ("turn up", "louder"), ("turn down", "quieter"), ("how loud", "volume"), ("silence", "mute"), ("silence laptop", "mute"), ("silent", "mute"),
+    ("turn sound back on", "unmute"), ("sound back on", "unmute"), ("next one", "next song"), ("play next one", "next song"), ("keep playing", "play"),
+    ("make laptop ring", "ring my laptop"), ("ring laptop", "ring my laptop"), ("dismiss", "stop ringing"), ("dismiss alarm", "stop ringing"),
+    ("request screen", "show my screen"), ("let see screen", "show my screen"), ("get screen", "show my screen"), ("what in clipboard", "clipboard"),
+    ("what slowing", "what's running"), ("what slowing down", "what's running"), ("play phone on laptop speakers", "play my phone's sound here"),
+    ("play phone on speakers", "play my phone's sound here"), ("phone on laptop speakers", "play my phone's sound here"),
 ];
 
 /// Looser: one word of each group has to be there, and besides them only the words that follow. The first one that fits counts.
 const RULES: &[(&str, &str, &str)] = &[
-    ("shut|turn|switch|power when|after|once download|done|finished|complete", "down off done finished complete download over", "shut down when the download is done"),
-    ("sleep when|after|once download|done|finished|complete", "go put done finished complete download over", "sleep when the download is done"),
+    ("shut|turn|switch|power when|after|once download|downloads|downloading|done|finished|complete", "down off done finished finish finishes complete download downloads downloading over laptop", "shut down when the download is done"),
+    ("sleep when|after|once download|downloads|downloading|done|finished|complete", "go put done finished finish finishes complete download downloads downloading over laptop", "sleep when the download is done"),
     ("download", "how what which show check see status progress done finished complete yet when left long much far over at time remaining percentage any have do running", "downloads"),
     ("space|disk|storage", "how much left free full on do have what show check space disk", "disk space"),
     ("quieter make|more", "everything sound volume bit", "quieter"),

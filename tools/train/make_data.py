@@ -3,7 +3,8 @@
 
 Everything in them is invented. Held-out examples come from phrasings the model never sees in training, not only from other
 words in the same phrasing: make_data.py <output folder> [examples per call]"""
-import json, random, re, sys
+import json, random, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 R = random.Random(7)
@@ -104,21 +105,54 @@ def one(call, phrase):
         parts.append(f"{k}:{value(v)}")
     return hurry(s, keep), f"<start_function_call>call:{name}{{{','.join(parts)}}}<end_function_call>"
 
+def lessons(*names):
+    """Every call with all its phrasings."""
+    all = {}
+    for n in names:
+        for line in (Path(__file__).parent / n).read_text().splitlines():
+            if ":=" not in line or line.startswith("#"): continue
+            call, rest = (x.strip() for x in line.split(":=", 1)); all.setdefault(call, []).extend(p.strip() for p in rest.split(";;"))
+    return all
+
+def bag(s): return frozenset(re.sub(r"[^a-z0-9 ]", "", s.lower()).split())
+
+TEST = [bag(s) for l in lessons("test.txt").values() for s in l]; BY_WORD = {}
+for b in TEST:
+    for w in b: BY_WORD.setdefault(w, set()).add(b)
+def tested(s):
+    """The same words as a sentence of the test, or nearly."""
+    b = bag(s); near = set().union(*(BY_WORD.get(w, ()) for w in b)) if b else ()
+    return any(len(b & t) / len(b | t) > 0.8 for t in near)
+
+def known(says):
+    """Which sentences the rules understand by themselves."""
+    tools = [t for k in ("release", "debug") if (t := Path(__file__).resolve().parents[2] / f"target/x86_64-unknown-linux-musl/{k}/examples/try").is_file()]
+    if not tools: return [False] * len(says)
+    part = lambda l: subprocess.run([tools[0]], input="".join(s + "\n" for s in l), capture_output=True, text=True).stdout.splitlines()
+    with ThreadPoolExecutor(10) as pool: out = [o for l in pool.map(part, [says[i:i + 1500] for i in range(0, len(says), 1500)]) for o in l]
+    assert len(out) == len(says), (len(out), len(says))
+    return [not o.rstrip().endswith("Unknown") for o in out]
+
 def main():
     sets = {"train": {}, "held": {}}
-    for line in (Path(__file__).parent / "sentences.txt").read_text().splitlines():
-        if ":=" not in line or line.startswith("#"): continue
-        call, rest = (x.strip() for x in line.split(":=", 1)); phrases = [p.strip() for p in rest.split(";;")]
+    for call, phrases in lessons("sentences.txt", "more.txt").items():
+        EACH = max(300, min(900, 60 * len(phrases)))
         R.shuffle(phrases)
         # One phrasing in six is only for the check. What has one or two phrasings keeps them.
         n = len(phrases) // 6 if len(phrases) >= 4 else 0
         n = max(n, 1 if len(phrases) >= 4 else 0)
-        for part, some, many in (("held", phrases[:n], EACH // 14), ("train", phrases[n:], EACH * (14 if call == "ask()" else 1))):
+        for part, some, many in (("held", phrases[:n], EACH // 14), ("train", phrases[n:], 6000 if call == "ask()" else EACH)):
             tries = 0; have = 0
             while some and have < many and tries < many * 6:
                 tries += 1; s, c = one(call, R.choice(some))
+                if tested(s): continue
                 if s.lower() not in sets[part] and s.lower() not in sets["train"]: sets[part][s.lower()] = (s, c); have += 1
     # Two wishes in one sentence are two calls.
+    # The rules come first, so what they know is seen here less often. A little of it stays: it is how things are called.
+    l = list(sets["train"]); keep = {}
+    for s, k in zip(l, known(l)):
+        if not k or R.random() < 0.4: keep[s] = sets["train"][s]
+    print("known to the rules:", len(l) - sum(1 for _ in keep), "left out of", len(l)); sets["train"] = keep
     singles = [v for v in sets["train"].values() if "call:ask" not in v[1] and len(v[0]) < 45]
     for _ in range(EACH * 6):
         a, b = R.sample(singles, 2); s = a[0].rstrip("?!. ") + R.choice([" and ", " and then ", " then ", ", ", " and also "]) + b[0][0].lower() + b[0][1:]

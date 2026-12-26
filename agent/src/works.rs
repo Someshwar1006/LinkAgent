@@ -158,6 +158,19 @@ pub struct Run {
     secs: u64,
     /// One of the well-known ones, which mostly build something and always end.
     pub known: bool,
+    /// The words in the names of the scripts that started it, its own included.
+    by: Vec<String>,
+}
+
+/// The words that tell one name from another: "Shorts Factory" and "factory.py" share one.
+fn words(s: &str) -> impl Iterator<Item = String> + '_ {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 3).map(str::to_lowercase)
+}
+
+/// Whether the one who started it says itself how far it is. "ffmpeg" next to the card of the film it makes would be the same work twice.
+fn told(r: &Run, reports: &Works, now: i64) -> bool {
+    let fresh = |x: &&Report| x.phase == Phase::Paused || x.phase == Phase::Running && now - x.at < 600;
+    reports.0.iter().filter(fresh).any(|x| words(&x.from).any(|w| r.by.contains(&w)))
 }
 
 /// What runs and has an end, the newest first.
@@ -173,6 +186,15 @@ fn running(proc: &Path, asked: &str) -> Vec<Run> {
         }
     };
     let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
+    let by = |mut p: u32| {
+        let mut l = Vec::new();
+        for _ in 0..16 {
+            let Some(x) = all.get(&p) else { break };
+            l.extend(script_of(&x.args).into_iter().flat_map(|s| words(&s.0).collect::<Vec<_>>()));
+            p = x.parent;
+        }
+        l
+    };
     let named = |name: String, args: &[String], at: usize| verb(args, at).map_or(name.clone(), |w| format!("{name} {w}"));
     for (pid, p) in &all {
         // Scripts are run by another program: "node /usr/bin/npm run build".
@@ -181,7 +203,7 @@ fn running(proc: &Path, asked: &str) -> Vec<Run> {
         let known = known.or_else(|| p.args.iter().position(|a| a.starts_with("org.gradle.launcher.GradleMain") || a.starts_with("org.gradle.wrapper")).map(|i| (i, "gradle".into())));
         let tool = known.is_some();
         if let Some((i, name)) = known.or_else(|| script(&p.args, asked).map(|n| (p.args.len(), n))) {
-            add(Run { name: named(name, &p.args, i), pid: *pid, step: String::new(), dir: p.dir.clone(), secs: p.age as u64, known: tool });
+            add(Run { name: named(name, &p.args, i), pid: *pid, step: String::new(), dir: p.dir.clone(), secs: p.age as u64, known: tool, by: by(*pid) });
             continue;
         }
         // Any other script that has been hard at work for a while. It goes by the name of the one that started it.
@@ -191,7 +213,7 @@ fn running(proc: &Path, asked: &str) -> Vec<Run> {
             (id, top, deep) = (top.parent, up, deep + 1);
         }
         let Some((name, at)) = script_of(&top.args) else { continue };
-        add(Run { name: named(name, &top.args, at), pid: id, step: if deep > 0 { step } else { String::new() }, dir: top.dir.clone(), secs: top.age as u64, known: false });
+        add(Run { name: named(name, &top.args, at), pid: id, step: if deep > 0 { step } else { String::new() }, dir: top.dir.clone(), secs: top.age as u64, known: false, by: by(id) });
     }
     l.sort_by_key(|x| x.secs);
     l.truncate(5);
@@ -291,7 +313,8 @@ pub fn answered(log: &Path) -> Option<String> {
 pub fn say(reports: &Works, what: &str, home: &Path, now: i64) -> String {
     let agent = what == "claude" || what == "agent";
     let mut out: Vec<String> = reports.0.iter().take(6).map(|r| format!("\u{2022} {}", line(r, now))).collect();
-    let runs = running(Path::new("/proc"), what);
+    let mut runs = running(Path::new("/proc"), what);
+    runs.retain(|r| !told(r, reports, now));
     for r in &runs {
         let dir = if r.dir.is_empty() { String::new() } else { format!(" in {}", r.dir) };
         let step = if r.step.is_empty() { String::new() } else { format!(". It is at {}", r.step) };
@@ -300,7 +323,7 @@ pub fn say(reports: &Works, what: &str, home: &Path, now: i64) -> String {
     if !agent && !runs.is_empty() {
         out.insert(reports.0.len().min(6), "Still running:".into());
     }
-    if !agent && runs.is_empty() {
+    if !agent && runs.is_empty() && !reports.0.iter().any(|r| r.phase == Phase::Running) {
         out.insert(0, "No build or other long command runs right now.".into());
     }
     if agent || runs.is_empty() {
@@ -348,6 +371,13 @@ mod tests {
         one(13, 1, "/usr/bin/cargo build --release", 10, 998_000);
         let l: Vec<(String, u32, String, u64)> = running(&d, "render").into_iter().map(|r| (r.name, r.pid, r.step, r.secs)).collect();
         assert_eq!(l, [("cargo build".to_string(), 13, String::new(), 20), ("factory stock".into(), 10, "pick.py".into(), 9000)]);
+        // What the pipeline runs is its own work, and its card says so already. A build that has nothing to do with it is not.
+        one(14, 11, "/x/bin/ffmpeg -i a.wav b.mp4", 10, 999_000);
+        let w = |phase, at| Works(vec![Report { from: "Shorts Factory".into(), task: "Barefoot".into(), phase, at, ..Default::default() }]);
+        let left = |w: Works| running(&d, "").into_iter().filter(|r| !told(r, &w, 1000)).map(|r| r.pid).collect::<Vec<_>>();
+        assert_eq!(left(w(Phase::Running, 900)), [13]);
+        assert_eq!([left(w(Phase::Running, 100)).len(), left(w(Phase::Done, 990)).len(), left(w(Phase::Paused, 100)).len()], [3, 3, 1]);
+        std::fs::remove_dir_all(d.join("14")).unwrap();
         let find = |w: &str| find(&d, w).map(|r| r.pid);
         assert_eq!([10, 11, 12].map(|p| worked(&d, p)), [501.0, 500.0, 1.0]);
         assert_eq!(["render", "build", "", "films", "factory", "blender"].map(find), [Some(10), Some(13), Some(10), Some(12), Some(10), None]);

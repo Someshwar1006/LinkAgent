@@ -53,6 +53,14 @@ linkagent report --from "Claude" --task "Phone app build" --done "All 200 tests 
 One card for each `--task` shows on the phone and on the desktop widget, and the same name updates the same card. The owner
 can ask LinkAgent "what is Claude doing" or "is the build done" and gets the newest report as the answer.
 
+While it runs it is at the top of the app's Activity page. Keep `--task` the same from start to end, because another name is
+another card, and end every one with `--done` or `--failed`. A running card that has said nothing for an hour no longer counts
+as running. The first 40 characters of the name, 80 of the task and 600 of the text are kept, of which the phone shows about
+three lines. `--waiting` and the endings notify once, and again only if the text changes. No extra `ping` is needed.
+
+When LinkAgent is asked what runs, it leaves out the commands of a script that shares a word with `--from`: with a report from
+"Shorts Factory", the `ffmpeg` that `factory` started is not listed again.
+
 | Ending | What happens |
 |---|---|
 | `--progress <0-100>` | The card changes, without a sound. As often as you like, once a minute is plenty. |

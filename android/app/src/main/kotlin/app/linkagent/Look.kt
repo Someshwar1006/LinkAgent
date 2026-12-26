@@ -562,17 +562,19 @@ object Wall {
 /** A few of the landscape's stars that come and go. */
 @Composable
 fun Stars(m: Modifier) {
-    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "stars")
-    val x by t.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(14_000, easing = androidx.compose.animation.core.LinearEasing)), label = "stars")
+    // The falling one is quick, so it needs all pictures.
+    val falls = remember { booleanArrayOf(false) }
+    val t by ticks { if (falls[0]) 60 else 12 }
     val all = remember { val r = java.util.Random(7); List(16) { floatArrayOf(r.nextFloat(), r.nextFloat() * 0.62f, r.nextFloat(), 1f + r.nextInt(3)) } }
     androidx.compose.foundation.Canvas(m) {
         for ((px, py, off, n) in all) {
             // Whole numbers of blinks per round, so that nothing jumps when it starts again.
-            val w = kotlin.math.sin((x * n + off) * 2 * Math.PI).toFloat().coerceAtLeast(0f)
+            val w = kotlin.math.sin((t % 14f / 14f * n + off) * 2 * Math.PI).toFloat().coerceAtLeast(0f)
             drawCircle(Color.White.copy(alpha = 0.75f * w * w), (0.8f + 0.9f * off).dp.toPx(), Offset(px * size.width, py * size.height))
         }
         // One falls now and then.
-        val f = (x - 0.62f) / 0.045f
+        val f = (t % 14f / 14f - 0.62f) / 0.045f
+        falls[0] = f in -0.2f..1f
         if (f in 0f..1f) {
             val a = Offset(size.width * (0.45f + 0.4f * f), size.height * (0.06f + 0.34f * f))
             drawLine(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.8f * (1 - f))), a - Offset(46.dp.toPx(), 26.dp.toPx()), a), a - Offset(46.dp.toPx(), 26.dp.toPx()), a, 1.6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)

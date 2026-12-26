@@ -56,7 +56,6 @@ private const val DEEP = 4
  */
 @Composable
 fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260, touch: Boolean = false, voice: () -> Float = { 0f }) {
-    val t = ticks()
     val think by animateFloatAsState(if (mood == Mood.THINK) 1f else 0f, tween(500), label = "think")
     val away by animateFloatAsState(if (mood == Mood.AWAY) 1f else 0f, tween(1100, easing = FastOutSlowInEasing), label = "away")
     val joy = remember { Animatable(0f) }
@@ -97,6 +96,9 @@ fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260
             held = false
         }
     }
+    val busy by androidx.compose.runtime.rememberUpdatedState(mood == Mood.THINK || held)
+    // The small one in the corner needs fewer pictures than the big one, and both need all of them only while they do something.
+    val t = ticks { if (busy || joy.isRunning || abs(push[0]) > 0.2f || push[1] > 0.02f || voice() > 0.02f) 60 else if (touch) 30 else 15 }
     val accent = Ink.accent
     Canvas(m.then(hand)) {
         val now = t.value

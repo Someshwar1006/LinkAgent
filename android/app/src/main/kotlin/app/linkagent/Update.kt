@@ -31,8 +31,20 @@ object Update {
 
     fun allowed(c: Context) = c.packageManager.canRequestPackageInstalls()
 
+    /** Android's own question, as long as it has no answer. */
+    internal var question: Intent? = null
+    /** Shows it on top of the open app. Null while the app is not on the screen. */
+    var show: ((Intent) -> Unit)? = null
+
+    /** Shows Android's question, again if it got lost behind something. False if there is none. */
+    fun again(): Boolean {
+        val q = question ?: return false
+        val s = show ?: return false
+        return runCatching { s(q) }.onFailure { question = null }.isSuccess
+    }
+
     fun start(c: Context) {
-        if (state.isNotEmpty()) return
+        if (state.isNotEmpty() || again()) return
         state = "Getting it from the laptop"
         Laptop.pool.execute {
             val f = File(c.cacheDir, "update.apk")
@@ -52,6 +64,8 @@ object Update {
 
     private fun install(c: Context, f: File) {
         val i = c.packageManager.packageInstaller
+        // One that never got its answer would only be in the way.
+        for (old in i.mySessions) runCatching { i.abandonSession(old.sessionId) }
         val p = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(c.packageName)
             setSize(f.length())
@@ -85,11 +99,11 @@ class UpdateReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION") val ask = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 Update.over()
-                runCatching { c.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { Update.fail("Android did not show its question. Open LinkAgent and try again.") }
+                Update.question = ask
+                if (!Update.again()) runCatching { c.startActivity(Intent(ask).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { Update.fail("Android did not show its question. Open LinkAgent and try again.") }
             }
-            PackageInstaller.STATUS_SUCCESS -> Update.over()
-            PackageInstaller.STATUS_FAILURE_ABORTED -> Update.over()
-            else -> Update.fail("Android did not install it ($s). ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()}")
+            PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> { Update.question = null; Update.over() }
+            else -> { Update.question = null; Update.fail("Android did not install it ($s). ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()}") }
         }
     }
 }

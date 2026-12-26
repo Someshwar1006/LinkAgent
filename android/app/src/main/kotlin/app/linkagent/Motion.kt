@@ -25,18 +25,23 @@ import kotlin.math.sin
 
 /**
  * Everything that moves in this app is made of the wallpaper's dots. A picture is a small function: how bright is the dot in
- * this column and row at this moment. About thirty times a second, only while it is on the screen.
+ * this column and row at this moment. Moves [fps] times a second, since every picture costs battery, and only while it is on the screen.
  */
 @Composable
-fun ticks(on: Boolean = true): State<Float> {
+fun ticks(on: Boolean = true, fps: () -> Int = { 30 }): State<Float> {
     val t = remember { mutableFloatStateOf(0.6f) }
     LaunchedEffect(on) {
         if (!on) return@LaunchedEffect
         var last = 0L
-        while (true) withFrameNanos { now ->
-            if (last == 0L) last = now
-            // Coming back after a while goes on from where it was.
-            if (now - last >= 30_000_000L) { t.floatValue += ((now - last) / 1e9f).coerceAtMost(0.1f); last = now }
+        while (true) {
+            val n = fps()
+            // Asking for the next picture only when it is due lets the screen rest in between.
+            if (n < 60) kotlinx.coroutines.delay(1000L / n - 8)
+            withFrameNanos { now ->
+                // Coming back after a while goes on from where it was.
+                if (last != 0L) t.floatValue += ((now - last) / 1e9f).coerceAtMost(0.1f)
+                last = now
+            }
         }
     }
     return t

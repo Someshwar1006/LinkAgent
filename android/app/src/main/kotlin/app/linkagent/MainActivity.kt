@@ -389,7 +389,7 @@ class MainActivity : ComponentActivity(), Acts {
     }
 
     override fun step(s: Step) = when (s) {
-        Step.NEW -> if (Update.allowed(this)) { Update.start(this); toast("Getting it from the laptop") } else open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        Step.NEW -> if (Update.allowed(this)) { Update.start(this); toast(if (Update.question == null) "Getting it from the laptop. Then tap Update in Android's question." else "Tap Update in Android's question.") } else open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
         Step.SHOW -> open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         Step.AWAKE -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)
@@ -573,12 +573,14 @@ class MainActivity : ComponentActivity(), Acts {
 
     override fun onResume() {
         super.onResume()
+        Update.show = { startActivity(it) }
         refresh()
         urge()
     }
 
     override fun onStop() {
         super.onStop()
+        Update.show = null
         left = SystemClock.elapsedRealtime()
         store.visible = false
         talk.leave()

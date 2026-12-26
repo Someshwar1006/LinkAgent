@@ -412,9 +412,13 @@ fn shape(monitor: Option<(f32, f32)>) -> (u32, u32, u32) {
 /// two of them. The processor always manages, and a window of this size is little work.
 const SAFE: &str = "--hwdec=disabled";
 
+/// With sound, a window would take that of the whole phone and leave the phone itself silent, whatever is pressed there.
+/// Soundbridge is for the sound.
+const MUTE: &str = "--no-audio";
+
 /// How scrcpy shows one app in a window of its own, on a screen that exists only for it. The phone's own screen is left
 /// alone: it stays as it is and can be used meanwhile, and `recent` keeps it so when the window is closed. `held` is true if the app there keeps the phone from sleeping.
-fn window(serial: &str, package: &str, name: &str, quiet: bool, held: bool, (wide, high, dpi): (u32, u32, u32)) -> Vec<String> {
+fn window(serial: &str, package: &str, name: &str, held: bool, (wide, high, dpi): (u32, u32, u32)) -> Vec<String> {
     let mut a = vec![format!("--new-display={wide}x{high}/{dpi}")];
     let same = ["--flex-display", "--no-power-on", "--no-vd-destroy-content", "--display-ime-policy=hide", SAFE];
     a.extend(same.map(String::from));
@@ -424,29 +428,23 @@ fn window(serial: &str, package: &str, name: &str, quiet: bool, held: bool, (wid
     a.push(format!("--serial={serial}"));
     a.push(format!("--start-app={package}"));
     a.push(format!("--window-title={name}"));
-    // The sound of the whole phone comes with one window. A second one would play it twice.
-    if quiet {
-        a.push("--no-audio".into());
-    }
+    a.push(MUTE.into());
     a
 }
 
 /// The phone's own screen, or only a small window that catches the mouse and the keyboard for it.
-fn whole(serial: &str, control: bool, quiet: bool, held: bool) -> Vec<String> {
+fn whole(serial: &str, control: bool, held: bool) -> Vec<String> {
     let a: &[&str] = if control {
         // To the phone these are a real mouse and a real keyboard, so its own pointer appears and nothing has to be shown here.
-        &["--no-video", "--no-audio", "--keyboard=uhid", "--mouse=uhid", "--window-width=460", "--window-height=120", "--window-title=Phone has the mouse. Left Alt gives it back"]
+        &["--no-video", MUTE, "--keyboard=uhid", "--mouse=uhid", "--window-width=460", "--window-height=120", "--window-title=Phone has the mouse. Left Alt gives it back"]
     } else {
-        &["--window-title=Phone screen", SAFE]
+        &["--window-title=Phone screen", MUTE, SAFE]
     };
     let mut a: Vec<String> = a.iter().map(|s| s.to_string()).collect();
     if !held {
         a.push("--keep-active".into());
     }
     a.push(format!("--serial={serial}"));
-    if quiet && !control {
-        a.push("--no-audio".into());
-    }
     a
 }
 
@@ -642,7 +640,7 @@ fn open(root: &Path, package: &str) -> Res<()> {
     if let Some((id, name, ..)) = WHOLE.iter().find(|w| w.0 == package) {
         let control = *id == "linkagent.control";
         if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
-            println!("[dry run] scrcpy {}", whole("SERIAL", control, false, true).join(" "));
+            println!("[dry run] scrcpy {}", whole("SERIAL", control, true).join(" "));
             return Ok(());
         }
         // This works on a locked phone too: its lock screen is in the window, for the owner's code.
@@ -650,12 +648,12 @@ fn open(root: &Path, package: &str) -> Res<()> {
         adb(&["-s", &serial, "shell", "input keyevent KEYCODE_WAKEUP"])?;
         let mut c = Command::new("scrcpy");
         let awake = Awake::new(root);
-        c.args(whole(&serial, control, !windows().is_empty(), awake.is_some()));
+        c.args(whole(&serial, control, awake.is_some()));
         return show(c, &format!("{MARK}{id}"), name, root, &serial);
     }
     let name = known(root).into_iter().find(|a| a.package == package).map_or(package.to_string(), |a| a.name);
     if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
-        println!("[dry run] scrcpy {}", window("SERIAL", package, &name, false, true, shape(None)).join(" "));
+        println!("[dry run] scrcpy {}", window("SERIAL", package, &name, true, shape(None)).join(" "));
         return Ok(());
     }
     // An app can only be in one window, so one that is open already comes to the front.
@@ -669,7 +667,7 @@ fn open(root: &Path, package: &str) -> Res<()> {
     let monitor = crate::block_on(async { Exec::new(false).height().await }).ok().flatten();
     let mut c = Command::new("scrcpy");
     let awake = Awake::new(root);
-    c.args(window(&serial, package, &name, !windows().is_empty(), awake.is_some(), shape(monitor)));
+    c.args(window(&serial, package, &name, awake.is_some(), shape(monitor)));
     let r = show(c, &format!("{MARK}{package}"), &name, root, &serial);
     if let Ok(serial) = phone(root) {
         recent(&serial, package);
@@ -717,15 +715,12 @@ pub fn parse_used(text: &str) -> HashMap<String, u32> {
 /// Why a window closed by itself.
 #[derive(PartialEq)]
 enum End {
-    /// The laptop could not play the sound.
-    Sound,
     /// The way to the phone ended, for example because the cable was pulled.
     Gone,
     Other,
 }
 
-/// Runs scrcpy until its window is closed. If only the laptop's sound fails, the window comes back without it, and without the
-/// cable it comes back over the Wi-Fi.
+/// Runs scrcpy until its window is closed. Without the cable it comes back over the Wi-Fi.
 fn show(c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Res<()> {
     let mut args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     let (mut serial, mut again) = (serial.to_string(), 3);
@@ -738,7 +733,6 @@ fn show(c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Res<()> 
         };
         again -= 1;
         match end {
-            End::Sound if !args.iter().any(|a| a == "--no-audio") => args.push("--no-audio".into()),
             End::Gone if again > 0 => {
                 let Some(other) = other_way(root, &serial) else { return Err(why) };
                 for a in args.iter_mut().filter(|a| a.starts_with("--serial=")) {
@@ -763,11 +757,6 @@ fn other_way(root: &Path, gone: &str) -> Option<String> {
     None
 }
 
-/// scrcpy closes the picture too when it finds no way to play the sound.
-fn no_sound(line: &str) -> bool {
-    line.contains("Could not open audio device")
-}
-
 /// One run of scrcpy. `id` ties the window to its entry in the menu, and so to its icon. What it says goes to
 /// logs/windows.log.
 fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Result<(), (String, End)> {
@@ -789,7 +778,7 @@ fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Resul
             tell(&l);
         }
     });
-    let (mut why, mut mute) = (String::new(), false);
+    let mut why = String::new();
     for l in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
         if let Some(n) = made(&l) {
             steady(serial, n);
@@ -800,7 +789,6 @@ fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Resul
                 why = clean(e, 200);
             }
         }
-        mute |= no_sound(&l);
         note(&l);
     }
     let done = child.wait().map_err(|e| (e.to_string(), End::Other))?;
@@ -808,7 +796,7 @@ fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Resul
     match done.code() {
         Some(0) => Ok(()),
         Some(2) => Err((format!("The connection to the phone ended, so {name} was closed here."), End::Gone)),
-        _ => Err((format!("{name} could not be shown. {why}"), if mute { End::Sound } else { End::Other })),
+        _ => Err((format!("{name} could not be shown. {why}"), End::Other)),
     }
 }
 
@@ -876,12 +864,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_does_without_sound() {
-        assert!(no_sound("ERROR: Could not open audio device: ALSA: Couldn't open audio device: Host is down"));
-        assert!(!no_sound("ERROR: Demuxer error"));
-    }
-
-    #[test]
     fn knows_a_locked_phone() {
         let text = |shown: bool, locked: u8| format!("    isKeyguardShowing={shown}\n User \"Me\" (id=0, flags=0xc13) (current): trusted=0, trustManaged=1, deviceLocked={locked}, strongAuthRequired=0x0\n User \"Work\" (id=10, flags=0x30): trusted=0, deviceLocked=1\n");
         assert_eq!(parse_lock(&text(true, 1)), Lock::Owner);
@@ -930,7 +912,8 @@ mod tests {
     #[test]
     fn the_phone_itself_stays_as_it_is() {
         for held in [true, false] {
-            let a = window("S", "com.a", "A", false, held, shape(None));
+            let a = window("S", "com.a", "A", held, shape(None));
+            assert!(a.iter().any(|a| a == "--no-audio"), "the phone keeps its sound");
             assert!(!a.iter().any(|a| a.contains("turn-screen-off")), "its own screen must not go dark");
             assert_eq!(a.iter().any(|a| a == "--keep-active"), !held);
         }
@@ -940,9 +923,9 @@ mod tests {
 
     #[test]
     fn the_whole_phone() {
-        let a = whole("S", false, true, false).join(" ");
+        let a = whole("S", false, false).join(" ");
         assert!(a.contains("--serial=S") && a.contains("--no-audio") && !a.contains("--no-video"));
-        let a = whole("S", true, true, true).join(" ");
+        let a = whole("S", true, true).join(" ");
         assert!(a.contains("--mouse=uhid") && a.contains("--no-video") && a.matches("--no-audio").count() == 1);
         assert_eq!(whole_id("phone screen"), Some("linkagent.screen"));
     }

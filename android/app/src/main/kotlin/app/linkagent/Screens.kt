@@ -121,6 +121,10 @@ interface Acts {
     fun update() {}
     /** Sends the laptop's sound here, this phone's sound there, or ends both. */
     fun sound(way: Sound) {}
+    /** Ends whatever carries this phone's sound away, and makes sure that it can be heard. */
+    fun soundBack() {}
+    /** Pairs with the laptop over Bluetooth, from the start if the two were paired before. */
+    fun pairBlue() {}
     /** Asks the laptop and measures how long the answer takes, in milliseconds. */
     suspend fun ping(): Int? = null
     /** Looks for the laptop anew, by every way there is. */

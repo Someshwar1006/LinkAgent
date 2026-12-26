@@ -1,0 +1,243 @@
+# Changelog
+
+What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
+
+## 1.15: Sound stays home
+
+26 December 2026
+
+- A phone app's window on the laptop no longer takes the sound of the whole phone with it.
+- Being paired over Bluetooth no longer moves this phone's music or calls to the laptop. That happens only when you choose it.
+- Soundbridge has “Sound back to this phone”, and switching from one direction to the other brings the sound back first.
+- Pairing over Bluetooth has its own card on the Link and Soundbridge pages, with steps, and “Pair again” if one of the two forgot the other.
+- The volume and brightness sliders stay where you leave them.
+- What's new goes back to the very first version.
+
+## 1.14.1: What the terminal is doing
+
+26 December 2026
+
+- Commands on the laptop that take long, such as copying, unpacking and building, show on the Activity page, with how far they are if that can be told. Switch it off under "By itself".
+- When Claude waits for you, the Laptop page and the Activity page say so.
+- Lights out switches off the mouse's light too.
+
+## 1.14: The card that knows
+
+26 December 2026
+
+- The top of the Laptop page shows what matters most right now: heat and who causes it, a low battery, a full drive, a question, or the program that is open.
+- Its dots turn into a picture of it, and its buttons do something about it. Swipe for the next one.
+- “Save power” and “cool down” make the laptop slower but cooler. “Full power” ends it.
+- On the laptop, write right in the widget. A click beside the line opens the whole conversation.
+
+## 1.13: Hello
+
+26 December 2026
+
+- A new first start: a cloud of dots shows what LinkAgent does, scans the code and ticks off what you switch on.
+- The laptop's keyboard is left alone. All that remains is Lights out.
+
+## 1.12: Lights out
+
+26 December 2026
+
+- One switch turns off the screens and the lights of keyboard and mouse. The laptop stays on and unlocked, and moving the mouse brings everything back.
+
+## 1.11: Pay in peace
+
+26 December 2026
+
+- The option to press Send in WhatsApp for you is gone. Payment apps such as Google Pay refuse to work while any app has that access.
+- WhatsApp messages open ready to go, and you tap Send.
+- On the laptop: Steam games by name, all Steam downloads on Activity, and the chat with Meta+Space.
+
+## 1.10: Cinema
+
+26 December 2026
+
+- The laptop's videos play on the phone, straight from the laptop and without filling the phone. It remembers where you stopped.
+- Magnet links: paste one on the Activity page or in the chat, or tap one in the browser.
+- “Download ubuntu” asks which version and gets it from its makers.
+- A download that does not fit asks which drive you want it on.
+- YouTube on this phone opens in ReVanced if you have it.
+- While the app is replaced it says that this is no crash.
+
+## 1.9: Lighter
+
+26 December 2026
+
+- Moving pictures share one beat and are drawn in one go, so pages scroll more smoothly and use less battery.
+- What is out of sight on the Laptop page rests.
+- Graphics card, drive, fans and how long the laptop is on are now at the top of the Laptop page.
+- Videos, builds and agents at work are at the top of Activity and fill the pool.
+- What's new and How to use, both in Settings.
+
+## 1.8: Colours
+
+26 December 2026
+
+- A new version pours from the laptop into the phone.
+- Dot keys on the Laptop page, and a pool that fills with your download.
+- Everybody in the chat has a colour. Claude is orange, the laptop is blue.
+- Agents can put pictures into the chat.
+- Hold a message to copy it.
+- Share a reel or a page to LinkAgent and open it on the laptop.
+- What you copy on the laptop arrives while the app is closed too.
+
+## 1.7.1: Quieter dots
+
+26 December 2026
+
+- Android's question about an update cannot get lost.
+- Resting animations use far less battery.
+
+## 1.7: Voice
+
+26 December 2026
+
+- Talk to the ball of dots, and touch it.
+- Sending, answers and quick actions each have their own feel.
+
+## 1.6: Alive
+
+26 December 2026
+
+- The ball of dots, the sea for the laptop's load, and the record for music.
+- The hotspot switch works.
+- “Open YouTube on laptop and play something” happens on the laptop.
+
+## 1.5.1: Follows the talk
+
+26 December 2026
+
+- The chat follows the answer after a question from another page.
+
+## 1.5: Windows
+
+26 December 2026
+
+- A phone app's window on the laptop survives a pulled cable.
+- Clearer pages for what happens by itself and for downloads.
+
+## 1.4.1: More words
+
+26 December 2026
+
+- Understands next week, weekends and more new sentences.
+
+## 1.4: Two minds
+
+26 December 2026
+
+- A small AI on the laptop helps when the big one is out of reach.
+- Soundbridge, calls from the chat, and pings between the devices.
+
+## 1.3.1: Small repairs
+
+25 December 2026
+
+- The page of what happens by itself is never empty.
+- Pages keep their place.
+- Enter sends.
+
+## 1.3: Together
+
+25 December 2026
+
+- The laptop's notifications, inside the app.
+- The laptop's screen live, and this phone as its touchpad, presenter and pen.
+- What happens by itself, with a switch for each.
+- Files of any size that go on where they stopped, and the laptop's folders.
+- Text from the laptop.
+- The laptop's wallpaper and its colours.
+- This phone's sound on the laptop over Bluetooth.
+- The app updates itself from the laptop.
+
+## 1.2: Pictures arrive
+
+25 December 2026
+
+- Pictures from the laptop and the icons of this phone's apps arrive again.
+
+## 1.1: Always there
+
+25 December 2026
+
+- Stays connected by itself over the Wi-Fi, the cable or Bluetooth.
+- The laptop wakes this phone when Android has put the app to sleep.
+- Buttons, place and volume for every program that plays.
+- A page with the laptop's screen.
+- A card with what is left to switch on.
+
+## 1.0: A new app
+
+25 December 2026
+
+- New pages for chat, laptop and downloads.
+- This phone's notifications on the laptop, with answers.
+- This phone's apps in windows on the laptop.
+- Headphones shared by both.
+- Messy typing is understood.
+
+## 0.10: Wide awake
+
+24 December 2026
+
+- Stays awake while something rings.
+- Puts the alarm's volume and the ringer back afterwards.
+- A safer code scanner.
+
+## 0.9: Clear answers
+
+24 December 2026
+
+- A clearer log of what failed, and phones told apart when they have the same name.
+
+## 0.8: Live sound
+
+24 December 2026
+
+- This phone's microphone, or the sound of its apps, on the laptop.
+
+## 0.7: Calls
+
+24 December 2026
+
+- The laptop shows who calls. Answer, reject, mute or hang up there.
+
+## 0.6: Alarms
+
+23 December 2026
+
+- Stop this phone's alarms from the laptop.
+- Find this phone, and mute it.
+
+## 0.5: Ask and answer
+
+23 December 2026
+
+- The laptop asks before it does something risky.
+- Copy and paste both ways.
+- Speak instead of typing.
+- A tile in Quick Settings, and shortcuts.
+- Files both ways, and sharing to the laptop.
+
+## 0.4: Reminders
+
+23 December 2026
+
+- Reminders on both devices, which ring on time without a connection.
+
+## 0.3: From anywhere
+
+20 December 2026
+
+- Works away from home.
+- Wakes up when the laptop has something to say.
+- A lost phone can be locked out.
+
+## 0.2: The first one
+
+20 December 2026
+
+- Pairs with a code, and the laptop does what you write.

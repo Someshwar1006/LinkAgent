@@ -92,6 +92,7 @@ fun LinkPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().vertical
             Road(Draw.LINK, "Internet, from anywhere", t.way == Way.RELAY, if (roads.relay) "Ready" else "Not set up", roads.relay)
         }
     }
+    BlueCard(a)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         T(if (v.steps.isEmpty()) "Everything is switched on" else "Switched off", Modifier.semantics { heading() }, size = 14f, weight = 600, color = if (v.steps.isEmpty()) Ink.good else Ink.dim)
         if (v.steps.isNotEmpty()) Column(Modifier.background(Ink.card, RoundedCornerShape(22.dp)).padding(4.dp)) { for (s in v.steps) Option(s.icon, s.title, s.text) { a.step(s) } }
@@ -126,6 +127,42 @@ private fun Road(icon: String, name: String, used: Boolean, state: String, on: B
     Icon(icon, color = if (used) Ink.accent else if (on) Ink.soft else Ink.dim)
     T(name, Modifier.weight(1f), size = 15f, weight = 600, color = if (on || used) Ink.text else Ink.dim, lines = 1)
     if (used) Box(Modifier.background(Ink.accent, CircleShape).padding(10.dp, 3.dp)) { T("In use", size = 12.5f, weight = 650, color = Ink.ink, lines = 1) } else T(state, size = 13f, color = Ink.dim, lines = 1)
+}
+
+/** Bluetooth with the laptop: how it stands, and the one button that pairs the two. */
+@Composable
+fun BlueCard(a: Acts) {
+    val c = LocalContext.current
+    // Pairing happens in windows of Android, so nothing tells this page when it is done.
+    val state by produceState(BlueState.of(c)) { while (true) { delay(1500); value = BlueState.of(c) } }
+    val shape = RoundedCornerShape(24.dp)
+    Column(Modifier.fillMaxWidth().background(Ink.card, shape).border(1.dp, Ink.hair, shape).padding(18.dp), Arrangement.spacedBy(14.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Icon(Draw.BLUE, color = if (state == BlueState.PAIRED) Ink.accent else Ink.dim)
+            Column(Modifier.weight(1f)) {
+                T("Bluetooth with the laptop", Modifier.semantics { heading() }, size = 16f, weight = 650)
+                T(state.text, size = 13f, color = Ink.dim)
+            }
+        }
+        if (state != BlueState.PAIRED) for ((n, line) in listOf("Stay in the same Wi-Fi as the laptop and tap Pair", "Phone and laptop show the same number", "Confirm it on both").withIndex())
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(24.dp).background(Ink.button, CircleShape), Alignment.Center) { T("${n + 1}", size = 13f, weight = 650) }
+                T(line, size = 14f, color = Ink.soft)
+            }
+        if (state != BlueState.NONE) Btn(if (state == BlueState.PAIRED) "Pair again" else "Pair", Modifier.fillMaxWidth(), if (state == BlueState.PAIRED) Kind.OUTLINE else Kind.STRONG, Draw.BLUE) { a.pairBlue() }
+    }
+}
+
+enum class BlueState(val text: String) {
+    NONE("This phone has no Bluetooth."), OFF("Bluetooth is switched off. Pair switches it on."), NEW("Not paired yet. This phone keeps its own sound until you choose Phone to laptop."),
+    PAIRED("Paired. This phone keeps its own sound until you choose Phone to laptop.");
+
+    companion object {
+        fun of(c: android.content.Context): BlueState = runCatching {
+            val b = Near.get(c).blue
+            if (b.adapter == null) NONE else if (b.adapter?.isEnabled != true) OFF else if (b.paired) PAIRED else NEW
+        }.getOrDefault(NEW)
+    }
 }
 
 /** Which ways are open at all. [blue] is null while the two are not paired over Bluetooth. */

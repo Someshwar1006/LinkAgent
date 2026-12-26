@@ -92,6 +92,13 @@ object Share {
     fun setPause(c: Context, on: Boolean) { Store.get(c)["call_pause"] = if (on) null else "0"; pause = on }
     fun setAuto(c: Context, on: Boolean) { Store.get(c)["share"] = if (on) "1" else null; auto = on }
 
+    /** Somebody misses this phone's sound: at least a little of it, if it was all the way down. */
+    fun loud(c: Context) {
+        silence(c, false)
+        val a = audio(c)
+        if (a.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) runCatching { a.setStreamVolume(AudioManager.STREAM_MUSIC, a.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 3, 0) }
+    }
+
     /** While the headphones are at the laptop, the phone's own speaker is off. The laptop still gets the full sound. */
     fun silence(c: Context, on: Boolean) {
         val store = Store.get(c)

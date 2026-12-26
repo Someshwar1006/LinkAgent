@@ -332,16 +332,22 @@ fun Percent(value: Float, cell: Dp, m: Modifier = Modifier, color: Color = Ink.t
 /** What a slider shows: the finger's place while it is held, the laptop's otherwise. */
 class Slide(val value: Float, val held: Boolean, val touch: Modifier)
 
+/** Whether the laptop has taken over what the finger chose. It never goes below 5 with the screen's light. */
+fun agrees(held: Float, value: Int, close: Int = 1) = kotlin.math.abs(held.roundToInt() - value) <= close || held < 5 && value <= 5
+
 /** Drag across it, or tap where it should be. [set] hears each new number once, and at the end the last one again with true. */
 @Composable
-fun slide(name: String, value: Int?, most: Int = 100, set: (Int, Boolean) -> Unit): Slide {
+fun slide(name: String, value: Int?, most: Int = 100, close: Int = 1, set: (Int, Boolean) -> Unit): Slide {
     var held by remember { mutableFloatStateOf(-1f) }
+    var down by remember { androidx.compose.runtime.mutableStateOf(false) }
     val shown = if (held >= 0) held else (value ?: 0).toFloat()
     val touch = LocalHapticFeedback.current
     val send by rememberUpdatedState(set)
     val end by rememberUpdatedState(most)
-    // After letting go the finger's value stays until the laptop answers, so that it does not jump back.
-    androidx.compose.runtime.LaunchedEffect(held, value) { if (held >= 0) { delay(1500); held = -1f } }
+    // After letting go the finger's value stays until the laptop says the same. What it says before that is still the old
+    // level, or one the finger only passed. If it never does, its own word counts in the end.
+    androidx.compose.runtime.LaunchedEffect(held, down, value) { if (held >= 0 && !down && value != null && agrees(held, value, close)) held = -1f }
+    androidx.compose.runtime.LaunchedEffect(held, down) { if (held >= 0 && !down) { delay(8000); held = -1f } }
     return Slide(shown, held >= 0, Modifier.semantics(true) {
         contentDescription = name; role = Role.Button
         progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..most.toFloat())
@@ -353,6 +359,7 @@ fun slide(name: String, value: Int?, most: Int = 100, set: (Int, Boolean) -> Uni
             fun at(x: Float) {
                 val v = (x / size.width).coerceIn(0f, 1f) * end
                 if ((v * 20 / end).toInt() != (held * 20 / end).toInt()) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                down = true
                 held = v
                 // A finger reports its place a hundred times a second, mostly the same number.
                 val n = v.roundToInt()
@@ -362,13 +369,14 @@ fun slide(name: String, value: Int?, most: Int = 100, set: (Int, Boolean) -> Uni
             if (start != null) horizontalDrag(start.id) { it.consume(); at(it.position.x) }
             else if (currentEvent.changes.none { it.pressed || it.isConsumed }) at(d.position.x)
             if (said >= 0) send(said, true)
+            down = false
         }
     })
 }
 
 @Composable
 fun DotSlider(name: String, icon: String?, value: Int?, sub: String = "", warm: Boolean = false, off: Boolean = false, most: Int = 100, set: (Int, Boolean) -> Unit) {
-    val s = slide(name, value, most, set)
+    val s = slide(name, value, most, set = set)
     androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().height(30.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             if (icon != null) Icon(icon)
@@ -400,7 +408,7 @@ fun span(s: Long) = if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d
 @Composable
 fun Place(p: Player, jump: (Int) -> Unit) {
     val now by produceState(System.currentTimeMillis() / 1000, p) { while (p.playing) { value = System.currentTimeMillis() / 1000; delay(1000 - System.currentTimeMillis() % 1000) } }
-    val s = slide("Place in it", p.place(now).toInt(), p.long.toInt().coerceAtLeast(1)) { n, last -> if (last) jump(n) }
+    val s = slide("Place in it", p.place(now).toInt(), p.long.toInt().coerceAtLeast(1), 4) { n, last -> if (last) jump(n) }
     Row(Modifier.fillMaxWidth().height(40.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         T(span(s.value.toLong()), size = 13f, weight = 500, color = Ink.dim, lines = 1)
         Canvas(Modifier.weight(1f).fillMaxHeight().then(s.touch)) {

@@ -12,10 +12,13 @@ Column {
     property bool dim: false
     property bool warm: false
     property int most: 100
-    readonly property bool held: drag.pressed
+    // What the laptop says. Right after a change that is still the old level, so the new one stays until both agree.
+    property real told: 0
+    onToldChanged: if (!drag.pressed && (!hold.running || Math.abs(told - value) <= 1 || told <= 5 && value < 5)) { hold.stop(); value = told }
+    Timer { id: hold; interval: 8000; onTriggered: if (drag.pressed) restart(); else s.value = s.told }
     signal wanted(int value, bool last)
     spacing: 12
-    function set(v, last) { value = Math.max(0, Math.min(most, Math.round(v))); wanted(value, last) }
+    function set(v, last) { hold.restart(); value = Math.max(0, Math.min(most, Math.round(v))); wanted(value, last) }
     Item {
         width: parent.width
         height: 28
@@ -50,7 +53,8 @@ Column {
             // Sound and light follow the finger, but not at every pixel.
             onPressed: e => { s.set(e.x * s.most / width, false); often.start() }
             onPositionChanged: e => s.value = Math.max(0, Math.min(s.most, Math.round(e.x * s.most / width)))
-            onReleased: { often.stop(); s.wanted(s.value, true) }
+            onReleased: { hold.restart(); often.stop(); s.wanted(s.value, true) }
+            onCanceled: often.stop()
             onWheel: e => s.set(s.value + (e.angleDelta.y > 0 ? 2 : -2), true)
         }
         Timer { id: often; property int last: -1; interval: 150; repeat: true; onTriggered: if (last !== s.value) { last = s.value; s.wanted(last, false) } }

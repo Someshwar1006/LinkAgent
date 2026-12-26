@@ -364,8 +364,8 @@ Turn on "Calls on the laptop" in the app's settings once. The laptop then shows 
 
 **The sound** cannot go through the app: Android gives the sound of a call to no ordinary app. There are two ways:
 
-1. **Bluetooth, to talk through the laptop.** Pair phone and laptop in both devices' Bluetooth settings, and leave
-   "Calls" switched on for the laptop on the phone. The laptop then acts as the phone's hands-free set.
+1. **Bluetooth, to talk through the laptop.** Pair the two in the app, on the Link page. When you call somebody from the laptop
+   and choose to speak there, it acts as the phone's hands-free set until that call is over. All other calls stay on the phone.
 2. **Without Bluetooth** the app tries to turn on the phone's speaker when you answer from the laptop. Some phones do not
    allow that, and it then says so.
 
@@ -387,6 +387,10 @@ a call and carries on afterwards.
 
 **Over Bluetooth**, the usual way: pair the two once, and the laptop is a speaker for the phone. Android asks nothing. Switch it
 in "Soundbridge", or say "phone to laptop" and "phone sound off".
+
+**The phone keeps its sound unless you choose otherwise.** Android takes every paired laptop for a speaker and moves the music
+there by itself; LinkAgent gives it back at once. Windows with phone apps are silent for the same reason, because with sound they
+would take that of the whole phone. If the phone is silent, tap "Sound back to this phone" in Soundbridge.
 
 **Over the Wi-Fi**, without Bluetooth: in the app's menu choose "Play this phone's sound on the laptop", then the microphone, or
 music and videos. The app asks every time, and Android asks again before it hands over the sound of apps, with the same words

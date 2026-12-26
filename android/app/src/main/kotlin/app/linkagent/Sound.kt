@@ -82,6 +82,7 @@ class SoundService : Service() {
 
     override fun onDestroy() {
         live = false
+        Share.silence(this, false)
         if (running === this) running = null
     }
 

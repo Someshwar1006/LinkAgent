@@ -455,14 +455,29 @@ class MainActivity : ComponentActivity(), Acts {
         later({ laptop.blue() }) { (ok, said) ->
             if (!ok) return@later toast(said)
             store["blue"] = said
-            if (b.paired) return@later tried()
+            if (b.paired) return@later if (anew) unpair(b) else tried()
+            anew = false
             if (runCatching { b.device()?.createBond() }.getOrNull() != true) toast("Android did not start the pairing. Please try again.")
         }
     }
 
+    /** The two are to be paired from the start, because one of them has forgotten the other. */
+    private var anew = false
+
+    override fun pairBlue() { anew = Near.get(this).blue.paired; blue() }
+
+    private fun unpair(b: Blue) {
+        // Android has no public way for this. Where it refuses, its own settings can do it.
+        val ok = runCatching { b.device()!!.let { it.javaClass.getMethod("removeBond").invoke(it) as Boolean } }.getOrDefault(false)
+        if (ok) return
+        anew = false
+        ask(Ask("Remove the laptop first", "In Android's Bluetooth settings tap the wheel beside ${store.laptop?.getString("name") ?: "the laptop"}, then Unpair. After that come back and tap Pair again.",
+            listOf("Open the settings" to { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })))
+    }
+
     /** Whether it works shows only by doing it. */
     private fun tried() = later({ val b = Near.get(this).blue; (0 until 3).any { b.again(); b.reach() || run { Thread.sleep(1500); false } } }) { ok ->
-        toast(if (ok) "Bluetooth works. The laptop stays reachable without Wi-Fi." else "Paired, but the laptop did not answer over Bluetooth yet. LinkAgent keeps trying by itself.")
+        toast(if (ok) "Bluetooth works. The laptop stays reachable without Wi-Fi." else "Paired, but the laptop did not answer over Bluetooth. If that stays so, tap Pair again.")
         refresh()
     }
 
@@ -473,7 +488,8 @@ class MainActivity : ComponentActivity(), Acts {
             if (d == null || d.address != store["blue"]) return
             val now = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, 0)
             val was = i.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, 0)
-            if (now == BluetoothDevice.BOND_BONDED) tried()
+            if (now == BluetoothDevice.BOND_NONE && anew) { anew = false; blue() }
+            else if (now == BluetoothDevice.BOND_BONDED) tried()
             else if (now == BluetoothDevice.BOND_NONE && was == BluetoothDevice.BOND_BONDING) toast("The pairing was not confirmed on both sides. Please try again.")
         }
     }
@@ -481,6 +497,7 @@ class MainActivity : ComponentActivity(), Acts {
     private val allow = registerForActivityResult(RequestMultiplePermissions()) { refresh() }
 
     private fun refresh() {
+        if (!SoundService.on) Share.silence(this, false)
         view.name = store.laptop?.getString("name") ?: ""
         view.switches = mapOf(
             More.CALLS to (store["calls"] != "0" && CallReceiver.NEEDED.all { CallReceiver.allowed(this, it) }),
@@ -527,16 +544,34 @@ class MainActivity : ComponentActivity(), Acts {
 
     override fun sound(way: Sound) {
         if (way != Sound.HERE) HearService.stop(this)
-        if (way != Sound.THERE) { if (Share.blue) tune(false); if (SoundService.on) SoundService.stop(this) }
+        if (way != Sound.THERE && SoundService.on) SoundService.stop(this)
+        val blue = Near.get(this).blue.paired
+        // Also when this phone does not look connected: Android is slow to notice.
+        if (way == Sound.NONE && blue) tune(false)
         when (way) {
-            Sound.HERE -> if (!Share.toPhone) HearService.start(this)
+            // First this phone's sound comes back, or the laptop's would go to the laptop.
+            Sound.HERE -> if (!Share.toPhone) {
+                if (!blue) HearService.start(this)
+                else { toast("Connecting the sound"); later({ laptop.tune(false); Thread.sleep(1200) }) { Share.look(this); HearService.start(this) } }
+            }
             Sound.THERE -> if (!Share.toLaptop) {
                 // Over Bluetooth Android asks nothing. The other way is for a laptop without it.
-                if (Near.get(this).blue.paired) tune(true)
+                if (blue) tune(true)
                 else ask(Ask("This phone's sound on the laptop", "Pair the two over Bluetooth once, and the laptop works like a speaker, without a question from Android.",
-                    listOf("Pair over Bluetooth" to { blue() }, "Use the Wi-Fi this time" to { record(true) })))
+                    listOf("Pair over Bluetooth" to { pairBlue() }, "Use the Wi-Fi this time" to { record(true) })))
             }
             Sound.NONE -> {}
+        }
+    }
+
+    override fun soundBack() {
+        HearService.stop(this)
+        if (SoundService.on) SoundService.stop(this)
+        toast("Bringing the sound back")
+        later({ if (Near.get(this).blue.paired) laptop.tune(false); Thread.sleep(1200) }) {
+            Share.loud(this)
+            Share.look(this)
+            toast(if (Share.blue) "Android still sends it to the laptop. Tap the laptop in Android's Bluetooth settings and switch off Media audio." else "The sound is back on this phone.")
         }
     }
 

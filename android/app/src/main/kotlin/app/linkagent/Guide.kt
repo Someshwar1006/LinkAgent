@@ -32,6 +32,13 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.15", "26 December 2026", "Sound stays home", listOf(
+        "A phone app's window on the laptop no longer takes the sound of the whole phone with it",
+        "Being paired over Bluetooth no longer moves this phone's music or calls to the laptop. That happens only when you choose it",
+        "Soundbridge has \u201cSound back to this phone\u201d, and switching from one direction to the other brings the sound back first",
+        "Pairing over Bluetooth has its own card on the Link and Soundbridge pages, with steps, and \u201cPair again\u201d if one of the two forgot the other",
+        "The volume and brightness sliders stay where you leave them",
+        "What's new goes back to the very first version")),
     Release("1.14.1", "26 December 2026", "What the terminal is doing", listOf(
         "Commands on the laptop that take long, such as copying, unpacking and building, show on the Activity page, with how far they are if that can be told. Switch it off under \"By itself\".",
         "When Claude waits for you, the Laptop page and the Activity page say so.",
@@ -75,10 +82,27 @@ val RELEASES = listOf(
         "Share a reel or a page to LinkAgent and open it on the laptop",
         "What you copy on the laptop arrives while the app is closed too",
     )),
+    Release("1.7.1", "26 December 2026", "Quieter dots", listOf("Android's question about an update cannot get lost", "Resting animations use far less battery")),
     Release("1.7", "26 December 2026", "Voice", listOf("Talk to the ball of dots, and touch it", "Sending, answers and quick actions each have their own feel")),
     Release("1.6", "26 December 2026", "Alive", listOf("The ball of dots, the sea for the laptop's load, and the record for music", "The hotspot switch works", "\u201cOpen YouTube on laptop and play something\u201d happens on the laptop")),
+    Release("1.5.1", "26 December 2026", "Follows the talk", listOf("The chat follows the answer after a question from another page")),
     Release("1.5", "26 December 2026", "Windows", listOf("A phone app's window on the laptop survives a pulled cable", "Clearer pages for what happens by itself and for downloads")),
+    Release("1.4.1", "26 December 2026", "More words", listOf("Understands next week, weekends and more new sentences")),
     Release("1.4", "26 December 2026", "Two minds", listOf("A small AI on the laptop helps when the big one is out of reach", "Soundbridge, calls from the chat, and pings between the devices")),
+    Release("1.3.1", "25 December 2026", "Small repairs", listOf("The page of what happens by itself is never empty", "Pages keep their place", "Enter sends")),
+    Release("1.3", "25 December 2026", "Together", listOf("The laptop's notifications, inside the app", "The laptop's screen live, and this phone as its touchpad, presenter and pen", "What happens by itself, with a switch for each", "Files of any size that go on where they stopped, and the laptop's folders", "Text from the laptop", "The laptop's wallpaper and its colours", "This phone's sound on the laptop over Bluetooth", "The app updates itself from the laptop")),
+    Release("1.2", "25 December 2026", "Pictures arrive", listOf("Pictures from the laptop and the icons of this phone's apps arrive again")),
+    Release("1.1", "25 December 2026", "Always there", listOf("Stays connected by itself over the Wi-Fi, the cable or Bluetooth", "The laptop wakes this phone when Android has put the app to sleep", "Buttons, place and volume for every program that plays", "A page with the laptop's screen", "A card with what is left to switch on")),
+    Release("1.0", "25 December 2026", "A new app", listOf("New pages for chat, laptop and downloads", "This phone's notifications on the laptop, with answers", "This phone's apps in windows on the laptop", "Headphones shared by both", "Messy typing is understood")),
+    Release("0.10", "24 December 2026", "Wide awake", listOf("Stays awake while something rings", "Puts the alarm's volume and the ringer back afterwards", "A safer code scanner")),
+    Release("0.9", "24 December 2026", "Clear answers", listOf("A clearer log of what failed, and phones told apart when they have the same name")),
+    Release("0.8", "24 December 2026", "Live sound", listOf("This phone's microphone, or the sound of its apps, on the laptop")),
+    Release("0.7", "24 December 2026", "Calls", listOf("The laptop shows who calls. Answer, reject, mute or hang up there")),
+    Release("0.6", "23 December 2026", "Alarms", listOf("Stop this phone's alarms from the laptop", "Find this phone, and mute it")),
+    Release("0.5", "23 December 2026", "Ask and answer", listOf("The laptop asks before it does something risky", "Copy and paste both ways", "Speak instead of typing", "A tile in Quick Settings, and shortcuts", "Files both ways, and sharing to the laptop")),
+    Release("0.4", "23 December 2026", "Reminders", listOf("Reminders on both devices, which ring on time without a connection")),
+    Release("0.3", "20 December 2026", "From anywhere", listOf("Works away from home", "Wakes up when the laptop has something to say", "A lost phone can be locked out")),
+    Release("0.2", "20 December 2026", "The first one", listOf("Pairs with a code, and the laptop does what you write")),
 )
 
 /** What can be said, by what it is for. A tap puts it into the message field. */
@@ -90,7 +114,7 @@ private val TOPICS = listOf(
     Topic(Draw.MOON, Color(0xFFB9A7F5), "Lights out", "One switch on the Laptop page. Screens, keyboard and mouse go dark while the laptop stays on and unlocked. Moving the mouse brings everything back. The mouse needs a permission once: run this in the LinkAgent folder on the laptop, then plug the mouse out and in.\n\n$MOUSE_RULE", listOf("lights out", "lights on", "keyboard lights off")),
     Topic(Draw.FILM, Color(0xFFFF9E9E), "Cinema", "On the Laptop page. Videos play from the laptop while both are in the same Wi-Fi. Tap twice on a side to jump ten seconds. If a video does not play, open it in another player such as VLC.", listOf("download ubuntu", "download blender")),
     Topic(Draw.BELL, Color(0xFFF0925F), "Pings and agents", "Get told when something ends. Claude and other agents write into the chat themselves.", listOf("tell me when the render is done", "what is claude doing", "is the build done")),
-    Topic(Draw.HEAD, Color(0xFFFFB87A), "Music and sound", "Soundbridge on the Laptop page plays the laptop here, or this phone there.", listOf("pause spotify", "spotify volume 40", "whats playing")),
+    Topic(Draw.HEAD, Color(0xFFFFB87A), "Music and sound", "Soundbridge on the Laptop page plays the laptop here, or this phone there. If this phone is silent, tap \u201cSound back to this phone\u201d.", listOf("pause spotify", "spotify volume 40", "whats playing")),
     Topic(Draw.SCREEN, Color(0xFF7FD3E6), "Screen and touchpad", "Screen shows the laptop live when it is near, and a picture from far away. Touchpad makes this phone a mouse and keyboard.", listOf("show my screen", "lock my laptop")),
     Topic(Draw.APPS, Color(0xFF93B4FF), "Phone apps on the laptop", "Click an app in LinkAgent's card on the desktop. Wireless debugging has to be on, and the phone unlocked or in a trusted place.", listOf("open whatsapp on my laptop")),
     Topic(Draw.CLIP, Color(0xFFF0A6CA), "Copy and paste", "What you copy on the laptop is here. After copying here, open this app and tap \u201cSend what I copied\u201d. Hold a message to copy it.", listOf("send my clipboard to laptop")),
@@ -108,9 +132,8 @@ fun NewsPage(v: View) = LazyColumn(Modifier.fillMaxSize().statusBarsPadding().na
         Column(Modifier.rise(i).fillMaxWidth().background(if (i == 0) lerp(Ink.card, Ink.accent, 0.1f) else Ink.card, shape).border(1.dp, if (i == 0) lerp(Ink.hair, Ink.accent, 0.3f) else Ink.hair, shape).padding(18.dp), Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
-                    val (big, small) = x.version.split('.')
                     val cell = if (i == 0) 5.5.dp else 3.6.dp
-                    Digits(big, cell, color = color); Box(Modifier.size(cell * 0.9f).background(color, CircleShape)); Digits(small, cell, color = color)
+                    for ((n, part) in x.version.split('.').withIndex()) { if (n > 0) Box(Modifier.size(cell * 0.9f).background(color, CircleShape)); Digits(part, cell, color = color) }
                 }
                 Column { T(x.name, Modifier.semantics { heading() }, size = 17f, weight = 650); T(x.day, size = 12.5f, color = Ink.dim) }
             }

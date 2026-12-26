@@ -198,6 +198,8 @@ fun SoundPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().vertica
             DotSlider("Phone", Draw.PHONE, Share.phone.toInt(), warm = true) { n, end -> if (!end) Share.phoneLevel(c, n) }
         }
     }
+    Btn("Sound back to this phone", Modifier.fillMaxWidth(), Kind.OUTLINE, Draw.PHONE) { a.soundBack() }
+    BlueCard(a)
     Rule()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) { T("Start with my headphones", size = 15f, weight = 600); T("Laptop to phone, as soon as they connect at home", size = 13f, color = Ink.dim) }

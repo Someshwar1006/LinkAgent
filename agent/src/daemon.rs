@@ -674,6 +674,9 @@ impl Phones {
                         // An answered call starts to talk right after it stopped ringing.
                         self.paused = Some(Some(tokio::time::Instant::now() + AFTER_CALL));
                     }
+                    if r.kind == Kind::Talking && !self.agent.exec.dry {
+                        tokio::task::spawn_local(crate::blue::spoken(self.lan.shared.clone()));
+                    }
                     let how = match r.kind {
                         Kind::Talking => format!("call with {} ended after {} min", r.name, (now - r.at) / 60),
                         _ => format!("{} stopped", r.name),
@@ -1651,6 +1654,10 @@ impl Phones {
             return match self.able(NEW) {
                 Err(e) => fail(&e),
                 Ok(d) => {
+                    if what == PhoneAct::Hear && !self.agent.exec.dry {
+                        // The phone's own sound goes back first, or the laptop's would come right back here.
+                        tokio::task::spawn_local(async { drop(crate::blue::tune("", false).await) });
+                    }
                     self.order(&d, what, "", "");
                     let msg = if what == PhoneAct::Hear { "Your phone plays the laptop's sound now, in your headphones if they are connected." } else { "The laptop's sound no longer goes to your phone." };
                     Reply { ask: None, ok: true, msg: msg.into() }
@@ -3539,6 +3546,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
             }
         });
         tokio::task::spawn_local(crate::blue::serve(p.lan.shared.clone(), tx.clone()));
+        tokio::task::spawn_local(crate::blue::guard(p.lan.shared.clone()));
     }
     tokio::task::spawn_local(crate::paths::drives_change(tx.clone()));
     // Tests pretend to be this service, at a port of their own.

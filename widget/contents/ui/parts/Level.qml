@@ -5,11 +5,13 @@ import "."
 Item {
     id: s
     property var p: ({})
-    property real value: p.volume ?? 0
+    property real value: 0
     signal wanted(string what)
     height: 34
-    onPChanged: if (!drag.pressed) value = p.volume ?? 0
-    function set(v) { value = Math.max(0, Math.min(100, Math.round(v))); wanted(p.name + " volume " + value) }
+    // The new level stays until the laptop says the same, or the old one would come back for a moment.
+    onPChanged: if (!drag.pressed && (!hold.running || Math.abs((p.volume ?? 0) - value) <= 1)) { hold.stop(); value = p.volume ?? 0 }
+    Timer { id: hold; interval: 8000; onTriggered: if (drag.pressed) restart(); else s.value = s.p.volume ?? 0 }
+    function set(v) { hold.restart(); value = Math.max(0, Math.min(100, Math.round(v))); wanted(p.name + " volume " + value) }
     Say {
         id: name
         width: 108
@@ -42,7 +44,7 @@ Item {
             function at(x) { s.value = Math.max(0, Math.min(100, Math.round(x * 100 / width))) }
             onPressed: e => { at(e.x); often.restart() }
             onPositionChanged: e => at(e.x)
-            onReleased: { often.stop(); last = -1; s.wanted(s.p.name + " volume " + s.value) }
+            onReleased: { hold.restart(); often.stop(); last = -1; s.wanted(s.p.name + " volume " + s.value) }
             onWheel: e => s.set(s.value + (e.angleDelta.y > 0 ? 2 : -2))
         }
         Timer { id: often; interval: 150; repeat: true; onTriggered: if (drag.last !== s.value) { drag.last = s.value; s.wanted(s.p.name + " volume " + s.value) } }

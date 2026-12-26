@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . ./env.sh
 clang="$(echo "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin)"
+tools/changelog.py
 libs=android/app/src/main/jniLibs; rm -rf "$libs"
 native() { # rust target, Android name
   local var; var=$(echo "CARGO_TARGET_${1}_LINKER" | tr a-z- A-Z_)

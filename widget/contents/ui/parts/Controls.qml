@@ -12,8 +12,8 @@ Flickable {
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     onLChanged: {
-        if (!vol.held) vol.value = l.volume ?? 0
-        if (!bright.held) bright.value = l.brightness ?? 0
+        vol.told = l.volume ?? 0
+        bright.told = l.brightness ?? 0
     }
     Column {
         id: col

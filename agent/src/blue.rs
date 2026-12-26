@@ -9,6 +9,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -23,12 +24,20 @@ const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 /// "Audio Source": a device that plays its sound on others.
 const SOURCE: &str = "0000110a-0000-1000-8000-00805f9b34fb";
+/// "Hands-free Audio Gateway": what a phone offers to headsets.
+const GATEWAY: &str = "0000111f-0000-1000-8000-00805f9b34fb";
+/// There is one for each device whose music arrives here, or that hears ours.
+const STREAM: &str = "org.bluez.MediaTransport1";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const PATH: &str = "/app/linkagent/bluetooth";
 /// Small enough that a file does not hold up a short message for long.
 const PIECE: usize = 4096;
 /// How long the laptop answers a phone that wants to pair over Bluetooth.
 const PAIR_FOR: Duration = Duration::from_secs(180);
+
+/// What of the phone's sound was asked for here. The rest stays on the phone.
+static MUSIC: AtomicBool = AtomicBool::new(false);
+static CALL: AtomicBool = AtomicBool::new(false);
 
 struct Door(mpsc::Sender<OwnedFd>);
 
@@ -151,8 +160,106 @@ fn phone(all: Objects, name: &str) -> Option<(OwnedObjectPath, String)> {
     l.max_by(|a, b| a.0.cmp(&b.0).then(b.1.as_str().cmp(a.1.as_str()))).map(|(_, p, n)| (p, n))
 }
 
+/// A paired phone takes this laptop for a speaker and a headset, connects to both as soon as it is near, and is silent
+/// itself from then on. This gives it its sound back, unless somebody here or there asked for it.
+pub async fn guard(shared: Rc<Shared>) {
+    loop {
+        if let Err(e) = watch(&shared).await {
+            if std::env::var_os("LINKAGENT_DEBUG").is_some() {
+                eprintln!("bluetooth sound: {e}");
+            }
+        }
+        sleep(Duration::from_secs(120)).await;
+    }
+}
+
+async fn watch(shared: &Rc<Shared>) -> zbus::Result<()> {
+    let c = crate::exec::connect(true).await?;
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(BLUEZ)?.build();
+    let mut news = MessageStream::for_match_rule(rule, &c, None).await?;
+    // The profiles come one after another, for some seconds after the phone itself.
+    const LOOKS: [u64; 4] = [1, 3, 5, 8];
+    let mut left: &[u64] = &LOOKS;
+    loop {
+        tokio::select! {
+            m = news.next() => {
+                let Some(m) = m else { return Ok(()) };
+                let m = m?;
+                let head = m.header();
+                match head.member().map(|n| n.as_str()) {
+                    Some("PropertiesChanged") => {
+                        let body = m.body();
+                        let Ok((of, new, _)) = body.deserialize::<(String, HashMap<String, Value>, Vec<String>)>() else { continue };
+                        let Some(Value::Bool(here)) = new.get("Connected").filter(|_| of == DEVICE) else { continue };
+                        let at = head.path().map(|p| p.to_string()).unwrap_or_default();
+                        if !here && objects(&c).await.is_ok_and(|all| ours(&all, shared).iter().any(|(p, _)| p.as_str() == at)) {
+                            // What was asked for ends with the connection.
+                            MUSIC.store(false, Relaxed);
+                            CALL.store(false, Relaxed);
+                        }
+                    }
+                    Some("InterfacesAdded") => {}
+                    _ => continue,
+                }
+                left = &LOOKS;
+            }
+            _ = sleep(Duration::from_secs(left.first().copied().unwrap_or(0))), if !left.is_empty() => {
+                left = &left[1..];
+                calm(&c, shared).await?;
+            }
+        }
+    }
+}
+
+/// The phones of LinkAgent that are connected over Bluetooth, and whether their music arrives here.
+fn ours(all: &Objects, shared: &Rc<Shared>) -> Vec<(OwnedObjectPath, bool)> {
+    let names: Vec<String> = shared.devices.borrow().list.iter().map(|d| d.name.clone()).collect();
+    known(all, &names)
+}
+
+fn known(all: &Objects, names: &[String]) -> Vec<(OwnedObjectPath, bool)> {
+    let text = |v: Option<&OwnedValue>| v.and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
+    let named = |d: &HashMap<String, OwnedValue>| names.iter().any(|n| !n.is_empty() && (text(d.get("Alias")) == *n || text(d.get("Name")) == *n));
+    let plays = |path: &OwnedObjectPath| all.iter().any(|(p, i)| i.contains_key(STREAM) && p.as_str().starts_with(&format!("{}/", path.as_str())));
+    all.iter().filter(|(_, i)| i.get(DEVICE).is_some_and(named)).map(|(p, _)| (p.clone(), plays(p))).collect()
+}
+
+async fn calm(c: &Connection, shared: &Rc<Shared>) -> zbus::Result<()> {
+    let all = objects(c).await?;
+    for (path, plays) in ours(&all, shared) {
+        let here = all.get(&path).and_then(|i| i.get(DEVICE)?.get("Connected")?.downcast_ref::<bool>().ok()).unwrap_or(false);
+        if plays && !MUSIC.load(Relaxed) {
+            let _ = c.call_method(Some(BLUEZ), &path, Some(DEVICE), "DisconnectProfile", &(SOURCE,)).await;
+            eprintln!("bluetooth: the phone's sound stays on the phone");
+        }
+        // Whether it is a headset right now is told nowhere, and ending what is not there does no harm.
+        if here && !CALL.load(Relaxed) {
+            let _ = c.call_method(Some(BLUEZ), &path, Some(DEVICE), "DisconnectProfile", &(GATEWAY,)).await;
+        }
+    }
+    Ok(())
+}
+
+/// A call is over: the next one belongs to the phone again.
+pub async fn spoken(shared: Rc<Shared>) {
+    if CALL.swap(false, Relaxed) {
+        if let Ok(c) = crate::exec::connect(true).await {
+            let _ = calm(&c, &shared).await;
+        }
+    }
+}
+
 /// Plays the phone's sound here, as a Bluetooth speaker would, or ends that. Android asks nothing for it.
 pub async fn tune(name: &str, on: bool) -> Result<String, String> {
+    MUSIC.store(on, Relaxed);
+    let r = switch(name, on).await;
+    if r.is_err() {
+        MUSIC.store(false, Relaxed);
+    }
+    r
+}
+
+async fn switch(name: &str, on: bool) -> Result<String, String> {
     let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
     let c = crate::exec::connect(true).await.map_err(bad)?;
     let (path, name) = phone(objects(&c).await.map_err(bad)?, name)
@@ -172,8 +279,15 @@ pub async fn tune(name: &str, on: bool) -> Result<String, String> {
 
 /// Makes this laptop the phone's headset, so that a call can be spoken here.
 pub async fn speak(name: &str) -> Result<(), String> {
-    /// What a phone offers to headsets.
-    const GATEWAY: &str = "0000111f-0000-1000-8000-00805f9b34fb";
+    CALL.store(true, Relaxed);
+    let r = headset(name).await;
+    if r.is_err() {
+        CALL.store(false, Relaxed);
+    }
+    r
+}
+
+async fn headset(name: &str) -> Result<(), String> {
     let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
     let c = crate::exec::connect(true).await.map_err(bad)?;
     let (path, name) = phone(objects(&c).await.map_err(bad)?, name).ok_or("Your phone is not paired with this laptop over Bluetooth yet. In the app: Settings, then \"Bluetooth\".")?;
@@ -318,6 +432,15 @@ mod tests {
             l.into_iter().map(|(p, d)| (OwnedObjectPath::try_from(format!("/{p}")).unwrap(), d)).collect::<Objects>()
         };
         assert_eq!(phone(all(), "Note").unwrap().1, "Note");
+        // Only a phone of LinkAgent is told to keep its sound, never headphones or somebody else's phone.
+        let mut l = all();
+        let stream = |p: &str| (OwnedObjectPath::try_from(p).unwrap(), HashMap::from([(STREAM.to_string(), HashMap::new())]));
+        l.extend([stream("/a/fd0"), stream("/c/fd1")]);
+        let mine = |l: &Objects, n: &str| known(l, &[n.to_string()]).into_iter().map(|(p, on)| (p.to_string(), on)).collect::<Vec<_>>();
+        assert_eq!(mine(&l, "Note"), [("/d".to_string(), false)]);
+        l.extend([stream("/d/sep1/fd0")]);
+        assert_eq!(mine(&l, "Note"), [("/d".to_string(), true)]);
+        assert!(mine(&l, "").is_empty() && mine(&l, "Nobody").is_empty());
         assert_eq!(phone(all(), "").unwrap().1, "Tab");
         assert_eq!(phone(all(), "Old laptop").unwrap().1, "Old laptop");
         assert!(phone(all().into_iter().filter(|(p, _)| ["/a", "/b", "/e"].contains(&p.as_str())).collect(), "").is_none());

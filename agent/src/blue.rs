@@ -264,8 +264,17 @@ async fn switch(name: &str, on: bool) -> Result<String, String> {
     let c = crate::exec::connect(true).await.map_err(bad)?;
     let (path, name) = phone(objects(&c).await.map_err(bad)?, name)
         .ok_or("No phone is paired with this laptop over Bluetooth yet. In the app: Settings, then \"Bluetooth, for when there is no Wi-Fi\".")?;
-    let call = c.call_method(Some(BLUEZ), &path, Some(DEVICE), if on { "ConnectProfile" } else { "DisconnectProfile" }, &(SOURCE,));
-    let r = tokio::time::timeout(Duration::from_secs(15), call).await.map_err(|_| format!("{name} does not answer over Bluetooth."))?;
+    let all = async {
+        // Busy with what was asked for a moment ago.
+        for _ in 0..6 {
+            match c.call_method(Some(BLUEZ), &path, Some(DEVICE), if on { "ConnectProfile" } else { "DisconnectProfile" }, &(SOURCE,)).await {
+                Err(zbus::Error::MethodError(n, ..)) if n.ends_with(".InProgress") => sleep(Duration::from_millis(1500)).await,
+                r => return r,
+            }
+        }
+        Err(io::Error::other("Bluetooth stays busy.").into())
+    };
+    let r = tokio::time::timeout(Duration::from_secs(20), all).await.map_err(|_| format!("{name} does not answer over Bluetooth."))?;
     match r {
         Ok(_) => {}
         Err(zbus::Error::MethodError(n, ..)) if n.ends_with(".AlreadyConnected") || !on && n.ends_with(".NotConnected") => {}

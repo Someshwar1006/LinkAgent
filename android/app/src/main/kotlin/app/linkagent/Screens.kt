@@ -121,7 +121,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -180,6 +180,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.NOTICES -> NoticesPage(t, v, a)
             Page.AUTO -> AutoPage(t, v, a)
             Page.FILES -> FilesPage(v, a)
+            Page.VOICE -> { val c = androidx.compose.ui.platform.LocalContext.current; VoicePage(t, v, a, remember { Hearing(c.applicationContext) }) }
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
             // It is where it was when a page over it closes.

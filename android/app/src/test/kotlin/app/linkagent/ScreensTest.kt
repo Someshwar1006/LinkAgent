@@ -87,12 +87,21 @@ class ScreensTest {
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
         val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
-            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "long" to ::long)
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
     }
 
     private fun chat() { shoot("chat") { App(talk(), view(), none) } }
+    /** While somebody talks, before that, and with an answer. */
+    private fun voice() {
+        class Ear(val say: String, val loud: Float, val end: Boolean) : Hearing(c) {
+            override fun start() { words = say; on = !end; level.floatValue = loud; if (end) over(say) }
+        }
+        shoot("voice1") { VoicePage(talk(), view(), none, Ear("", 0f, false)) }
+        shoot("voice2") { VoicePage(talk(), view(), none, Ear("play some lofi on the", 0.9f, false)) }
+        shoot("voice3") { VoicePage(talk(), view(), none, Ear("how hot is my laptop", 0f, true)) }
+    }
     /** A picture on the laptop's desktop, and what the app makes of it. */
     private fun wall() {
         val b = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)

@@ -191,12 +191,17 @@ class MainActivity : ComponentActivity(), Acts {
 
     /** Android's own speech recognition. The words land in the box, to be checked before sending. */
     override fun speak() {
+        if (Hearing.possible(this)) {
+            if (CallReceiver.allowed(this, Manifest.permission.RECORD_AUDIO)) view.page = Page.VOICE else voiceAllowed.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
+        }
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.hint))
         try { speech.launch(i) } catch (e: ActivityNotFoundException) { toast(getString(R.string.no_speech)) }
     }
 
+    private val voiceAllowed = registerForActivityResult(RequestMultiplePermissions()) { if (it.isNotEmpty() && it.values.all { ok -> ok }) view.page = Page.VOICE else toast("Without the microphone I cannot hear you.") }
     private val speech = registerForActivityResult(StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
             view.tab = Tab.CHAT

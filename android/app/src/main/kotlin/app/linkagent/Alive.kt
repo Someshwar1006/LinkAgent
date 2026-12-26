@@ -10,6 +10,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -17,6 +20,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -25,10 +29,12 @@ import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.pow
@@ -45,10 +51,11 @@ private const val DEEP = 4
 
 /**
  * LinkAgent itself: a small world of dots that turns. It ripples while it thinks, jumps for joy when something is done, and
- * drifts apart while the laptop is away. [done] changes with each finished thing.
+ * drifts apart while the laptop is away. [done] changes with each finished thing. It swells with a [voice] from 0 to 1, and
+ * with [touch] a finger can spin it and push its dots aside.
  */
 @Composable
-fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260) {
+fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260, touch: Boolean = false, voice: () -> Float = { 0f }) {
     val t = ticks()
     val think by animateFloatAsState(if (mood == Mood.THINK) 1f else 0f, tween(500), label = "think")
     val away by animateFloatAsState(if (mood == Mood.AWAY) 1f else 0f, tween(1100, easing = FastOutSlowInEasing), label = "away")
@@ -70,18 +77,43 @@ fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260
         }
     }
     val spin = remember { floatArrayOf(0f, 0f) }
+    // How fast a finger left it turning, how loud it is right now, and how far it turned since the last tick.
+    val push = remember { floatArrayOf(0f, 0f, 0f) }
+    var finger by remember { mutableStateOf(Offset.Unspecified) }
+    var held by remember { mutableStateOf(false) }
+    val press by animateFloatAsState(if (held) 1f else 0f, spring(0.45f, 260f), label = "press")
+    val c = LocalContext.current
+    val hand = if (!touch) Modifier else Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val d = awaitFirstDown(false)
+            finger = d.position; held = true; Feel.tick(c)
+            drag(d.id) {
+                val far = it.position - finger
+                push[0] = (far.x / size.width * 26f).coerceIn(-14f, 14f)
+                push[2] += abs(far.x) + abs(far.y)
+                if (push[2] > size.width * 0.09f) { push[2] = 0f; Feel.tick(c) }
+                finger = it.position; it.consume()
+            }
+            held = false
+        }
+    }
     val accent = Ink.accent
-    Canvas(m) {
+    Canvas(m.then(hand)) {
         val now = t.value
-        spin[0] += (now - spin[1]).coerceIn(0f, 0.2f) * (0.42f + 2.4f * think); spin[1] = now
-        val radius = size.minDimension * 0.36f
+        spin[0] += (now - spin[1]).coerceIn(0f, 0.2f) * (0.42f + 2.4f * think + push[0]); spin[1] = now
+        push[0] *= 0.955f
+        // Up at once, down slowly, as the eye expects of a voice.
+        val said = voice().coerceIn(0f, 1f)
+        push[1] += (said - push[1]) * if (said > push[1]) 0.45f else 0.12f
+        val loud = push[1]
+        val radius = size.minDimension * (0.34f + 0.05f * loud)
         val (sy, cy) = sin(spin[0]) to cos(spin[0])
         val lean = 0.42f + 0.16f * sin(now * 0.5f)
         val (sl, cl) = sin(lean) to cos(lean)
         val lit = Array(HUES * DEEP) { ArrayList<Offset>() }
         for (i in 0 until dots) {
             val x = ball[i * 3]; val y = ball[i * 3 + 1]; val z = ball[i * 3 + 2]
-            val swell = 1f + 0.045f * sin(now * 1.5f + y * 3f) + 0.2f * think * sin(y * 6.5f - now * 7f) + 0.3f * joy.value * sin(i * 1.7f).let { it * it }
+            val swell = 1f + 0.045f * sin(now * 1.5f + y * 3f) + 0.2f * think * sin(y * 6.5f - now * 7f) + loud * 0.34f * sin(y * 5f + now * 9f) * sin(i * 0.9f + now * 6f) + 0.3f * joy.value * sin(i * 1.7f).let { it * it }
             // Each dot has its own way to drift.
             val far = away * (0.18f + 0.5f * ((i * 73) % 100) / 100f)
             val x1 = (x * cy + z * sy) * (swell + far)
@@ -92,7 +124,14 @@ fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260
             val near = 1f / (1.35f - 0.35f * z2.coerceIn(-1.4f, 1.4f))
             val deep = (((z2 + 1f) / 2f).coerceIn(0f, 0.999f) * DEEP).toInt()
             val hue = (((y2 + 1f) / 2f).coerceIn(0f, 0.999f) * HUES).toInt()
-            lit[hue * DEEP + deep] += Offset(center.x + x1 * near * radius, center.y + y2 * near * radius)
+            var at = Offset(center.x + x1 * near * radius, center.y + y2 * near * radius)
+            if (press > 0.01f && finger != Offset.Unspecified) {
+                val off = at - finger
+                val gap = off.getDistance().coerceAtLeast(1f)
+                val room = radius * 0.62f
+                if (gap < room) at += off / gap * ((room - gap) * 0.75f * press)
+            }
+            lit[hue * DEEP + deep] += at
         }
         val dot = radius * 2.6f / sqrt(dots.toFloat())
         for (d in 0 until DEEP) for (h in 0 until HUES) {

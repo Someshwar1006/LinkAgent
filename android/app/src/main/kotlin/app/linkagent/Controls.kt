@@ -159,10 +159,21 @@ private fun Big(x: Tile, m: Modifier) {
     }
 }
 
+/** The picture turns into a tick for a moment after it was touched. */
+@Composable
+private fun Did(n: Int, icon: String) {
+    var ok by remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(n) { if (n > 0) { ok = true; kotlinx.coroutines.delay(950); ok = false } }
+    androidx.compose.animation.AnimatedContent(ok, transitionSpec = { androidx.compose.animation.ContentTransform(androidx.compose.animation.scaleIn(spring(0.45f, 500f), 0.2f) + fadeIn(tween(90)), androidx.compose.animation.scaleOut(tween(110), 0.2f) + fadeOut(tween(110))) }, label = "did") {
+        Icon(if (it) Draw.CHECK else icon, color = if (it) Ink.good else Ink.accent)
+    }
+}
+
 /** What takes one tap and no page of its own. */
 @Composable
 private fun Quick(t: Talk, v: View, a: Acts) {
     val m = t.laptop
+    val feel = LocalContext.current
     fun say(s: String) = { a.say(s); v.tab = Tab.CHAT }
     val l = listOf(
         Triple("Lock", Draw.LOCK) { a.quietly("lock") }, Triple("Sleep", Draw.MOON, say("sleep")),
@@ -174,8 +185,8 @@ private fun Quick(t: Talk, v: View, a: Acts) {
     )
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         for (r in l.chunked(4)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((name, icon, act) in r) androidx.compose.runtime.key(icon) { var hit by remember { mutableIntStateOf(0) }; Column(Modifier.weight(1f).press(name, RoundedCornerShape(18.dp)) { hit++; act() }.padding(vertical = 4.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) {
-                Box(Modifier.size(54.dp).burst(hit).background(Ink.field, CircleShape), Alignment.Center) { Icon(icon, color = Ink.accent) }
+            for ((name, icon, act) in r) androidx.compose.runtime.key(icon) { var hit by remember { mutableIntStateOf(0) }; Column(Modifier.weight(1f).press(name, RoundedCornerShape(18.dp)) { hit++; Feel.thunk(feel); act() }.padding(vertical = 4.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) {
+                Box(Modifier.size(54.dp).burst(hit).background(Ink.field, CircleShape), Alignment.Center) { Did(hit, icon) }
                 T(name, size = 12.5f, weight = 500, color = Ink.soft, lines = 1)
             } }
         }

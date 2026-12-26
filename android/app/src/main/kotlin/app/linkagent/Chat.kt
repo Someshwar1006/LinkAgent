@@ -107,7 +107,7 @@ fun ChatPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
     LaunchedEffect(list.isScrollInProgress) { if (moved && !list.isScrollInProgress) { moved = false; end = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 200 } }
     LaunchedEffect(v.back) { list.scrollToItem(0); end = true }
     LaunchedEffect(last?.id, last?.text, last?.state, last?.steps, typing) { if (last?.me == true) end = true; if (end) list.animateScrollToItem(0) }
-    Top(t, v, typing || lines.size > 4)
+    Top(t, v, a, typing || lines.size > 4)
     Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(Modifier.fillMaxSize(), list, reverseLayout = true, contentPadding = PaddingValues(20.dp, 26.dp, 20.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.Bottom)) {
             items(lines.asReversed(), { it.id }) { l -> Box(Modifier.fillMaxWidth().animateItem()) { Arrive(l) { Bubble(l, t, v, a) } } }
@@ -115,7 +115,7 @@ fun ChatPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
         // What scrolls up fades away below the head.
         Box(Modifier.fillMaxWidth().height(26.dp).background(Brush.verticalGradient(0f to Ink.back, 1f to Ink.back.copy(alpha = 0f))))
         if (lines.isEmpty()) Column(Modifier.align(Alignment.Center).padding(horizontal = 32.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-            if (!typing) Core(Modifier.size(230.dp), if (t.here) Mood.IDLE else Mood.AWAY, dots = 340)
+            if (!typing) Core(Modifier.size(230.dp), if (t.here) Mood.IDLE else Mood.AWAY, dots = 340, touch = true)
             T("Just say it your way", size = 22f, weight = 650, align = TextAlign.Center)
             T("Typos are fine. It also shows on the laptop.", color = Ink.dim, align = TextAlign.Center)
         }
@@ -144,7 +144,7 @@ fun ChatPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
 
 /** The laptop's name and how it is, over its own landscape. Two lines tall, or one while there is a lot to read. */
 @Composable
-private fun Top(t: Talk, v: View, tight: Boolean) {
+private fun Top(t: Talk, v: View, a: Acts, tight: Boolean) {
     val more by animateFloatAsState(if (tight) 0f else 1f, androidx.compose.animation.core.spring(0.85f, 300f), label = "top")
     val (s, c) = wayText(t)
     val m = t.laptop
@@ -162,7 +162,15 @@ private fun Top(t: Talk, v: View, tight: Boolean) {
             // It thinks along, is glad about what is done, and falls apart while the laptop is away.
             val last = t.lines.lastOrNull()
             val busy = last != null && (last.state == "working" || last.me && last.state == "sending")
-            Core(Modifier.padding(end = 10.dp).size(44.dp + 16.dp * more), if (!t.here) Mood.AWAY else if (busy) Mood.THINK else Mood.IDLE, t.lines.lastOrNull { !it.me && it.state == "done" }?.id, 130)
+            val feel = androidx.compose.ui.platform.LocalContext.current
+            val news = t.lines.lastOrNull { !it.me && (it.state == "done" || it.state == "failed") }
+            val seen = remember { arrayOf(news?.id, t.here) }
+            LaunchedEffect(news?.id, t.here) {
+                if (seen[0] != news?.id && news != null && fresh(news)) { if (news.state == "failed") Feel.fail(feel) else Feel.done(feel) }
+                else if (seen[1] == false && t.here) Feel.thunk(feel)
+                seen[0] = news?.id; seen[1] = t.here
+            }
+            Core(Modifier.padding(end = 10.dp).size(44.dp + 16.dp * more).press("Talk to it", CircleShape) { a.speak() }, if (!t.here) Mood.AWAY else if (busy) Mood.THINK else Mood.IDLE, t.lines.lastOrNull { !it.me && it.state == "done" }?.id, 130)
             Column(Modifier.weight(1f).press("Connection", RoundedCornerShape(12.dp)) { v.tab = Tab.LINK }.padding(vertical = 2.dp)) {
                 T(m.name.ifEmpty { v.name.ifEmpty { "My laptop" } }, Modifier.semantics { heading() }, size = 18f + 5f * more, weight = 650, lines = 1)
                 Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -341,12 +349,12 @@ private fun Chips(t: Talk, a: Acts) = Row(Modifier.fillMaxWidth().horizontalScro
 @Composable
 private fun Writer(v: View, a: Acts) {
     val focus = remember { FocusRequester() }
-    val touch = LocalHapticFeedback.current
+    val feel = androidx.compose.ui.platform.LocalContext.current
     var sent by remember { mutableStateOf(0) }
     LaunchedEffect(v.type) { if (v.type) { runCatching { focus.requestFocus() }; v.type = false } }
     val send = {
         val text = v.draft.text.trim()
-        if (text.isNotEmpty()) { sent++; touch.performHapticFeedback(HapticFeedbackType.Confirm); v.draft = TextFieldValue(); a.say(text) }
+        if (text.isNotEmpty()) { sent++; Feel.thunk(feel); v.draft = TextFieldValue(); a.say(text) }
     }
     Row(Modifier.fillMaxWidth().imePadding().padding(16.dp, 0.dp, 16.dp, 10.dp).background(Ink.field, RoundedCornerShape(28.dp)).padding(4.dp), verticalAlignment = Alignment.Bottom) {
         Round(Draw.PLUS, "Add", back = Color.Transparent, ink = Ink.soft) { a.add() }

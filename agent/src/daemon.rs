@@ -3718,7 +3718,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
             }
             _ = tokio::time::sleep(Duration::from_secs(glow)) => {}
             _ = tokio::time::sleep_until(watch), if alerts => {
-                p.lights.hot = crate::alerts::hottest(std::path::Path::new("/sys")).is_some_and(|t| t >= if p.lights.hot { 85_000 } else { 95_000 });
+                p.lights.heat(crate::alerts::hottest(std::path::Path::new("/sys")));
                 watch = tokio::time::Instant::now() + ALERTS;
                 if on_mains() {
                     p.mains = Some(Instant::now());
@@ -3922,7 +3922,6 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         l.paper = p.laptop.paper.clone();
                         l.quiet = p.laptop.quiet;
                         l.lights = p.laptop.lights.clone();
-                        p.lights.hot = l.vitals.as_ref().and_then(|v| v.cpu).is_some_and(|t| t >= if p.lights.hot { 85 } else { 95 });
                         if l != p.laptop {
                             p.laptop = l;
                             p.laptop_rev = p.chat.touch();

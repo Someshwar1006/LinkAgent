@@ -189,7 +189,12 @@ class ScreensTest {
         Share.toPhone = true; shoot("sound2") { App(talk(), view().also { it.page = Page.SOUND }, none) }; Share.toPhone = false
         Share.toLaptop = true; shoot("sound3") { App(talk(), view().also { it.page = Page.SOUND }, none) }; Share.toLaptop = false
     }
-    private fun pairing() { shoot("pairing") { App(talk(), view().also { it.paired = false }, none) } }
+    private fun pairing() {
+        for (x in Act.entries) shoot("hello-${x.ordinal}") {
+            WelcomePage(view().also { it.paired = false; it.name = if (x < Act.JOINED) "" else "My laptop"; it.steps = listOf(Step.AWAKE, Step.NOTES, Step.SPOT, Step.BLUE, Step.TEXT) }, none, x)
+        }
+        shoot("hello-bad") { WelcomePage(view().also { it.paired = false; it.name = ""; it.pairing = "The laptop did not answer. Check that both are on the same Wi-Fi."; it.pairBad = true }, none, Act.CODE) }
+    }
 
     private fun question() {
         shoot("question") {

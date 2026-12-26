@@ -281,6 +281,8 @@ pub struct Lights {
     pub find: Option<(Vec<usize>, i64)>,
     pub call: bool,
     pub hot: bool,
+    /// Looks in a row that found it too hot, or cool again.
+    looks: u8,
     pub bar: Option<Bar>,
     pub done: Option<(bool, i64)>,
     pub ping: Option<(Rgb, i64)>,
@@ -329,6 +331,15 @@ impl Lights {
         self.night = n;
         let b = serde_json::to_vec(&n).unwrap_or_default();
         crate::paths::replace(&root.join("data/night.json"), &b).map_err(|e| format!("Could not save that: {e}"))
+    }
+
+    /// One look at the processor, every two minutes. A build heats it for a moment, which is no reason to say anything.
+    pub fn heat(&mut self, now: Option<i64>) {
+        let other = now.is_some_and(|t| if self.hot { t < 85_000 } else { t >= 95_000 });
+        self.looks = if other { self.looks + 1 } else { 0 };
+        if self.looks >= 4 {
+            (self.hot, self.looks) = (!self.hot, 0);
+        }
     }
 
     /// The user is here and has looked.
@@ -477,6 +488,21 @@ mod tests {
         l.call = true;
         l.out = true;
         assert_eq!(l.cover(0, 0, &all), Cover::Dark, "dark means dark, even for a call");
+    }
+
+    #[test]
+    fn heat_has_to_last() {
+        let mut l = Lights::default();
+        for t in [98_000, 97_000, 96_000, 70_000, 98_000, 98_000, 98_000] {
+            l.heat(Some(t));
+            assert!(!l.hot);
+        }
+        l.heat(Some(99_000));
+        assert!(l.hot);
+        for _ in 0..3 { l.heat(Some(60_000)); }
+        assert!(l.hot, "nor does it flicker on the way down");
+        l.heat(Some(60_000));
+        assert!(!l.hot);
     }
 
     #[test]

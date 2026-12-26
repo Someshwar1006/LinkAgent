@@ -271,14 +271,20 @@ class MainActivity : ComponentActivity(), Acts {
         later({ laptop.pair(code, name) }) { error ->
             if (error != null) { view.pairing = error; view.pairBad = true; return@later }
             view.pairing = ""
-            view.paired = true
-            view.page = Page.MAIN
             LinkService.look(this)
             refresh()
-            // Needed from Android 13 on, for progress and late answers.
-            if (Build.VERSION.SDK_INT >= 33) allow.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-            check()
+            view.page = Page.MAIN
+            view.welcome = true
+            view.paired = true
         }
+    }
+
+    override fun begin() {
+        view.tab = Tab.CHAT
+        view.welcome = false
+        // Needed from Android 13 on, for progress and late answers.
+        if (Build.VERSION.SDK_INT >= 33) allow.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        check()
     }
 
     // ---- Files and clipboard
@@ -420,7 +426,7 @@ class MainActivity : ComponentActivity(), Acts {
 
     /** Without these the connection breaks or nothing is heard of the laptop, so they do not wait to be found. */
     private fun urge() {
-        if (view.locked || view.asks.isNotEmpty() || !view.paired) return
+        if (view.locked || view.asks.isNotEmpty() || !view.paired || view.welcome) return
         val s = view.steps.firstOrNull { it.due(this) } ?: return
         ask(Ask(s.title, s.why, listOf((if (s == Step.AWAKE) "Go on" else getString(R.string.open_settings)) to { step(s) }), no = "Later"))
     }

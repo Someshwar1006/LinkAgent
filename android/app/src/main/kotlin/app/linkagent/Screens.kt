@@ -105,6 +105,8 @@ interface Acts {
     fun mic() {}
     fun share(on: Boolean) {}
     fun step(s: Step) {}
+    /** The welcome is over. */
+    fun begin() {}
     /** What is in a folder of the laptop, or what is wrong. */
     fun folder(path: String, then: (Shelf?, String) -> Unit) {}
     fun getFolder(s: Shelf) {}
@@ -142,6 +144,8 @@ class View {
     var pairing by mutableStateOf("")
     var pairBad by mutableStateOf(false)
     var paired by mutableStateOf(false)
+    /** Just paired: the welcome goes on until everything is switched on. */
+    var welcome by mutableStateOf(false)
     var name by mutableStateOf("")
     var switches by mutableStateOf<Map<More, Boolean>>(emptyMap())
     var locked by mutableStateOf(false)
@@ -173,7 +177,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
     awaitEachGesture { val d = awaitFirstDown(false, androidx.compose.ui.input.pointer.PointerEventPass.Initial); v.spot = androidx.compose.ui.graphics.TransformOrigin(d.position.x / size.width, d.position.y / size.height) }
 }) {
     val main = rememberSaveableStateHolder()
-    AnimatedContent(if (v.locked) null else if (!v.paired) Page.PAIR else v.page, transitionSpec = {
+    AnimatedContent(if (v.locked) null else if (!v.paired || v.welcome) Page.PAIR else v.page, transitionSpec = {
         // Pages grow out of what was touched, and go back into it.
         val back = targetState == Page.MAIN
         val move = androidx.compose.animation.core.spring<Float>(0.86f, 300f)
@@ -183,7 +187,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
     }, label = "page") { p ->
         when (p) {
             null -> Locked(a)
-            Page.PAIR -> PairPage(v, a)
+            Page.PAIR -> WelcomePage(v, a)
             Page.SETTINGS -> SettingsPage(v, a)
             Page.SOUND -> SoundPage(t, v, a)
             Page.SCREEN -> ScreenPage(v, a)
@@ -202,7 +206,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.MAIN -> main.SaveableStateProvider("main") { Main(t, v, a) }
         }
     }
-    BackHandler(v.film != null || v.full != null || v.asks.isNotEmpty() || (v.paired && (v.page != Page.MAIN || v.tab != Tab.CHAT))) {
+    BackHandler(v.film != null || v.full != null || v.asks.isNotEmpty() || (v.paired && !v.welcome && (v.page != Page.MAIN || v.tab != Tab.CHAT))) {
         when {
             v.film != null -> v.film = null
             v.full != null -> v.full = null
@@ -556,22 +560,6 @@ private fun SettingsPage(v: View, a: Acts) = Column(Modifier.fillMaxSize().verti
     Option(Draw.LAPTOP, "Pair another laptop") { a.more(More.PAIR) }
     Option(Draw.CHAT, "Clear the conversation on this phone") { a.more(More.CLEAR) }
     Option(Draw.CLOSE, "Forget this laptop", bad = true) { a.more(More.FORGET) }
-}
-
-@Composable
-private fun PairPage(v: View, a: Acts) = Box(Modifier.fillMaxSize()) {
-    Landscape(R.drawable.scene_tall, Modifier.fillMaxSize())
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.42f to Color(0x550B0D18), 0.62f to Color(0xF20B0D18), 1f to Ink.back)))
-    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(24.dp, 0.dp, 24.dp, 20.dp), Arrangement.spacedBy(16.dp)) {
-        T("Your laptop, in your pocket", Modifier.semantics { heading() }, size = 32f, weight = 650)
-        T("On the laptop, run ./linkagent pair in the LinkAgent folder. Then scan the code it shows. Both have to be on the same Wi-Fi for this.", color = Ink.soft)
-        if (v.pairing.isNotEmpty()) T(v.pairing, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = if (v.pairBad) Ink.bad else Ink.accent, weight = 500)
-        Btn("Scan the code", Modifier.fillMaxWidth(), Kind.STRONG, height = 56.dp) { a.scan() }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Btn("Type it instead", Modifier.weight(1f), height = 52.dp) { a.paste() }
-            if (v.name.isNotEmpty()) Btn("Keep ${v.name}", Modifier.weight(1f), height = 52.dp) { v.paired = true; v.page = Page.MAIN }
-        }
-    }
 }
 
 @Composable

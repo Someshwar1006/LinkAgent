@@ -66,6 +66,21 @@ const BUILDS: &[(&str, &str)] = &[
 ];
 
 /// The name of a script that is some work with an end: it has such a word in it, or the one that was asked about.
+/// Where the script stands in "python -W ignore render.py", or the module after "-m". Not for "-c", where a whole program stands in
+/// place of a name.
+pub fn script_at(args: &[String]) -> Option<usize> {
+    let mut i = 1;
+    loop {
+        match args.get(i)?.as_str() {
+            "-m" => return args.get(i + 1).map(|_| i + 1),
+            "-c" | "-e" => return None,
+            "-W" | "-X" => i += 2,
+            a if a.starts_with('-') => i += 1,
+            _ => return Some(i),
+        }
+    }
+}
+
 fn script(args: &[String], asked: &str) -> Option<String> {
     const WORK: [&str; 12] = ["build", "compile", "render", "train", "test", "deploy", "export", "convert", "encode", "backup", "finetune", "benchmark"];
     let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
@@ -73,8 +88,7 @@ fn script(args: &[String], asked: &str) -> Option<String> {
     if !["bash", "sh", "zsh", "python", "node", "bun", "deno", "perl", "ruby"].contains(&runs.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')) {
         return None;
     }
-    // Not "-c", where a whole program stands in place of a name.
-    let at = args.iter().skip(1).position(|a| !a.starts_with('-') || a == "-c")? + 1;
+    let at = script_at(args)?;
     let name = base(&args[at]);
     let (low, module) = (name.to_lowercase(), args[at - 1] == "-m");
     let file = module || [".sh", ".py", ".js", ".ts", ".mjs", ".pl", ".rb"].iter().any(|e| low.ends_with(e));
@@ -210,6 +224,8 @@ mod tests {
         assert_eq!(s("/bin/bash tools/build-app.sh", "build").as_deref(), Some("build-app.sh"));
         assert_eq!(s("python3.12 -u /home/a/video/render_scene.py --all", "build").as_deref(), Some("render_scene.py"));
         assert_eq!(s("python -m pick.voices", "").as_deref(), None);
+        assert_eq!(s("env/bin/python -W ignore -m stock.render --fast", "").as_deref(), Some("stock.render"));
+        assert_eq!(s("python -W ignore /x/films/render.py", "render").as_deref(), Some("render.py"));
         assert_eq!(s("python3 /x/voice/dubbing.py", "dubbing").as_deref(), Some("dubbing.py"));
         assert!(s("bash -c build_it", "build").is_none() && s("/usr/bin/chrome build.sh", "build").is_none() && s("bash", "").is_none() && s("zsh -l", "").is_none());
     }

@@ -270,13 +270,36 @@ pub fn escape(s: &str) -> String {
     out
 }
 
-/// The address of a page that was called by its name, or that was written out.
+/// Where something is to be played: "dark on netflix" is what Netflix finds for "dark".
+pub fn stage(name: &str) -> Option<(&'static str, String)> {
+    const PLACES: &[(&str, &str, &str)] = &[
+        ("youtube music", "YouTube Music", "https://music.youtube.com/search?q="),
+        ("yt music", "YouTube Music", "https://music.youtube.com/search?q="),
+        ("apple music", "Apple Music", "https://music.apple.com/search?term="),
+        ("youtube", "YouTube", "https://www.youtube.com/results?search_query="),
+        ("yt", "YouTube", "https://www.youtube.com/results?search_query="),
+        ("netflix", "Netflix", "https://www.netflix.com/search?q="),
+        ("prime video", "Prime Video", "https://www.primevideo.com/search/?phrase="),
+        ("prime", "Prime Video", "https://www.primevideo.com/search/?phrase="),
+        ("twitch", "Twitch", "https://www.twitch.tv/search?term="),
+        ("soundcloud", "SoundCloud", "https://soundcloud.com/search?q="),
+    ];
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let low = name.to_lowercase();
+    PLACES.iter().find_map(|(key, shown, url)| {
+        let n = key.split(' ').count() + 1;
+        let fits = words.len() > n && low.ends_with(&format!(" on {key}"));
+        fits.then(|| (*shown, format!("{url}{}", escape(&words[..words.len() - n].join(" ")))))
+    })
+}
+
 /// The page of a well-known service.
 pub fn known(name: &str) -> Option<&'static str> {
     let low = name.to_lowercase();
     SITES.iter().find(|s| s.0 == low).map(|s| s.1)
 }
 
+/// The address of a page that was called by its name, or that was written out.
 pub fn site(name: &str) -> Option<String> {
     let low = name.to_lowercase();
     if let Some(s) = known(name) {
@@ -363,6 +386,9 @@ fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
             let name = raw.get(from..end)?.join(" ").trim_matches(['.', '!', '?']).to_string();
             (!name.is_empty() && !["everything", "all", "it", "this", "that"].contains(&name.to_lowercase().as_str())).then(|| Intent::Do(Action::Close(name)))
         }
+        ["play", "my" | "the", ..] if (3..=9).contains(&t.len()) && t.iter().any(|w| matches!(*w, "playlist" | "album" | "mix" | "mixtape" | "soundtrack" | "podcast" | "radio")) => act(Action::Play(raw[1..].join(" ").trim_matches(['"', '.', '!', ' ']).to_string())),
+        // "play the weeknd", and not "play the game".
+        ["play", "the", w, ..] if t.len() <= 8 && !t[2..].iter().any(|w| crate::messy::known_word(w) && !matches!(*w, "best" | "of" | "and" | "a" | "in")) && w.len() > 2 => act(Action::Play(raw[1..].join(" ").trim_matches(['"', '.', '!', ' ']).to_string())),
         ["play", w, ..] if t.len() <= 10 && !matches!(*w, "music" | "song" | "songs" | "video" | "it" | "again" | "next" | "previous" | "something" | "anything" | "pause" | "the" | "my" | "last" | "sound" | "phone" | "some" | "this" | "that" | "on" | "now" | "spotify" | "youtube") => {
             let n = t.len();
             let end = if n > 3 && t[n - 2] == "on" && matches!(t[n - 1], "spotify" | "steam" | "laptop") { n - 2 } else { n };
@@ -413,6 +439,13 @@ pub(crate) fn read(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Intent> {
 #[cfg(test)]
 mod tests {
     use crate::intent::{understand, Intent};
+
+    #[test]
+    fn where_it_is_played() {
+        assert_eq!(super::stage("Dark on Netflix"), Some(("Netflix", "https://www.netflix.com/search?q=Dark".into())));
+        assert_eq!(super::stage("lo fi on youtube music").map(|s| s.1), Some("https://music.youtube.com/search?q=lo+fi".into()));
+        assert!(super::stage("dancing on ice").is_none() && super::stage("on netflix").is_none());
+    }
 
     #[test]
     fn everyday() {

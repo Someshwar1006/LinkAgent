@@ -98,3 +98,56 @@ AI: tell me a joke | write a poem about rain | why is the sky blue | the weather
 Media(Play): put on some music | play some music | play something
 Play("lofi"): play some lofi
 Play("jazz"): put on some jazz
+# Said in other ways (core/src/ways.txt)
+Spot(Some(true)): start my hotspot | use my phones internet | share my phone's connection | tether my phone
+Spot(Some(false)): stop using my phone's data | end the hotspot
+Media(Play): start some music | start playing again | turn the music back on | hit play
+Media(Next): play another one | play a different track | i dont like this song | skip this
+Media(Previous): play the last song again
+Media(Now): who sings this | what track is this
+Play("lofi: start lofi beats
+Play("daft punk on YouTube"|Play("daft punk on youtube"|Web(: start daft punk on youtube
+Play("my workout playlist"): play my workout playlist
+Play("dark on netflix"|Play("dark on Netflix"): play dark on netflix
+Plan([Find|Find(Query: find the recipe file
+Play("the weeknd"): play the weeknd | play me the weeknd | i want to listen to the weeknd
+Job(Resume: start the download again | keep downloading
+Dial("arjun"): start a call to arjun | give arjun a call | i want to talk to arjun | get arjun on the phone | call up arjun
+Call("neha", false): call neha i will speak on the phone | ring neha on my phone
+Call("neha", true): call neha with the laptop mic | ring neha on here
+Plan([Find: open the budget file | open the spreadsheet i just got | open the pictures i just downloaded | open the file called notes | send john my budget file
+Plan([Find: find the latest pdf on my phone send it to the laptop and open it
+Ping("dinner is ready": send me a notification saying dinner is ready | ping me with dinner is ready | alert the other device saying dinner is ready
+Text("deepak", "the meeting is at 5"): send the meeting is at 5 to deepak | let deepak know that the meeting is at 5
+Text("plumber", "ok"): text the plumber and say ok
+Sms("ben", "thanks"): text ben thanks as an sms
+Mute(Some(true)): kill the sound | silence the speakers | turn the speakers off | no sound
+VolumeSet(140): bring the volume up to 140 | crank the sound to 140
+VolumeStep(10): i can't hear anything | its too quiet | way louder | more volume
+VolumeStep(-10): my ears hurt | its too loud
+BrightnessSet(29): put the display to 29% | bright 29
+BrightnessStep(: my eyes are hurting | i cant see anything on the screen | dim it
+Glow(Outer: put my external screen brightness to 47 | the second screen is too bright
+Vital(Busy): it is hanging | everything is slow | what is hogging my cpu
+Program("WhatsApp": whatsapp is too low | whatsapp volume 100% | set whatsapp volume to 30
+Program("YouTube": youtube is too quiet | i can't hear youtube | shut up youtube
+CancelAlarm(: forget the alarm | i dont need the alarm anymore | clear all alarms
+CancelReminder("call mom"): forget the reminder to call mom | no need for the reminder to call mom
+After(None): cancel the timer for the shutdown | do not sleep | leave it on
+Remind: tell me this evening to charge my phone | tell me at 6 pm to call mom | i have to call mom at 6 pm remind me | make a reminder for me to call mom at 6
+Web("https://www.youtube.com/results: search cats on yt | look up cats on youtube for me
+Web("https://www.google.com/search: search cats online | search nearest pharmacy
+Folder(: show me the music folder | show everything in documents
+Phone(Unmute|Phone(Mute(false|Phone(Mute(Some(false: unsilence my phone | take my phone off silent | make my phone ring again
+Net(: what wifi am i on | what network am i connected to
+Look(: read unread messages | has anyone called me | check my whatsapp | whats new on whatsapp | did amma answer | has vikram written
+Close("slack"): i dont need slack anymore | get rid of slack | im done with slack | force quit slack
+Hush: ok im up | i found my phone | turn off the ringing | im awake
+Phone(Snooze: 5 more mins | snooze for 10 mins | wake me again in 10 min
+Quiet(: no notifications for 20 min | i need to focus | i want quiet for 30 minutes
+Undo: revert that | put it back | that was wrong undo it
+Work(: any news from claude | did the tests work | hows the render going
+Battery: is my laptop plugged in | how full is the battery
+Power(Shutdown): im done for today turn it off | shut everything down
+Power(Restart): turn it off and on again
+AI: what a day | summarise the pdf | write a poem about the sea | tell me a story

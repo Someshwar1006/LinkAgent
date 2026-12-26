@@ -4,6 +4,10 @@
 One thread sleeps until the local socket, a timer or D-Bus wakes it. Only the look at battery, disk and heat repeats.
 
 - `intent.rs`, `timeparse.rs`: text to action. Phrases such as "lock" must match as a whole, so extra words never trigger an action by accident.
+- `ways.rs` and `ways.txt`: about 500 other ways to say what `intent.rs` knows, one pattern each: "let neha know that ...",
+  "i cant see anything on the screen", "turn it off and on again". A sentence has to fit a pattern as a whole. Those that
+  `intent.rs` would take for something else ("start my hotspot") are asked first, the others only if it does not know the
+  sentence. Its test spells out every pattern, about 1,700 sentences, and checks that each leads where it says.
 - `messy.rs`: only for sentences that `intent.rs` does not know. Each word is put right towards the words that commands are made
   of; a swapped letter or a slip to the next key counts less than a wrong letter. About 700 ordinary words are never changed,
   so "clock" does not become "lock". The result must again be a whole command. If it cannot be put right again, the agent asks.

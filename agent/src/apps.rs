@@ -141,7 +141,6 @@ pub fn installed() -> Vec<App> {
     apps
 }
 
-/// Everything installed, and Lutris only if nothing else matches, because asking it is slow.
 /// How people call some apps.
 fn nickname(query: &str) -> Option<&'static str> {
     Some(match query.to_lowercase().as_str() {
@@ -156,9 +155,22 @@ fn nickname(query: &str) -> Option<&'static str> {
     })
 }
 
+/// The same without holding up everything else, as the games may lie on a slow drive.
+pub async fn all() -> Vec<App> {
+    tokio::task::spawn_blocking(installed).await.unwrap_or_default()
+}
+
+/// Tells the parser what can be opened, so that "i am done with blender" is understood.
+pub fn teach(l: &[App]) {
+    linkagent_core::programs::installed(l.iter().map(|a| a.name.clone()));
+}
+
+/// Everything installed, and Lutris only if nothing else matches, because asking it is slow.
 pub async fn look_up(query: &str) -> Found {
     let query = nickname(query).unwrap_or(query);
-    match find(query, &installed()) {
+    let all = all().await;
+    teach(&all);
+    match find(query, &all) {
         Found::None => find(query, &crate::games::lutris().await),
         f => f,
     }
@@ -167,7 +179,7 @@ pub async fn look_up(query: &str) -> Found {
 /// The installed app or game with exactly this name.
 pub async fn named(name: &str) -> Option<App> {
     let same = |l: Vec<App>| l.into_iter().find(|a| a.name == name);
-    match same(installed()) {
+    match same(all().await) {
         None => same(crate::games::lutris().await),
         a => a,
     }

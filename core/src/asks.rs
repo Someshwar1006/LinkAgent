@@ -135,9 +135,11 @@ fn vital(t: &[&str]) -> Option<Vital> {
 }
 
 /// How far a build or another program's work is: "whats the status of the build", "is claude done", "my agents"
+/// What people wait for.
+pub(crate) const BUILD: &[&str] = &["build", "builds", "compile", "compiling", "compilation", "tests", "test", "render", "rendering", "training", "script", "job", "jobs", "gradle", "cargo", "task", "tasks", "project", "process", "backup", "backups", "export", "upload", "encoding", "conversion"];
+
 fn work(t: &[&str]) -> Option<String> {
     const AGENT: &[&str] = &["claude", "claude's", "claudes", "agent", "agents", "agent's", "codex"];
-    const BUILD: &[&str] = &["build", "builds", "compile", "compiling", "compilation", "tests", "test", "render", "rendering", "training", "script", "job", "jobs", "gradle", "cargo", "task", "tasks", "project", "process", "backup", "backups", "export", "upload", "encoding", "conversion"];
     const ASK: &[&str] = &["status", "doing", "done", "finished", "ready", "going", "progress", "far", "working", "running", "complete", "completed", "up", "happening", "update", "updates", "still", "over", "long", "passed", "failed", "fail", "pass", "did", "has", "when", "will", "be", "finish", "building", "coming", "along", "stuck", "waiting", "need", "needs", "which", "code", "cli", "other", "sessions", "session", "background", "or", "not", "yet", "app"];
     let (agent, build) = (any(t, AGENT), any(t, BUILD));
     if !agent && !build || !only(t, &[SMALL, AGENT, BUILD, ASK, &["laptop", "pc"]]) {
@@ -154,12 +156,19 @@ fn work(t: &[&str]) -> Option<String> {
 }
 
 /// The last digit of what they are called when only one is meant.
+const MAIL: &[&str] = &["mail", "mails", "gmail", "email", "emails", "outlook", "inbox"];
+
+const APPS: &[(&str, &[&str])] = &[
+    ("whatsapp", &["whatsapp", "wa"]), ("instagram", &["instagram", "insta", "ig"]), ("telegram", &["telegram", "tg"]), ("discord", &["discord"]), ("slack", &["slack"]), ("teams", &["teams"]),
+    ("snapchat", &["snapchat", "snap"]), ("facebook", &["facebook", "fb"]), ("messenger", &["messenger"]), ("signal", &["signal"]), ("linkedin", &["linkedin"]), ("x", &["twitter"]), ("reddit", &["reddit"]),
+];
+
+/// The name of an app that brings messages.
+pub(crate) fn chat(w: &str) -> bool {
+    MAIL.contains(&w) || APPS.iter().any(|a| a.1.contains(&w))
+}
+
 fn mail(t: &[&str]) -> Option<Look> {
-    const MAIL: &[&str] = &["mail", "mails", "gmail", "email", "emails", "outlook", "inbox"];
-    const APPS: &[(&str, &[&str])] = &[
-        ("whatsapp", &["whatsapp", "wa"]), ("instagram", &["instagram", "insta", "ig"]), ("telegram", &["telegram", "tg"]), ("discord", &["discord"]), ("slack", &["slack"]), ("teams", &["teams"]),
-        ("snapchat", &["snapchat", "snap"]), ("facebook", &["facebook", "fb"]), ("messenger", &["messenger"]), ("signal", &["signal"]), ("linkedin", &["linkedin"]), ("x", &["twitter"]), ("reddit", &["reddit"]),
-    ];
     const NOTE: &[&str] = &["notification", "notifications", "notif", "notifs", "messages", "message", "msgs", "msg", "texts", "chats", "dms", "dm", "alerts"];
     const NEW: &[&str] = &["new", "unread", "latest", "recent", "last", "today", "today's", "read", "see", "get", "got", "did", "from", "phone", "phone's", "open", "anything", "something", "important", "came"];
     if any(t, MAIL) && only(t, &[SMALL, MAIL, NOTE, NEW]) && !matches!(t, ["open", _] | ["open", "my" | "the", _]) {
@@ -359,8 +368,10 @@ fn ping(raw: &[&str], t: &[&str]) -> Option<Action> {
 const QUOTES: [char; 6] = ['"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}'];
 
 /// "what files do i have in my downloads", "show files in documents"
+pub(crate) const FOLDERS: &[&str] = &["downloads", "documents", "desktop", "pictures", "music", "videos", "home", "download"];
+
 fn folder(t: &[&str]) -> Option<String> {
-    const NAMES: &[&str] = &["downloads", "documents", "desktop", "pictures", "music", "videos", "home", "download"];
+    const NAMES: &[&str] = FOLDERS;
     let name = t.iter().find(|w| NAMES.contains(w))?;
     let files = any(t, &["files", "file", "folder", "inside", "content", "contents", "in"]);
     let asks = any(t, &["what", "what's", "whats", "list", "show", "which", "see", "check"]);

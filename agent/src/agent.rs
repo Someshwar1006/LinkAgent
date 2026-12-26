@@ -503,6 +503,11 @@ impl Agent {
             i => i,
         };
         let res = match intent {
+            // An AI says how it is called, without one there is a page for it.
+            Intent::Do(Action::Web(page)) if page.contains("q=translate+") && self.ai.ready() => match self.ask_ai(&input, source, &now).await {
+                Err(_) => self.typed(Action::Web(page), &input, source, &now).await,
+                r => r,
+            },
             Intent::Do(a) => self.typed(a, &input, source, &now).await,
             Intent::Maybe(say, a) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
             Intent::Ask(q) => Err(q),
@@ -1045,6 +1050,10 @@ impl Agent {
     async fn play(&self, name: String) -> Result<Outcome, String> {
         if let Some(what) = (name == "liked songs").then_some("").or(name.strip_suffix(" on spotify")) {
             return self.exec.spotify(what).await.map(Outcome::Done);
+        }
+        if let Some((place, url)) = linkagent_core::daily::stage(&name) {
+            self.exec.visit(place, &url)?;
+            return Ok(Outcome::Done(format!("Here is what {place} has for it.")));
         }
         match apps::look_up(&name).await {
             Found::One(app) if name_score(&name, &app.name) >= 85.0 => return self.exec.open(&app).map(Outcome::Done),

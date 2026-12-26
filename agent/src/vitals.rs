@@ -138,8 +138,9 @@ fn title(short: &str, exe: Option<String>, line: &str) -> String {
     let file = |p: &str| p.trim_end_matches(" (deleted)").rsplit('/').next().unwrap_or(p).to_string();
     let name = exe.map_or_else(|| short.to_string(), |e| file(&e));
     let runs = ["python", "node", "bash", "zsh", "sh", "perl", "ruby", "bun", "deno"].iter().any(|x| name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.') == *x);
-    match line.split('\0').skip(1).find(|a| !a.is_empty() && !a.starts_with('-')) {
-        Some(script) if runs => file(script).chars().take(40).collect(),
+    let args: Vec<String> = line.split('\0').filter(|a| !a.is_empty()).map(String::from).collect();
+    match crate::works::script_at(&args) {
+        Some(i) if runs => file(&args[i]).chars().take(40).collect(),
         _ => name,
     }
 }

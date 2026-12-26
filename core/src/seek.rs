@@ -254,7 +254,7 @@ fn whole_month(today: Date, m: i8) -> Option<(Date, Date)> {
 const SMALL: &[&str] = &[
     "the", "my", "a", "an", "that", "i", "saved", "got", "made", "took", "have", "had", "from", "on", "in", "of", "at", "file", "files", "named", "called", "with", "name", "me",
     "please", "for", "to", "all", "any", "is", "are", "was", "were", "which", "where", "it", "ones", "one", "here", "there", "this", "some", "put", "received", "created",
-    "edited", "changed", "worked", "somewhere", "about", "and", "just", "recently", "new", "added", "by", "stored", "sent", "we", "you", "can", "up", "out", "so", "or", "its", "it's", "thing", "things", "stuff", "do", "does", "havve", "hav", "did",
+    "edited", "changed", "worked", "somewhere", "about", "and", "just", "recently", "new", "added", "by", "stored", "sent", "make", "takes", "space", "we", "you", "can", "up", "out", "so", "or", "its", "it's", "thing", "things", "stuff", "do", "does", "havve", "hav", "did",
 ];
 
 /// Reads the words that describe a file. `strong` tells whether they clearly mean one: a kind, a day, "file", the downloads.

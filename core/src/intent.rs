@@ -339,10 +339,21 @@ fn told(input: &str) -> Option<&str> {
 
 /// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
 pub fn understand(input: &str, now: &Zoned) -> Intent {
+    use crate::ways::{read, When};
+    if let Some(i) = read(input, now, When::Before) {
+        return i;
+    }
     if let Some(l) = crate::plan::read(input, now) {
         return Intent::Do(Action::Plan(l));
     }
-    let strict = parse(input, now);
+    let strict = match strict(input, now) {
+        i @ Intent::Do(_) => i,
+        i => match read(input, now, When::After) {
+            Some(Intent::Unknown) => return Intent::Unknown,
+            Some(w) => w,
+            None => i,
+        },
+    };
     // "tell me the battery" is "battery".
     if let (Intent::Unknown, Some(rest)) = (&strict, told(input)) {
         let i = understand(rest, now);
@@ -364,12 +375,30 @@ pub fn understand(input: &str, now: &Zoned) -> Intent {
         Some((_, a, off)) if !matches!(a, Action::Text(..) | Action::Sms(..)) && a.fine_as_a_guess() && off <= 5.0 => Intent::Do(a),
         // A message is only sent in the words that were typed.
         Some((_, Action::Text(..) | Action::Sms(..), _)) => strict,
-        Some((say, a, _)) => Intent::Maybe(say, a),
-        None => strict,
+        // "strt my hotspt" fits as a whole, a guess only by its words.
+        other => match (read(input, now, When::Loose), other) {
+            (Some(Intent::Do(a)), _) if a.fine_as_a_guess() && !matches!(a, Action::Text(..) | Action::Sms(..)) => Intent::Do(a),
+            (_, Some((say, a, _))) => Intent::Maybe(say, a),
+            _ => strict,
+        },
     }
 }
 
+/// One order, written without mistakes. For what is kept, such as the steps of a routine.
 pub fn parse(input: &str, now: &Zoned) -> Intent {
+    use crate::ways::{read, When};
+    let one = |i: Option<Intent>| i.filter(|i| !matches!(i, Intent::Do(Action::Plan(_))));
+    if let Some(i) = one(read(input, now, When::Before)) {
+        return i;
+    }
+    match strict(input, now) {
+        i @ Intent::Do(_) => i,
+        i => one(read(input, now, When::After)).unwrap_or(i),
+    }
+}
+
+/// The same without the many other ways to say it.
+pub(crate) fn strict(input: &str, now: &Zoned) -> Intent {
     if input.len() > MAX {
         return ask("That is too long for a command.");
     }
@@ -804,7 +833,7 @@ fn bridge(t: &[&str]) -> Option<Action> {
     if t.contains(&"soundbridge") && !t.iter().any(|w| laptop(w) || phone(w)) {
         return ends.then_some(Action::Tune(false));
     }
-    let (l, p) = (t.iter().position(|w| laptop(w))?, t.iter().rposition(|w| phone(w))?);
+    let (l, p) = (t.iter().position(laptop)?, t.iter().rposition(phone)?);
     let about = t.iter().any(|w| sound(w) || matches!(*w, "hear" | "listen")) || matches!(t, ["laptop", "to", "phone"] | ["phone", "to", "laptop"]);
     if !about {
         return None;
@@ -1141,7 +1170,7 @@ mod tests {
             ("pause", "Media(Pause)"),
             ("pause the music", "Media(Pause)"),
             ("next song", "Media(Next)"),
-            ("skip this", "unknown"),
+            ("skip this", "Media(Next)"),
             ("what's playing?", "Media(Now)"),
             ("battery", "Battery"),
             ("how much battery", "Battery"),

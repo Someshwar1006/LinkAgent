@@ -208,15 +208,22 @@ pub fn after(input: &str, now: &Zoned, some: Option<bool>) -> Option<Vec<Step>> 
     }
     let mut steps: Vec<Step> = Vec::new();
     let mut some = some;
-    for p in &parts {
+    // "get the last video on my phone and bring it here": that is where it lies, and not where it is to go.
+    let here = |s: &str| s.split_whitespace().any(|w| laptop(&clean(w)));
+    let from_phone = parts.len() > 1 && !here(&parts[0]) && here(&parts[1]);
+    for (i, p) in parts.iter().enumerate() {
         let raw: Vec<&str> = p.split_whitespace().collect();
-        let low: Vec<String> = raw.iter().map(|w| steer(&clean(w))).collect();
+        let mut low: Vec<String> = raw.iter().map(|w| steer(&clean(w))).collect();
+        if i == 0 && from_phone && matches!(low[0].as_str(), "get" | "take" | "pull") {
+            low[0] = "find".into();
+        }
         let t: Vec<&str> = low.iter().map(String::as_str).collect();
         let l = match clause(&raw, &t, now, some) {
             Some(l) => l,
             // The whole sentence, which is of another kind.
             None if parts.len() == 1 => return None,
             None => match intent::understand(p, now) {
+                Intent::Do(Action::Plan(l)) => l,
                 Intent::Do(a) => vec![Step::Do(a)],
                 _ => return None,
             },
@@ -268,7 +275,7 @@ pub(crate) fn find(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Query> {
         return None;
     }
     let web = t.iter().any(|w| matches!(*w, "near" | "nearby" | "recipe" | "restaurant" | "restaurants" | "cheap" | "best" | "how" | "online" | "google" | "youtube" | "flight" | "flights" | "hotel" | "hotels" | "price" | "out" | "commit" | "commits" | "commited" | "committed" | "branch" | "meaning" | "difference"));
-    if web && q.kind.is_none() {
+    if web && q.kind.is_none() && !t.iter().any(|w| matches!(*w, "file" | "files")) {
         return None;
     }
     let clear = q.newest || q.from.is_some() || q.downloads;

@@ -237,6 +237,11 @@ impl Ai {
     }
 
     /// From .env.local, which only the user writes. Read each time, so a new key works at once.
+    /// Whether it can be asked at all.
+    pub fn ready(&self) -> bool {
+        self.key().is_some()
+    }
+
     fn key(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.paths.root.join(".env.local")).ok()?;
         let line = |l: &str| {

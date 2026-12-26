@@ -412,7 +412,7 @@ fn bag<'a>(words: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 }
 
 fn proper(say: &str, now: &Zoned) -> Option<Action> {
-    match intent::parse(say, now) {
+    match intent::strict(say, now) {
         Intent::Do(a) => Some(a),
         _ => None,
     }
@@ -493,6 +493,11 @@ fn remind(raw: &[&str], now: &Zoned) -> Option<(String, Action)> {
 }
 
 /// An ordinary word, which is no name of a program.
+/// "strt" is "start".
+pub(crate) fn whole(w: &str) -> Option<&'static str> {
+    short(w, SHORT)
+}
+
 pub(crate) fn plain(w: &str) -> bool {
     known().plain.contains(w) || known().words.contains(w)
 }

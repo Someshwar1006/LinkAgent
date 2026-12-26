@@ -3032,6 +3032,11 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     crate::paths::keep_late();
     let chat_rev = chat.rev;
     let agent = Rc::new(Agent::new(paths)?);
+    // The parser learns what is installed, once the start is over.
+    tokio::task::spawn_local(async {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        crate::apps::teach(&crate::apps::all().await);
+    });
     let files = Transfers::new(agent.paths.root.join("data/received"));
     let lan = Lan::new(&agent.paths, &config, agent.devices.clone(), setup.clone())?;
     let apps = PhoneApps::new(&agent.paths.root, agent.exec.dry);

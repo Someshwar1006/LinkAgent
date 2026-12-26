@@ -4,6 +4,7 @@ use crate::intent::{self, Action, Intent, Knob, Media};
 use crate::messy::{self, slip};
 use jiff::Zoned;
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 /// How people write them, and what they are called here.
 const COMMON: &[(&str, &str)] = &[
@@ -33,6 +34,7 @@ const COMMON: &[(&str, &str)] = &[
     ("browser", "browser"),
     ("discord", "Discord"),
     ("telegram", "Telegram"),
+    ("whatsapp", "WhatsApp"),
     ("steam", "Steam"),
     ("vlc", "VLC"),
     ("mpv", "mpv"),
@@ -41,12 +43,30 @@ const COMMON: &[(&str, &str)] = &[
 
 thread_local! {
     static HERE: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static APPS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// What can be opened on this laptop, so that "i am done with blender" is known to be about a program.
+pub fn installed(names: impl Iterator<Item = String>) {
+    let l = names.map(|n| n.to_lowercase()).filter(|n| n.len() > 2).collect();
+    APPS.with(|a| *a.borrow_mut() = l);
+}
+
+/// Whether these words are something that can be opened: a program, a site, an app for messages.
+pub(crate) fn opens(t: &[&str]) -> bool {
+    let name = t.join(" ");
+    called(t) || crate::daily::known(&name).is_some() || crate::asks::chat(&name) || matches!(name.as_str(), "settings" | "calculator" | "terminal") || APPS.with(|a| a.borrow().contains(&name))
 }
 
 /// What runs right now, which nobody can know beforehand: a game, an odd player, a site.
 pub fn here(names: impl Iterator<Item = String>) {
     let l = names.map(|n| (n.to_lowercase(), n)).filter(|(n, _)| n.len() > 2 && !messy::plain(n)).collect();
     HERE.with(|h| *h.borrow_mut() = l);
+}
+
+/// Whether these words are the name of a program, and nothing else.
+pub(crate) fn called(t: &[&str]) -> bool {
+    find(t, true).is_some_and(|f| f.1 == 0 && f.2 == t.len())
 }
 
 /// The program's name, and which words it is made of.

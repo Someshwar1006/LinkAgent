@@ -50,7 +50,7 @@ object Sms {
         }
     }
 
-    private fun find(c: Context, who: String): List<Person> {
+    fun find(c: Context, who: String): List<Person> {
         val first = who.trim().split(' ').first()
         val at = Uri.withAppendedPath(Phone.CONTENT_FILTER_URI, Uri.encode(first))
         val l = ArrayList<Person>()
@@ -60,22 +60,27 @@ object Sms {
         return l
     }
 
+    /** The name and the number of [who], or what is wrong. */
+    fun number(c: Context, who: String): Triple<String, String?, String> {
+        val number = who.filterNot { it in " -()" }
+        if (Regex("\\+?\\d{3,15}").matches(number)) return Triple(number, number, "")
+        if (!has(c, READ_CONTACTS)) return Triple(who, null, c.getString(R.string.people_off))
+        return choose(who, find(c, who)).let { (p, bad) -> if (p == null) Triple(who, null, bad) else Triple(p.name, p.number, "") }
+    }
+
     /** Shows the number, ready to be called. Returns what is wrong, or null. */
     fun dial(c: Context, who: String): String? {
-        val number = who.filterNot { it in " -()" }
-        val (name, to) = if (Regex("\\+?\\d{3,15}").matches(number)) number to number
-            else if (!has(c, READ_CONTACTS)) return "This phone may not look into your contacts for you yet. Open LinkAgent there and allow \"Text from the laptop\"."
-            else choose(who, find(c, who)).let { (p, bad) -> if (p == null) return bad.replace("nothing was sent", "there is nobody to call").replace(" Nothing was sent.", "") else p.name to p.number }
+        val (name, to, bad) = number(c, who)
+        if (to == null) return bad.replace("nothing was sent", "there is nobody to call").replace(" Nothing was sent.", "")
         Handoff.show(c, "Call $name", to, Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", to, null)))
         return null
     }
 
     /** Returns how it went. Waits until the network took it. */
     fun send(c: Context, who: String, text: String): String {
-        if (!allowed(c)) return "This phone may not send SMS for you yet. Open LinkAgent there and allow \"Text from the laptop\"."
-        val number = who.filterNot { it in " -()" }
-        val (name, to) = if (Regex("\\+?\\d{5,15}").matches(number)) number to number
-            else choose(who, find(c, who)).let { (p, bad) -> if (p == null) return bad else p.name to p.number }
+        if (!allowed(c)) return c.getString(R.string.people_off)
+        val (name, to, wrong) = number(c, who)
+        if (to == null) return wrong
         val sms = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java) else @Suppress("DEPRECATION") SmsManager.getDefault()
         val parts = sms.divideMessage(text)
         val what = "app.linkagent.SENT.${SystemClock.elapsedRealtimeNanos()}"

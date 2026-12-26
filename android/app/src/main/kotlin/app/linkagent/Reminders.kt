@@ -49,7 +49,8 @@ class Reminders private constructor(private val context: Context) {
             "add" -> all.add(c.getJSONObject("r"))
             "cancel" -> gone.add(c.getString("rid"))
             "snooze" -> all.add(JSONObject().put("id", "${c.getString("rid")}-${c.getLong("due")}")
-                .put("text", c.getString("text")).put("due", c.getLong("until")))
+                .put("text", c.getString("text")).put("due", c.getLong("until"))
+                .put("ring", all.any { it.getString("id") == c.getString("rid") && it.optBoolean("ring") }))
         }
         val out = LinkedHashMap<String, JSONObject>()
         for (r in all) {
@@ -125,6 +126,9 @@ class Reminders private constructor(private val context: Context) {
         ring()
     }
 
+    /** Whether its notification still shows. */
+    @Synchronized fun rings(rid: String) = shown.has(rid)
+
     val stale @Synchronized get() = now() - data.optLong("synced") > DAY / 2
 
     /** Dismissed on another device: it must not ring here, or stop showing. */
@@ -182,12 +186,30 @@ class Reminders private constructor(private val context: Context) {
         m.createNotificationChannel(NotificationChannel("reminders", context.getString(R.string.reminders), NotificationManager.IMPORTANCE_HIGH)
             .apply { enableVibration(true) })
         fun button(what: String, label: Int): Notification.Action {
-            val i = Intent(context, ReminderReceiver::class.java).setAction(what).setData(Uri.fromParts("reminder", "$rid/$due", null))
-                .putExtra("rid", rid).putExtra("due", due).putExtra("text", text)
+            val i = ReminderReceiver.intent(context, what, rid, due, text)
             return Notification.Action.Builder(null, context.getString(label), PendingIntent.getBroadcast(context, 4, i, FLAGS)).build()
         }
         val time = android.text.format.DateUtils.formatDateTime(context, due * 1000, android.text.format.DateUtils.FORMAT_SHOW_TIME or
             if (now() - due > DAY / 2) android.text.format.DateUtils.FORMAT_SHOW_DATE else 0)
+        // An alarm is loud, over the lock screen, and goes on until somebody stops it. One that is long over does not start.
+        if (r.optBoolean("ring") && now() - due < 900) {
+            val aloud = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+            m.createNotificationChannel(NotificationChannel("alarms", context.getString(R.string.channel_alarms), NotificationManager.IMPORTANCE_HIGH).apply {
+                enableVibration(true); vibrationPattern = longArrayOf(0, 600, 400, 600, 900)
+                setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM), aloud)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            })
+            val face = Intent(context, AlarmActivity::class.java).setData(Uri.fromParts("alarm", "$rid/$due", null)).putExtra("rid", rid).putExtra("due", due).putExtra("text", text)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+            val full = PendingIntent.getActivity(context, 6, face, FLAGS)
+            val stop = button(DONE, R.string.stop)
+            val n = Notification.Builder(context, "alarms").setSmallIcon(R.drawable.ic_note).setColor(context.getColor(R.color.accent))
+                .setContentTitle(text.ifEmpty { context.getString(R.string.alarm) }).setContentText(time).setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setWhen(due * 1000).setShowWhen(true).setContentIntent(full).setFullScreenIntent(full, true).setDeleteIntent(stop.actionIntent)
+                .setOngoing(true).setTimeoutAfter(10 * 60_000).addAction(stop).addAction(button(SNOOZE, R.string.snooze)).build()
+            n.flags = n.flags or Notification.FLAG_INSISTENT
+            return m.notify(rid, NOTE, n)
+        }
         val done = button(DONE, R.string.done)
         val n = Notification.Builder(context, "reminders").setSmallIcon(R.drawable.ic_note).setColor(context.getColor(R.color.accent))
             .setContentTitle(text).setContentText(if (missed) context.getString(R.string.missed, time) else time)
@@ -212,6 +234,12 @@ class Reminders private constructor(private val context: Context) {
 
 /** The alarm, the buttons, and everything that makes Android forget or shift alarms: restart, update, clock and time zone. */
 class ReminderReceiver : BroadcastReceiver() {
+    companion object {
+        /** What the buttons of [rid] send. */
+        fun intent(c: Context, what: String, rid: String, due: Long, text: String): Intent = Intent(c, ReminderReceiver::class.java).setAction(what)
+            .setData(Uri.fromParts("reminder", "$rid/$due", null)).putExtra("rid", rid).putExtra("due", due).putExtra("text", text)
+    }
+
     override fun onReceive(c: Context, i: Intent) {
         val done = goAsync()
         Laptop.pool.execute {

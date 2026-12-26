@@ -72,6 +72,15 @@ class CallReceiver : BroadcastReceiver() {
 
         fun allowed(c: Context, p: String) = c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
+        /** A call that the laptop asked for begins, so that it can also end it. */
+        fun out(c: Context, name: String) {
+            val store = Store.get(c)
+            forget(store)
+            store["call"] = UUID.randomUUID().toString()
+            store["caller"] = name
+            store["call_at"] = System.currentTimeMillis().toString()
+        }
+
         /** After a restart of the phone no call is left, but its ringer may still be turned down. */
         fun reset(c: Context) { loud(c); forget(Store.get(c)) }
 

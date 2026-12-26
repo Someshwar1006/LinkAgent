@@ -60,6 +60,9 @@ object Ringing {
         if (what == "reply" || what == "dismiss") return AlarmListener.answer(m.getString("ring"), if (what == "reply") m.optString("text") else null)
         // The network needs a moment to take an SMS.
         if (what == "text") return Laptop.pool.execute { say(c, Sms.send(c, m.getString("ring"), m.optString("text"))) }
+        if (what == "whats") return Laptop.pool.execute { say(c, People.whatsapp(c, m.getString("ring"), m.optString("text"))) }
+        if (what == "call") return Laptop.pool.execute { People.call(c, m.getString("ring"))?.let { say(c, it) } }
+        if (what == "share") return Laptop.pool.execute { People.share(c, m.getString("ring"), m.optString("text")) }
         if (what == "dial") return Laptop.pool.execute { Sms.dial(c, m.getString("ring"))?.let { say(c, it) } }
         if (what == "awake") return Awake.hold(c, m.optString("text").toLongOrNull() ?: 0)
         if (what == "launch") return launch(c, m.getString("ring"), m.optString("text"))
@@ -289,6 +292,22 @@ class AlarmListener : NotificationListenerService() {
         }
     }
 
+    /** Keeps the way to answer each WhatsApp chat, so that it can still be written to when its notification is gone. */
+    private fun remember(s: StatusBarNotification) {
+        if (s.packageName != "com.whatsapp" && s.packageName != "com.whatsapp.w4b") return
+        val x = s.notification.extras
+        if (x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)) return
+        val who = x.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.replace(COUNT, "")?.trim()?.lowercase() ?: return
+        val a = reply(s.notification) ?: return
+        synchronized(chats) { chats.remove(who); chats[who] = a; if (chats.size > 60) chats.remove(chats.keys.first()) }
+    }
+
+    private fun fill(a: Notification.Action, text: String): Boolean {
+        val i = Intent()
+        android.app.RemoteInput.addResultsToIntent(a.remoteInputs, i, android.os.Bundle().apply { a.remoteInputs.forEach { putCharSequence(it.resultKey, text) } })
+        return runCatching { a.actionIntent.send(this, 0, i) }.onFailure { Log.w("LinkAgent", "reply: $it") }.isSuccess
+    }
+
     private fun reply(n: Notification) = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
 
     /** From the laptop: an answer to a message, or "I have seen it" if there is no [text]. */
@@ -296,15 +315,13 @@ class AlarmListener : NotificationListenerService() {
         val key = Told.key(this, id) ?: return
         val s = runCatching { getActiveNotifications(arrayOf(key)) }.getOrNull()?.firstOrNull() ?: return
         if (text == null) return cancelNotification(key)
-        val a = reply(s.notification) ?: return
-        val i = Intent()
-        android.app.RemoteInput.addResultsToIntent(a.remoteInputs, i, android.os.Bundle().apply { a.remoteInputs.forEach { putCharSequence(it.resultKey, text) } })
-        runCatching { a.actionIntent.send(this, 0, i) }.onFailure { Log.w("LinkAgent", "reply: $it") }
+        if (!fill(reply(s.notification) ?: return, text)) Ringing.say(applicationContext, "The answer could not be sent. That message is probably gone by now.")
     }
 
     override fun onNotificationPosted(s: StatusBarNotification) = posted(s, false)
 
     private fun posted(s: StatusBarNotification, old: Boolean) {
+        remember(s)
         if (Store.get(this)["alarms"] == "0" || !ringing(s)) { tell(s, old); return onNotificationRemoved(s, true) }
         if (s.key in seen) return
         val id = UUID.randomUUID().toString()
@@ -358,6 +375,15 @@ class AlarmListener : NotificationListenerService() {
         fun quiet(on: Boolean): Boolean {
             val l = it ?: return false
             return runCatching { l.requestInterruptionFilter(if (on) INTERRUPTION_FILTER_PRIORITY else INTERRUPTION_FILTER_ALL) }.isSuccess
+        }
+
+        private val chats = LinkedHashMap<String, Notification.Action>()
+
+        /** Writes to a WhatsApp chat that had a notification since this app runs. False if there was none. */
+        fun write(who: String, text: String): Boolean {
+            val l = it ?: return false
+            val a = synchronized(chats) { chats[who.trim().lowercase()] } ?: return false
+            return l.fill(a, text)
         }
 
         fun answer(id: String, text: String?) { it?.let { l -> l.mainExecutor.execute { l.answered(id, text) } } }

@@ -198,7 +198,7 @@ object Moves {
             val r = try { if (m.up) push(c, m) else pull(c, m) } catch (e: Exception) { Log.w("LinkAgent", "file: $e"); return end(m, "failed", e.message ?: "$e") }
             val msg = r.optString("msg")
             when (r.getString("state")) {
-                "done" -> return end(m, "done", msg)
+                "done" -> { end(m, "done", msg); if (m.offer) m.uri?.let { People.arrived(c, m.id, it, m.name) }; return }
                 "cut" -> break
                 "refused" -> if ("still busy" !in msg) { drop(c, m); return end(m, "failed", msg) }
                 else -> {}

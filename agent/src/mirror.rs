@@ -372,7 +372,7 @@ fn shape(monitor: Option<(f32, f32)>) -> (u32, u32, u32) {
 const SAFE: &str = "--hwdec=disabled";
 
 /// How scrcpy shows one app in a window of its own, on a screen that exists only for it. The phone's own screen is left
-/// alone: it stays as it is and can be used meanwhile. `held` is true if the app there keeps the phone from sleeping.
+/// alone: it stays as it is and can be used meanwhile, and `recent` keeps it so when the window is closed. `held` is true if the app there keeps the phone from sleeping.
 fn window(serial: &str, package: &str, name: &str, quiet: bool, held: bool, (wide, high, dpi): (u32, u32, u32)) -> Vec<String> {
     let mut a = vec![format!("--new-display={wide}x{high}/{dpi}")];
     let same = ["--flex-display", "--no-power-on", "--no-vd-destroy-content", "--display-ime-policy=hide", SAFE];
@@ -511,6 +511,29 @@ fn steady(serial: &str, screen: u32) {
     let _ = adb(&["-s", serial, "shell", &format!("wm set-ignore-orientation-request -d {screen} true; wm fixed-to-user-rotation -d {screen} enabled")]);
 }
 
+/// An app whose window is closed goes on running, but Android then puts it on the phone's own screen. This brings back at once
+/// what was there before, so that the app only waits among the recent ones. It is for the phone's shell; $1 is the app.
+const RECENT: &str = r##"
+n=0
+while [ $n -lt 15 ]; do
+  l=$(dumpsys activity activities 2>/dev/null | awk '/^Display #/{on=($2=="#0")} on&&/^ *RootTask #/{t=$3} on&&/^ *intent=\{/&&t!=""{print t, $0; t=""; if(++c==2) exit}')
+  top=$(echo "$l" | head -1); next=$(echo "$l" | sed -n 2p)
+  case "$top" in *"cmp=$1/"*)
+    act=$(echo "$next" | sed -n 's/.*act=\([^ }]*\).*/\1/p'); cat=$(echo "$next" | sed -n 's/.*cat=\[\([^],]*\)\].*/\1/p'); cmp=$(echo "$next" | sed -n 's/.*cmp=\([^ }]*\).*/\1/p')
+    case "$next" in
+      *type=home*|*dat=*|*cat=\[*,*|"") ;;
+      *) cmd activity start-activity ${act:+-a "$act"} ${cat:+-c "$cat"} -n "$cmp" -f 0x10010000 2>&1 | grep -qiE "error|exception" || exit 0;;
+    esac
+    cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.HOME -f 0x10000000 >/dev/null 2>&1
+    exit 0;;
+  esac
+  n=$((n+1)); sleep 0.1
+done"##;
+
+fn recent(serial: &str, package: &str) {
+    let _ = adb(&["-s", serial, "shell", &format!("set -- {package}\n{RECENT}")]);
+}
+
 /// The address of the phone among those that Android's wireless debugging announces on this network.
 fn announced(services: &str, serial: &str) -> Option<String> {
     let mine = format!("adb-{serial}-");
@@ -606,7 +629,9 @@ fn open(root: &Path, package: &str) -> Res<()> {
     let mut c = Command::new("scrcpy");
     let awake = Awake::new(root);
     c.args(window(&serial, package, &name, !windows().is_empty(), awake.is_some(), shape(monitor)));
-    show(c, &format!("{MARK}{package}"), &name, root, &serial)
+    let r = show(c, &format!("{MARK}{package}"), &name, root, &serial);
+    recent(&serial, package);
+    r
 }
 
 fn counts(p: &Path) -> HashMap<String, u32> {

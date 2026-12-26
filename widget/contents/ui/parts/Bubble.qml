@@ -9,11 +9,34 @@ Item {
     property var link
     readonly property var l: JSON.parse(json)
     readonly property bool working: l.state === "working"
-    implicitHeight: (l.me ? mine.implicitHeight : theirs.implicitHeight)
+    implicitHeight: (l.me ? mine.implicitHeight : theirs.implicitHeight + 2 * theirs.y)
     function clock(at) {
         const d = new Date(at * 1000), today = new Date().toDateString() === d.toDateString()
         const t = d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
         return today ? t : d.toLocaleDateString(Qt.locale(), "d MMM") + ", " + t
+    }
+    // What was written on this laptop has the laptop's colour, a phone's the colour of its name.
+    readonly property color hue: Style.who(l.me && !l.from ? "Laptop" : l.from)
+    readonly property bool agent: !l.me && !!l.from
+    TextEdit { id: board; visible: false; textFormat: TextEdit.PlainText }
+    function copy() { board.text = l.text; board.selectAll(); board.copy(); board.text = ""; copied.restart() }
+    HoverHandler { id: over }
+    // Shown while the mouse is over a message.
+    Rectangle {
+        id: copier
+        z: 2
+        visible: opacity > 0
+        opacity: line.l.text && !line.working && (over.hovered || copied.running) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        x: line.l.me ? line.width - bubble.width - width - 8 : line.width - width - 8
+        y: line.l.me ? 6 : line.agent ? 8 : -6
+        width: tag.implicitWidth + 20
+        height: 26
+        radius: 13
+        color: press.containsMouse ? Style.line : Style.button
+        Timer { id: copied; interval: 1200 }
+        Say { id: tag; anchors.centerIn: parent; text: copied.running ? "Copied" : "Copy"; color: copied.running ? Style.good : Style.soft; font.pixelSize: 12; wrapMode: Text.NoWrap }
+        MouseArea { id: press; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: line.copy(); Accessible.role: Accessible.Button; Accessible.name: "Copy this message"; Accessible.onPressAction: line.copy() }
     }
     // New ones slide in, once.
     property real shift: 0
@@ -38,13 +61,13 @@ Item {
             height: said.height + 20
             radius: 20
             bottomRightRadius: 6
-            color: Style.bubble
+            color: Style.mix(Style.card, line.hue, 0.27)
             Say { id: said; x: 16; y: 13; width: bubble.width - 32; text: line.l.me ? line.l.text : "" }
         }
         Row {
             anchors.right: parent.right
             spacing: 6
-            Icon { path: "M1.5 6.5 5 10l6.5-8M8.5 9.5 9 10l6.5-8"; box: 18; height: 18; y: 3; stroke: 1.7; color: Style.accent }
+            Icon { path: "M1.5 6.5 5 10l6.5-8M8.5 9.5 9 10l6.5-8"; box: 18; height: 18; y: 3; stroke: 1.7; color: line.hue }
             Say {
                 text: (line.l.from && line.l.from !== "Laptop" ? "From " + line.l.from + ", " : "Seen ") + line.clock(line.l.at)
                 color: Style.dim
@@ -54,11 +77,30 @@ Item {
         }
     }
 
+    // Behind a program's message, in its colour.
+    Rectangle {
+        visible: line.agent
+        anchors { fill: theirs; margins: -12 }
+        radius: 20
+        topLeftRadius: 6
+        color: Style.mix(Style.card, line.hue, 0.13)
+        border { width: 1; color: Style.mix(Style.card, line.hue, 0.38) }
+    }
     Column {
         id: theirs
         visible: !line.l.me
-        width: line.width
+        x: line.agent ? 12 : 0
+        y: line.agent ? 12 : 0
+        width: line.width - 2 * x
         spacing: 12
+        // A program that writes here, such as Claude.
+        Row {
+            visible: line.agent
+            spacing: 8
+            Rectangle { width: 10; height: 10; radius: 5; color: line.hue; anchors.verticalCenter: parent.verticalCenter }
+            Say { text: line.l.from ?? ""; color: line.hue; font { pixelSize: 14; weight: Font.DemiBold } wrapMode: Text.NoWrap }
+            Say { text: line.clock(line.l.at); color: Style.dim; font.pixelSize: 12; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter }
+        }
         Row {
             visible: line.working && line.l.card?.t !== "steps"
             spacing: 12
@@ -152,7 +194,7 @@ Item {
             source: line.l.card?.t === "picture" ? "file://" + line.link.pictures + "/" + line.l.card.name : ""
             sourceSize.width: 900
             asynchronous: true
-            Accessible.name: "Picture of the screen. Press to open it."
+            Accessible.name: (line.l.from ? "Picture from " + line.l.from : "Picture of the screen") + ". Press to open it."
             Rectangle { anchors.fill: parent; color: "transparent"; border { width: 1; color: Style.edge } }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
             TapHandler { onTapped: Qt.openUrlExternally(shot.source) }

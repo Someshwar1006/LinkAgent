@@ -86,7 +86,7 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
+        val all = listOf("chat" to ::chat, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
@@ -126,6 +126,33 @@ class ScreensTest {
         RuntimeEnvironment.setQualifiers("w390dp-h500dp-port-xhdpi")
         shoot("typing") { App(talk(), view().also { it.later = true }, none) }
         RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-xhdpi")
+    }
+    private fun update() {
+        for ((n, s, p) in listOf(Triple(1, Update.Stage.READY, 0f), Triple(2, Update.Stage.GETTING, 0.6f), Triple(3, Update.Stage.INSTALLING, 1f), Triple(4, Update.Stage.FAILED, 0f), Triple(5, Update.Stage.DONE, 1f))) {
+            Update.pretend(s, p, "The laptop is not near. Try again at home.")
+            shoot("update$n") { App(talk(), view().also { it.page = Page.UPDATE }, none) }
+        }
+        Update.pretend(Update.Stage.READY, 0f)
+    }
+    private fun agents() {
+        val pic = BitmapFactory.decodeResource(c.resources, R.drawable.scene_wide).asImageBitmap()
+        val t = talk()
+        t.pretend(listOf(
+            Line("1", at, true, "ping me when the render is done", from = "Laptop"),
+            Line("1-a", at + 1, false, "Okay, I tell you when it is done."),
+            Line("2", at + 300, false, "The new start page is ready. This is how it looks now.", from = "Claude", picture = Picture("sent-1.jpg", 5L), ping = true),
+            Line("3", at + 400, true, "https://www.instagram.com/reel/abc123/"),
+            Line("3-a", at + 401, false, "Got your Instagram reel link.", buttons = listOf(Say("Open on the laptop", "open x"))),
+            Line("4", at + 500, false, "Deploy it?", from = "Builder", ask = Question("q", listOf("Yes", "Not today"), at + 1_000_000)),
+        ), emptyList(), t.laptop, "", Way.LOCAL)
+        shoot("agents") { App(t, view().also { it.later = true; it.copied = true }, object : Acts { override fun load(name: String, size: Long): ImageBitmap = pic }) }
+    }
+    private fun bottom() {
+        RuntimeEnvironment.setQualifiers("w390dp-h2100dp-port-hdpi")
+        shoot("bottom") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) }
+        RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-xhdpi")
+        val t = talk(); t.pretend(t.lines, t.jobs.filter { !it.active }, t.laptop, "", Way.LOCAL)
+        shoot("idle") { App(t, view().also { it.tab = Tab.DOWNLOADS }, none) }
     }
     private fun downloads() { shoot("downloads") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) } }
     private fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }

@@ -75,7 +75,8 @@ fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().vert
     }
     DotSlider("Brightness", Draw.SUN, m.brightness) { n, last -> if (last) a.quietly("brightness ${n.coerceAtLeast(5)}") }
     Tiles(t, v, a)
-    Quick(t, v, a)
+    Deck(t, v, a)
+    m.vitals?.let { Horizon(it) }
 }
 
 /** The laptop's own state, and a sea that is as rough as it is busy and as warm as it is hot. */
@@ -101,8 +102,6 @@ private fun Body(m: Machine, x: Vitals, live: Boolean) {
                 Gauge("Busy", x.load?.toFloat() ?: 0f, x.load?.let { "$it%" } ?: "", Ink.accent)
                 if (x.of > 0) Gauge("Memory", x.memory * 100f / x.of, "%.1f of %.0f GB".format(x.memory / 1024f, x.of / 1024f), Ink.accent)
             }
-            val more = listOfNotNull(x.gpu?.let { "Graphics $it °C" }, x.drive?.let { "Drive $it °C" }, x.fans.maxOrNull()?.takeIf { it > 0 }?.let { "Fans $it rpm" }, x.up.takeIf { it > 0 }?.let { "On for " + long(it) })
-            if (more.isNotEmpty()) T(more.joinToString("   ") { it.replace(' ', '\u00a0') }, size = 13f, color = Ink.soft)
         }
     }
 }
@@ -155,40 +154,6 @@ private fun Big(x: Tile, m: Modifier) {
         Column {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(x.icon, color = x.color, size = 18.dp); T(x.name, size = 16f, weight = 650, lines = 1) }
             T(x.sub, size = 13f, color = Ink.dim, lines = 1)
-        }
-    }
-}
-
-/** The picture turns into a tick for a moment after it was touched. */
-@Composable
-private fun Did(n: Int, icon: String) {
-    var ok by remember { androidx.compose.runtime.mutableStateOf(false) }
-    LaunchedEffect(n) { if (n > 0) { ok = true; kotlinx.coroutines.delay(950); ok = false } }
-    androidx.compose.animation.AnimatedContent(ok, transitionSpec = { androidx.compose.animation.ContentTransform(androidx.compose.animation.scaleIn(spring(0.45f, 500f), 0.2f) + fadeIn(tween(90)), androidx.compose.animation.scaleOut(tween(110), 0.2f) + fadeOut(tween(110))) }, label = "did") {
-        Icon(if (it) Draw.CHECK else icon, color = if (it) Ink.good else Ink.accent)
-    }
-}
-
-/** What takes one tap and no page of its own. */
-@Composable
-private fun Quick(t: Talk, v: View, a: Acts) {
-    val m = t.laptop
-    val feel = LocalContext.current
-    fun say(s: String) = { a.say(s); v.tab = Tab.CHAT }
-    val l = listOf(
-        Triple("Lock", Draw.LOCK) { a.quietly("lock") }, Triple("Sleep", Draw.MOON, say("sleep")),
-        Triple(if (m.muted) "Unmute" else "Mute", Draw.VOLUME) { a.quietly(if (m.muted) "unmute" else "mute") }, Triple("Ring it", Draw.BELL, say("ring my laptop")),
-        Triple("Clipboard", Draw.CLIP) { a.more(More.CLIP_GET) }, Triple("Find a file", Draw.FIND) { a.more(More.FIND_FILE) },
-        Triple("My day", Draw.CLOCK, say("morning brief")), Triple("Go on here", Draw.TURN, say("continue on my phone")),
-        Triple("Hotspot", Draw.SPOT, say("hotspot on")), Triple("Games", Draw.GAMES, say("list games")),
-        Triple("Reminders", Draw.CHECK) { a.more(More.REMINDERS) }, Triple("Memory", Draw.APPS, say("whats using memory")),
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        for (r in l.chunked(4)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((name, icon, act) in r) androidx.compose.runtime.key(icon) { var hit by remember { mutableIntStateOf(0) }; Column(Modifier.weight(1f).press(name, RoundedCornerShape(18.dp)) { hit++; Feel.thunk(feel); act() }.padding(vertical = 4.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) {
-                Box(Modifier.size(54.dp).burst(hit).background(Ink.field, CircleShape), Alignment.Center) { Did(hit, icon) }
-                T(name, size = 12.5f, weight = 500, color = Ink.soft, lines = 1)
-            } }
         }
     }
 }

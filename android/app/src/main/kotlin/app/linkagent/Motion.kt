@@ -144,7 +144,7 @@ object Pics {
 }
 
 /** A laptop made of dots, 19 by 12. Its screen shows [inside]. */
-private fun laptopAt(x: Int, y: Int, inside: Float): Float = when {
+internal fun laptopAt(x: Int, y: Int, inside: Float): Float = when {
     y == 11 -> 0.9f
     y == 10 -> if (x in 1..17) 0.35f else -1f
     x !in 2..16 -> -1f

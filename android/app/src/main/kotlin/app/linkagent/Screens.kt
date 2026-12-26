@@ -112,6 +112,8 @@ interface Acts {
     fun file(i: Item) {}
     fun open(m: Move) {}
     fun again(m: Move) {}
+    /** Gets the new version of this app from the laptop, or shows Android's question about it. */
+    fun update() {}
     /** Sends the laptop's sound here, this phone's sound there, or ends both. */
     fun sound(way: Sound) {}
     /** Asks the laptop and measures how long the answer takes, in milliseconds. */
@@ -121,7 +123,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -152,6 +154,8 @@ class View {
     /** What the user still has to allow, and whether that was put off. */
     var steps by mutableStateOf<List<Step>>(emptyList())
     var later by mutableStateOf(false)
+    /** Something was copied on this phone that the laptop does not have. */
+    var copied by mutableStateOf(false)
     /** Where the finger was, and where the open page came from. */
     var spot = androidx.compose.ui.graphics.TransformOrigin.Center
     var from = androidx.compose.ui.graphics.TransformOrigin.Center
@@ -180,6 +184,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.NOTICES -> NoticesPage(t, v, a)
             Page.AUTO -> AutoPage(t, v, a)
             Page.FILES -> FilesPage(v, a)
+            Page.UPDATE -> UpdatePage(v, a)
             Page.VOICE -> { val c = androidx.compose.ui.platform.LocalContext.current; VoicePage(t, v, a, remember { Hearing(c.applicationContext) }) }
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
@@ -381,6 +386,16 @@ fun Beside(p: Player, a: Acts) = Row(Modifier.fillMaxWidth().background(Ink.fiel
     Round(if (p.playing) Draw.PAUSE else Draw.PLAY, (if (p.playing) "Pause " else "Play ") + p.name, solid = true) { a.quietly((if (p.playing) "pause " else "play ") + p.name) }
 }
 
+/** What kind of file it is, and how it ended. */
+@Composable
+private fun Badge(j: Job) {
+    val (icon, color) = kindOf(j.name)
+    Box(Modifier.size(46.dp)) {
+        Box(Modifier.size(42.dp).background(androidx.compose.ui.graphics.lerp(Ink.card, color, 0.2f), RoundedCornerShape(14.dp)), Alignment.Center) { Icon(icon, color = color) }
+        if (!j.active) Box(Modifier.align(Alignment.BottomEnd).size(19.dp).background(if (j.phase == "done") Ink.good else Ink.bad, CircleShape), Alignment.Center) { Icon(if (j.phase == "done") Draw.CHECK else Draw.CLOSE, color = Ink.ink, size = 13.dp, stroke = 3f) }
+    }
+}
+
 @Composable
 private fun DownloadsPage(t: Talk, v: View, a: Acts) {
     val running = t.jobs.filter { it.active }
@@ -391,43 +406,43 @@ private fun DownloadsPage(t: Talk, v: View, a: Acts) {
                 val end = running.mapNotNull { it.left }.maxOrNull()?.let { ". The last one ends at about ${clock(System.currentTimeMillis() / 1000 + it)}" } ?: ""
                 Head("Activity", if (running.isEmpty()) "No downloads right now." else "${running.size} running$end.")
             }
-            if (running.isEmpty()) item("rest") {
-                val ask = { s: String -> { a.say(s); v.tab = Tab.CHAT } }
-                Column(Modifier.animateItem().fillMaxWidth().background(Ink.card, RoundedCornerShape(24.dp)).border(1.dp, Ink.hair, RoundedCornerShape(24.dp)).padding(18.dp), Arrangement.spacedBy(16.dp)) {
-                    Field(41, 9, color = Color(0xFF8FD9C4)) { x, y, now -> Pics.files(x, y, now, 41, 9) }
-                    T("Downloads, big copies and what your agents do show up here by themselves.", size = 14f, color = Ink.dim)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Btn("What is running?", Modifier.weight(1f), height = 44.dp, act = ask("what is running"))
-                        Btn("Latest files", Modifier.weight(1f), height = 44.dp, act = ask("what did i download last"))
+            item("pool") {
+                val j = running.firstOrNull()
+                val ask = { q: String -> { a.say(q); v.tab = Tab.CHAT } }
+                val mint = Color(0xFF8FD9C4)
+                val color = if (j == null) mint else if (j.phase == "paused") Ink.dim else kindOf(j.name).second
+                val shape = RoundedCornerShape(28.dp)
+                Column(Modifier.animateItem().fillMaxWidth().background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(Ink.card, color, 0.1f), Ink.card)), shape).border(1.dp, androidx.compose.ui.graphics.lerp(Ink.hair, color, 0.2f), shape).padding(18.dp), Arrangement.spacedBy(16.dp)) {
+                    if (j != null) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Bottom) {
+                        if (j.percent != null) Percent(j.percent.toFloat(), 10.dp) else Working()
+                        Column(horizontalAlignment = Alignment.End) {
+                            j.time()?.let { T(it, weight = 600) }
+                            T(if (j.phase == "paused") "Paused" else if (j.speed > 0) "${Job.size(j.speed)}/s" else "", size = 14f, color = Ink.soft)
+                        }
+                    }
+                    // It rains harder the faster it comes: a light rain at 100 kB a second, a heavy one from 10 MB on.
+                    val fast = when { j == null -> 0.12f; j.phase == "paused" -> 0f; j.speed <= 0 -> 0.4f; else -> (kotlin.math.log10(j.speed / 100_000f) / 2f).coerceIn(0.15f, 1f) }
+                    Pool((j?.percent ?: 0) / 100f, fast, color)
+                    if (j != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            T(j.name, weight = 600, lines = 1)
+                            T(listOfNotNull(if (j.total > 0) "${Job.size(j.done)} of ${Job.size(j.total)}" else null, j.by.ifEmpty { null }).joinToString(", "), size = 14f, color = Ink.dim, lines = 1)
+                        }
+                        if (j.canPause) Round(if (j.phase == "paused") Draw.PLAY else Draw.PAUSE, if (j.phase == "paused") "Go on" else "Pause") { a.job(j.id, if (j.phase == "paused") "resume" else "pause") }
+                        if (j.canCancel) Round(Draw.CLOSE, "Cancel") { a.job(j.id, "cancel") }
+                    } else Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        T("Paste a link below and watch it fill up. Downloads you start on the laptop land here too.", size = 14f, color = Ink.soft)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Btn("Latest files", Modifier.weight(1f), icon = Draw.CLOCK, height = 46.dp, act = ask("what did i download last"))
+                            Btn("Browse", Modifier.weight(1f), icon = Draw.FOLDER, height = 46.dp) { v.page = Page.FILES }
+                        }
                     }
                 }
             }
-            running.firstOrNull()?.let { j ->
-                item(j.id) {
-                    Column(Modifier.animateItem(), Arrangement.spacedBy(14.dp)) {
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Bottom) {
-                            if (j.percent != null) Percent(j.percent.toFloat(), 11.dp) else Working()
-                            Column(horizontalAlignment = Alignment.End) {
-                                j.time()?.let { T(it, weight = 600) }
-                                T(if (j.phase == "paused") "Paused" else if (j.speed > 0) "${Job.size(j.speed)}/s" else "", size = 14f, color = Ink.dim)
-                            }
-                        }
-                        if (j.percent != null) Dots(j.percent.toFloat(), columns = 25, off = j.phase == "paused")
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                T(j.name, weight = 600, lines = 1)
-                                T(listOfNotNull(if (j.total > 0) "${Job.size(j.done)} of ${Job.size(j.total)}" else null, j.by.ifEmpty { null }).joinToString(", "), size = 14f, color = Ink.dim, lines = 1)
-                            }
-                            if (j.canPause) Round(if (j.phase == "paused") Draw.PLAY else Draw.PAUSE, if (j.phase == "paused") "Go on" else "Pause") { a.job(j.id, if (j.phase == "paused") "resume" else "pause") }
-                            if (j.canCancel) Round(Draw.CLOSE, "Cancel") { a.job(j.id, "cancel") }
-                        }
-                    }
-                }
-            }
-            if (running.size > 1) item { Rule() }
             items(running.drop(1), { it.id }) { j ->
-                Column(Modifier.animateItem(), Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.animateItem().fillMaxWidth().background(Ink.card, RoundedCornerShape(22.dp)).padding(14.dp, 12.dp), Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Badge(j)
                         Column(Modifier.weight(1f)) { T(j.name, size = 15f, weight = 600, lines = 1); T(listOfNotNull(j.by.ifEmpty { null }, j.time() ?: j.detail()).joinToString(", "), size = 13f, color = Ink.dim, lines = 1) }
                         if (j.percent != null) Percent(j.percent.toFloat(), 3.4.dp, color = Ink.soft)
                         if (j.canPause) Round(if (j.phase == "paused") Draw.PLAY else Draw.PAUSE, if (j.phase == "paused") "Go on" else "Pause", size = 44.dp) { a.job(j.id, if (j.phase == "paused") "resume" else "pause") }
@@ -448,8 +463,8 @@ private fun DownloadsPage(t: Talk, v: View, a: Acts) {
             items(t.reports, { "r ${it.from} ${it.task}" }) { r -> Box(Modifier.animateItem()) { ReportCard(r) } }
             if (over.isNotEmpty()) item { T("Earlier", Modifier.padding(top = 4.dp).semantics { heading() }, size = 14f, weight = 600, color = Ink.dim) }
             items(over, { it.id }) { j ->
-                Row(Modifier.animateItem(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Icon(if (j.phase == "done") Draw.CHECK else Draw.CLOSE, color = if (j.phase == "done") Ink.good else Ink.bad)
+                Row(Modifier.animateItem().fillMaxWidth().background(Ink.card, RoundedCornerShape(22.dp)).padding(14.dp, 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Badge(j)
                     Column(Modifier.weight(1f)) { T(j.name, size = 15f, weight = 600, lines = 1); T(j.detail(), size = 13f, color = Ink.dim, lines = 2) }
                     if (j.phase == "failed" && j.by == "LinkAgent") Btn("Try again", kind = Kind.OUTLINE, height = 44.dp) { a.job(j.id, "resume") }
                     else if (j.phase == "done" && j.total > 0) Btn("Send here", kind = Kind.OUTLINE, height = 44.dp) { a.say("send ${j.name} to my phone") }

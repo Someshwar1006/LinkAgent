@@ -250,7 +250,7 @@ class Laptop private constructor(private val context: Context) {
             }
         }
         // Old ones go, so that they do not pile up.
-        f.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(20)?.forEach { it.delete() }
+        f.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.groupBy { it.name.startsWith("sent-") }?.forEach { (sent, l) -> l.drop(if (sent) 150 else 20).forEach { it.delete() } }
         new.renameTo(f)
         f
     }
@@ -431,6 +431,13 @@ class Laptop private constructor(private val context: Context) {
         val r = Native.ask(op, "key" to store.key(), "laptop" to l.getString("laptop"), "to" to roads.ways(), "m" to m, "fd" to fd)
         Log.i("LinkAgent", "$op: ${r.getString("state")}")
         return r
+    }
+
+    /** Asks the laptop to put its version of this app here. Null if it does, and then this app is ended by it. */
+    fun install(): String? {
+        val id = UUID.randomUUID().toString()
+        val r = direct(id, null, true, JSONObject().put("t", "install").put("id", id), 90)
+        return if (r.getString("state") == "done" && r.optBoolean("ok")) null else r.optString("msg").ifEmpty { r.getString("state") }
     }
 
     /** The laptop need not keep what it got of this file so far. */

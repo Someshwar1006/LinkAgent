@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity(), Acts {
         view.locked = store["lock"] == "1" && saved?.getBoolean("open") != true
         shade()
         setContent { App(talk, view, this) }
+        if (Update.begin(this) && view.paired) view.page = Page.UPDATE
         if (saved == null) came(intent)
         // Only Android itself sends this.
         registerReceiver(bond, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
@@ -113,6 +114,12 @@ class MainActivity : ComponentActivity(), Acts {
     /** Text from another app: a link can be downloaded or opened there, anything can go to the clipboard. */
     private fun shared(text: String) {
         val link = Regex("https?://\\S+").find(text)?.value
+        // A reel, a video or a page goes straight into the conversation, where the laptop can open it. A file gets the question.
+        if (link != null && !link.substringBefore('?').substringAfter("://").substringAfter('/', "").matches(Regex(".*\\.(?!html?$|php$)[A-Za-z0-9]{1,8}"))) {
+            view.page = Page.MAIN; view.tab = Tab.CHAT
+            laptop.send(link)
+            return
+        }
         ask(Ask(if (link != null) "Send this link to the laptop?" else "Send this text to the laptop?", text.take(300), listOfNotNull(
             link?.let { "Go on there" to { say("open ${Handoff.link(this, it)}") } },
             link?.let { "Download it there" to { say("download $it"); view.tab = Tab.DOWNLOADS } },
@@ -306,6 +313,11 @@ class MainActivity : ComponentActivity(), Acts {
         runCatching { startActivity(i) }.onFailure { toast("No app here opens this kind of file.") }
     }
 
+    override fun update() {
+        if (Update.stage == Update.Stage.FAILED && !Update.allowed(this)) open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        Update.start(this)
+    }
+
     override fun again(m: Move) = Moves.again(this, m)
 
     private val offers = HashSet<String>()
@@ -321,7 +333,16 @@ class MainActivity : ComponentActivity(), Acts {
         val text = getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
         if (text.isNullOrEmpty()) toast(getString(R.string.clip_empty))
         else if (text.toByteArray().size > 30_000) toast(getString(R.string.clip_big))
-        else laptop.sendClipboard(text)
+        else { store["copied"] = "${stamp()}"; view.copied = false; laptop.sendClipboard(text) }
+    }
+
+    /** When something was copied here, by another app. Only that is asked, so Android tells nobody that it was read. */
+    private fun stamp(): Long = getSystemService(ClipboardManager::class.java).primaryClipDescription?.takeIf { it.label != "LinkAgent" && it.hasMimeType("text/*") }?.timestamp ?: 0
+
+    override fun onWindowFocusChanged(on: Boolean) {
+        super.onWindowFocusChanged(on)
+        // An hour later nobody means it any more.
+        if (on) stamp().let { view.copied = it > System.currentTimeMillis() - 3_600_000 && "$it" != store["copied"] }
     }
 
     // ---- Everything else
@@ -389,7 +410,7 @@ class MainActivity : ComponentActivity(), Acts {
     }
 
     override fun step(s: Step) = when (s) {
-        Step.NEW -> if (Update.allowed(this)) { Update.start(this); toast(if (Update.question == null) "Getting it from the laptop. Then tap Update in Android's question." else "Tap Update in Android's question.") } else open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        Step.NEW -> { view.page = Page.UPDATE; if (Update.stage != Update.Stage.DONE) update() else Unit }
         Step.SHOW -> open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         Step.AWAKE -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)

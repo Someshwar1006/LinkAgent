@@ -43,7 +43,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,7 +138,7 @@ fun ChatPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
                 }
                 Round(Draw.CLOSE, "Later", back = Color.Transparent, ink = Ink.dim) { v.later = true }
             }
-            Chips(t, a)
+            Chips(t, v, a)
         }
     }
     Writer(v, a)
@@ -204,12 +206,47 @@ private fun Arrive(l: Line, content: @Composable () -> Unit) {
     }) { content() }
 }
 
+private val LINK = Regex("https?://[^\\s<>\"]+[^\\s<>\".,;:!?)]")
+
+/** Text whose links open. */
+@Composable
+private fun Rich(text: String, color: Color = Ink.text) {
+    val l = remember(text) { LINK.findAll(text).toList() }
+    if (l.isEmpty()) T(text, color = color)
+    else androidx.compose.foundation.text.BasicText(remember(text, color) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color)) { append(text) }
+            val look = androidx.compose.ui.text.TextLinkStyles(SpanStyle(Who.PC, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))
+            for (m in l) addLink(androidx.compose.ui.text.LinkAnnotation.Url(m.value, look), m.range.first, m.range.last + 1)
+        }
+    }, style = style(color = color))
+}
+
+/** Holding a message copies it. */
+@Composable
+private fun Modifier.copies(text: String): Modifier {
+    val c = androidx.compose.ui.platform.LocalContext.current
+    val x = remember { androidx.compose.animation.core.Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val copy = {
+        c.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("LinkAgent", text))
+        Feel.thunk(c)
+        // Newer Androids say so themselves.
+        if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(c, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+        scope.launch { x.snapTo(1f); x.animateTo(0f, tween(500)) }
+        true
+    }
+    return if (text.isEmpty()) this else graphicsLayer { scaleX = 1f + 0.03f * x.value; scaleY = scaleX; alpha = 1f - 0.35f * x.value }
+        .pointerInput(text) { detectTapGestures(onLongPress = { copy() }) }
+        .semantics { onLongClick("Copy") { copy() } }
+}
+
 /** New words appear one after the other. The space for all of them is there from the start, so nothing jumps. */
 @Composable
 private fun Words(text: String, color: Color, live: Boolean) {
     val n = remember(text) { androidx.compose.animation.core.Animatable(if (live) 0f else text.length.toFloat()) }
     LaunchedEffect(text) { n.animateTo(text.length.toFloat(), tween((text.length * 9).coerceIn(150, 1400), easing = androidx.compose.animation.core.LinearEasing)) }
-    if (n.value >= text.length) T(text, color = color)
+    if (n.value >= text.length) Rich(text, color)
     else {
         val at = n.value.toInt()
         androidx.compose.foundation.text.BasicText(buildAnnotatedString { withStyle(SpanStyle(color)) { append(text.take(at)) }; withStyle(SpanStyle(Color.Transparent)) { append(text.drop(at)) } }, style = style(color = color))
@@ -221,18 +258,19 @@ private fun beside(l: Line) = l.buttons.size == 1 && l.text.length <= 60 && l.st
 
 @Composable
 private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.End) {
-    Box(Modifier.widthIn(max = 300.dp).background(Brush.linearGradient(listOf(Ink.bubble, androidx.compose.ui.graphics.lerp(Ink.bubble, Ink.accent, 0.22f))), RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(16.dp, 10.dp)) { SelectionContainer { T(l.text) } }
+    Box(Modifier.widthIn(max = 300.dp).copies(l.text).background(Brush.linearGradient(if (l.from.isEmpty()) listOf(Ink.bubble, mix(Ink.bubble, Ink.accent, 0.22f)) else Who.colour(l.from).let { listOf(mix(Ink.card, it, 0.2f), mix(Ink.card, it, 0.38f)) }), RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(16.dp, 10.dp)) { Rich(l.text) }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         val sending = l.state == "sending"
-        Icon(if (sending) Draw.TICK else Draw.TICKS, color = if (sending) Ink.dim else Ink.accent, size = 16.dp, box = 18f, stroke = 1.7f)
-        T(when { sending -> "Sending"; l.from == "Laptop" -> "From the laptop, ${clock(l.at)}"; else -> "Seen ${clock(l.at)}" }, size = 12f, color = Ink.dim)
+        Icon(if (sending) Draw.TICK else Draw.TICKS, color = if (sending) Ink.dim else Who.colour(l.from), size = 16.dp, box = 18f, stroke = 1.7f)
+        T(when { sending -> "Sending"; l.from == "Laptop" -> "From the laptop, ${clock(l.at)}"; l.from.isNotEmpty() -> "From ${l.from}, ${clock(l.at)}"; else -> "Seen ${clock(l.at)}" }, size = 12f, color = Ink.dim)
     }
 } else Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
     if (l.steps.isNotEmpty()) StepsCard(l.steps)
     if (l.state == "working" && l.steps.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { Core(Modifier.size(38.dp), Mood.THINK, dots = 90); T(l.text, color = Ink.soft) }
+    else if (l.from.isNotEmpty()) Said(l, v, a)
     else if (l.text.isNotEmpty() && l.state != "working") Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         val live = remember(l.id) { fresh(l) }
-        SelectionContainer(Modifier.weight(1f)) { Words(l.text, when (l.state) { "failed" -> Ink.bad; "sending" -> Ink.dim; else -> Ink.text }, live) }
+        Box(Modifier.weight(1f).copies(l.text)) { Words(l.text, when (l.state) { "failed" -> Ink.bad; "sending" -> Ink.dim; else -> Ink.text }, live) }
         if (beside(l)) l.buttons.single().let { b -> Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
     }
     val q = l.ask
@@ -247,14 +285,40 @@ private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifi
     }
     l.picked?.let { T(it, size = 14f, weight = 600, color = Ink.accent) }
     for (j in t.jobs) if (j.id in l.jobs) JobCard(j, a)
-    l.picture?.let { (name, size, screens) ->
-        val pic by produceState<ImageBitmap?>(null, name) { value = withContext(Dispatchers.IO) { runCatching { a.load(name, size) }.getOrNull() } }
-        val p = pic
-        Box(Modifier.fillMaxWidth().aspectRatio(if (p == null) 16f / 9 else p.width / p.height.toFloat()).clip(RoundedCornerShape(18.dp)).background(Ink.card).border(1.dp, Ink.hair, RoundedCornerShape(18.dp)), Alignment.Center) {
-            if (p == null) Working() else Image(p, "The laptop's screen", Modifier.fillMaxSize().press("Open") { v.full = Shot(p, screens) }, contentScale = ContentScale.Fit)
-        }
-    }
+    if (l.from.isEmpty()) l.picture?.let { Shown(it, "The laptop's screen", v, a) }
     if (l.buttons.isNotEmpty() && !beside(l)) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { for (b in l.buttons) Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
+}
+
+private fun mix(a: Color, b: Color, k: Float) = androidx.compose.ui.graphics.lerp(a, b, k)
+
+@Composable
+private fun Shown(x: Picture, what: String, v: View, a: Acts) {
+    val pic by produceState<ImageBitmap?>(null, x.name) {
+        // Far from home it can take a second try.
+        for (i in 0 until 3) { value = withContext(Dispatchers.IO) { runCatching { a.load(x.name, x.size) }.getOrNull() }; if (value != null) break; kotlinx.coroutines.delay(2500) }
+    }
+    val p = pic
+    // A very tall one is shown in part. A tap shows all of it.
+    Box(Modifier.fillMaxWidth().aspectRatio(if (p == null) 16f / 9 else (p.width / p.height.toFloat()).coerceAtLeast(0.72f)).clip(RoundedCornerShape(18.dp)).background(Ink.card).border(1.dp, Ink.hair, RoundedCornerShape(18.dp)), Alignment.Center) {
+        if (p == null) Working() else Image(p, what, Modifier.fillMaxSize().press("Open") { v.full = Shot(p, x.screens) }, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+    }
+}
+
+/** What a program on the laptop says, such as Claude, in its own colour. */
+@Composable
+private fun Said(l: Line, v: View, a: Acts) {
+    val color = Who.colour(l.from)
+    val shape = RoundedCornerShape(6.dp, 24.dp, 24.dp, 24.dp)
+    val live = remember(l.id) { fresh(l) }
+    Column(Modifier.fillMaxWidth().copies(l.text).background(Brush.linearGradient(listOf(mix(Ink.card, color, 0.24f), mix(Ink.card, color, 0.07f))), shape).border(1.dp, mix(Ink.card, color, 0.42f), shape).padding(14.dp, 12.dp, 14.dp, 14.dp), Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+            Mark(color, Modifier.size(26.dp), live)
+            T(l.from, Modifier.weight(1f), size = 15f, weight = 650, color = color, lines = 1)
+            T(clock(l.at), size = 12f, color = Ink.dim, lines = 1)
+        }
+        if (l.text.isNotEmpty()) Words(l.text, if (l.state == "failed") Ink.bad else Ink.text, live)
+        l.picture?.let { Shown(it, "Picture from ${l.from}", v, a) }
+    }
 }
 
 /** A request with several steps: which are done, which one is on, and what came of them. */
@@ -278,13 +342,13 @@ private fun StepsCard(l: List<Stage>) = Column(Modifier.fillMaxWidth().backgroun
 
 /** What an AI agent or a build says about its work. */
 @Composable
-fun ReportCard(r: Report) = Column(Modifier.fillMaxWidth().background(Ink.card, RoundedCornerShape(20.dp)).padding(16.dp, 13.dp), Arrangement.spacedBy(8.dp)) {
+fun ReportCard(r: Report) = Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(mix(Ink.card, Who.colour(r.from), 0.2f), Ink.card)), RoundedCornerShape(20.dp)).border(1.dp, mix(Ink.card, Who.colour(r.from), 0.3f), RoundedCornerShape(20.dp)).padding(16.dp, 13.dp), Arrangement.spacedBy(8.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         when (r.phase) {
             "done" -> Icon(Draw.CHECK, color = Ink.good)
             "failed" -> Icon(Draw.CLOSE, color = Ink.bad)
             "waiting" -> Icon(Draw.BELL, color = Color(0xFFFFCF9E))
-            else -> Ring(Modifier.size(22.dp), true)
+            else -> Ring(Modifier.size(22.dp), true, Who.colour(r.from))
         }
         Column(Modifier.weight(1f)) {
             T(r.task.ifEmpty { r.from }, size = 15f, weight = 600, lines = 1)
@@ -335,7 +399,7 @@ fun JobCard(j: Job, a: Acts) = Column(Modifier.fillMaxWidth().background(Ink.car
 }
 
 @Composable
-private fun Chips(t: Talk, a: Acts) = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(20.dp, 4.dp, 20.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
+private fun Chips(t: Talk, v: View, a: Acts) = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(20.dp, 4.dp, 20.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
     // What is useful right now comes first.
     val l = buildList {
         if (t.jobs.any { it.active }) { add("How's my download?"); add(if (t.after.isEmpty()) "Shut down when it's done" else "Keep it on") }
@@ -343,6 +407,7 @@ private fun Chips(t: Talk, a: Acts) = Row(Modifier.fillMaxWidth().horizontalScro
         if (t.laptop.playing) add("Pause")
         add("Show my screen"); add("How hot is it?"); add("What did I miss?"); add("Find my latest download"); add("What can you do?")
     }
+    if (v.copied) Btn("Send what I copied", kind = Kind.STRONG, icon = Draw.CLIP, height = 42.dp) { v.copied = false; a.more(More.CLIP_SEND) }
     for (x in l) Btn(x, kind = Kind.OUTLINE, height = 42.dp) { a.say(x) }
 }
 

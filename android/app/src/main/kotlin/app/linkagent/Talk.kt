@@ -181,10 +181,13 @@ class Talk private constructor(private val context: Context) {
     /** The laptop is told separately. */
     fun clearNotices() { synchronized(this) { notices = emptyList(); unread = 0; save(null) } }
 
+    /** What this phone is called on the laptop. What was written here needs no name. */
+    private val mine = android.provider.Settings.Global.getString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL
+
     private fun line(o: JSONObject): Line {
         val card = o.optJSONObject("card")
         return Line(
-            o.getString("id"), o.getLong("at"), o.optBoolean("me"), o.getString("text"), o.optString("state", "done"), o.optString("from"),
+            o.getString("id"), o.getLong("at"), o.optBoolean("me"), o.getString("text"), o.optString("state", "done"), o.optString("from").let { if (it == mine) "" else it },
             o.optJSONObject("ask")?.let(::question), o.optString("picked").ifEmpty { null },
             card?.optJSONArray("ids")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
             card?.takeIf { it.getString("t") == "picture" }?.let { Picture(it.getString("name"), it.getLong("size"), areas(it.optJSONArray("screens"))) },
@@ -464,8 +467,8 @@ object Progress {
     fun say(c: Context, l: Line) {
         c.notes().createNotificationChannel(NotificationChannel("laptop", c.getString(R.string.channel), NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(c, "laptop").setSmallIcon(R.drawable.ic_note).setColor(Ink.accent.toArgb())
-            .setContentTitle(Talk.get(c).laptop.name.ifEmpty { "LinkAgent" }).setContentText(l.text).setStyle(Notification.BigTextStyle().bigText(l.text))
+        val n = Notification.Builder(c, "laptop").setSmallIcon(R.drawable.ic_note).setColor(Who.colour(l.from).toArgb())
+            .setContentTitle(l.from.ifEmpty { Talk.get(c).laptop.name.ifEmpty { "LinkAgent" } }).setContentText(l.text).setStyle(Notification.BigTextStyle().bigText(l.text))
             .setContentIntent(open).setAutoCancel(true).setWhen(l.at * 1000).setShowWhen(true)
         val base = l.id.hashCode() and 0xffff0
         // Whoever finds the locked phone must not answer for its owner.
@@ -479,6 +482,11 @@ object Progress {
         val p = PendingIntent.getBroadcast(c, base + 5, reply, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         if (q == null) n.addAction(Notification.Action.Builder(null, "Reply", p).addRemoteInput(RemoteInput.Builder("text").setLabel(c.getString(R.string.hint)).build()).mine())
         c.notes().notify(l.id, 1, n.build())
+        // Its picture takes a moment, and must not hold up the words.
+        l.picture?.let { x -> Laptop.pool.execute {
+            val b = runCatching { Laptop.get(c).picture(x.name, x.size)?.let { android.graphics.BitmapFactory.decodeFile(it.path) } }.getOrNull() ?: return@execute
+            if (c.notes().activeNotifications.any { it.tag == l.id }) c.notes().notify(l.id, 1, n.setOnlyAlertOnce(true).setLargeIcon(b).setStyle(Notification.BigPictureStyle().bigPicture(b).setSummaryText(l.text)).build())
+        } }
     }
 
     fun gone(c: Context, id: String) = c.notes().cancel(id, 1)

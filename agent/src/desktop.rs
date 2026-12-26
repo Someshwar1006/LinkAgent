@@ -31,6 +31,38 @@ async fn klipper<B: serde::Serialize + DynamicType>(bus: &Connection, method: &s
 }
 
 /// The laptop's own battery: percent, and whether it is plugged in.
+const PROFILES: &str = "net.hadess.PowerProfiles";
+const PROFILES_AT: &str = "/net/hadess/PowerProfiles";
+const SAVER: &str = "power-saver";
+
+/// "performance", "balanced" or "power-saver".
+async fn profile() -> Option<String> {
+    let sys = crate::exec::connect(true).await.ok()?;
+    let ask = sys.call_method(Some(PROFILES), PROFILES_AT, Some("org.freedesktop.DBus.Properties"), "Get", &(PROFILES, "ActiveProfile"));
+    let m = tokio::time::timeout(Duration::from_millis(700), ask).await.ok()?.ok()?;
+    m.body().deserialize::<zbus::zvariant::OwnedValue>().ok()?.try_into().ok()
+}
+
+pub async fn saves() -> bool {
+    profile().await.is_some_and(|p| p == SAVER)
+}
+
+/// Minutes until the battery is empty, or full while it charges.
+pub fn lasts(sys: &Path) -> Option<u32> {
+    let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).ok().map(|s| s.trim().to_string());
+    let num = |d: &Path, a: &str, b: &str| read(d, a).or_else(|| read(d, b)).and_then(|s| s.parse::<i64>().ok());
+    let d = std::fs::read_dir(sys).ok()?.flatten().map(|e| e.path()).find(|d| read(d, "type").as_deref() == Some("Battery") && read(d, "scope").as_deref() != Some("Device"))?;
+    let (has, flow) = (num(&d, "energy_now", "charge_now")?, num(&d, "power_now", "current_now")?.abs());
+    let todo = match read(&d, "status")?.as_str() {
+        "Discharging" => has,
+        "Charging" => num(&d, "energy_full", "charge_full")? - has,
+        _ => return None,
+    };
+    // Next to nothing flows for a moment after the plug moves.
+    let min = (todo.max(0) * 60).checked_div(flow)?;
+    (1..=1440).contains(&min).then_some(min as u32)
+}
+
 pub fn charge(sys: &Path) -> Option<(u8, bool)> {
     let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
     let mut all: Vec<_> = std::fs::read_dir(sys).ok()?.flatten().map(|e| e.path()).collect();
@@ -310,6 +342,30 @@ impl Exec {
         let name = tokio::process::Command::from(c).kill_on_drop(true).output();
         let (list, name) = tokio::join!(list, name);
         ears(&String::from_utf8_lossy(&list.ok()?.stdout), String::from_utf8_lossy(&name.ok()?.stdout).trim())
+    }
+
+    /// Saves power, which also cools the laptop, or goes back to what was set before.
+    pub async fn saver(&self, on: bool, root: &Path) -> Res<String> {
+        let said = if on { "The laptop saves power now. It is slower, but cooler. Say \"full power\" to end it." } else { "The laptop has its full power again." };
+        if self.dry {
+            return Ok(format!("[dry run] {said}"));
+        }
+        let kept = root.join("data/profile");
+        let now = profile().await.ok_or("This laptop has no power saving that I can switch.")?;
+        let to = if on {
+            if now == SAVER {
+                return Ok("The laptop saves power already.".into());
+            }
+            let _ = std::fs::write(&kept, &now);
+            SAVER.to_string()
+        } else {
+            let old = std::fs::read_to_string(&kept).unwrap_or_default();
+            if ["performance", "balanced"].contains(&old.trim()) { old.trim().into() } else { "balanced".into() }
+        };
+        let sys = crate::exec::connect(true).await.map_err(|e| format!("No system bus: {e}"))?;
+        let v = zbus::zvariant::Value::from(to.as_str());
+        let r = sys.call_method(Some(PROFILES), PROFILES_AT, Some("org.freedesktop.DBus.Properties"), "Set", &(PROFILES, "ActiveProfile", v)).await;
+        r.map(|_| said.into()).map_err(|e| format!("The laptop did not switch: {e}"))
     }
 
     /// `later` leaves time for the answer to reach the phone first.

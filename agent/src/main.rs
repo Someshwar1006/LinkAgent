@@ -55,6 +55,7 @@ mod catalog;
 mod steam;
 mod links;
 mod triggers;
+mod front;
 mod vitals;
 mod works;
 

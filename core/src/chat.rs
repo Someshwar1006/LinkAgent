@@ -191,6 +191,9 @@ pub struct Laptop {
     /// The lights of its keyboard and mouse.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lights: Option<Lights>,
+    /// The program in front, if one is. Never what its window shows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub front: String,
 }
 
 /// Whether everything is dark, or only the keyboard and the mouse.
@@ -220,6 +223,24 @@ pub struct Vitals {
     /// The Wi-Fi's name, and how strong it is in percent.
     pub wifi: String,
     pub signal: Option<u8>,
+    /// The program that works hardest while the laptop is busy, its part of the processor in percent, and whether it has a
+    /// window that can be closed.
+    pub top: String,
+    pub part: u8,
+    pub closes: bool,
+    /// Minutes until the battery is empty, or full while it charges.
+    pub lasts: Option<u32>,
+    /// Free space in GB, only when there is little.
+    pub room: Option<u32>,
+    /// It saves power, which also keeps it cool.
+    pub saver: bool,
+}
+
+impl Vitals {
+    /// Hot enough that something should be done about it.
+    pub fn hot(&self) -> bool {
+        self.cpu.is_some_and(|c| c >= 88) || self.gpu.is_some_and(|c| c >= 85)
+    }
 }
 
 /// What another program, such as an AI agent, says about its work.

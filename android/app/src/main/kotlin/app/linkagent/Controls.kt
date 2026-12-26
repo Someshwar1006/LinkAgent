@@ -66,7 +66,7 @@ fun ControlsPage(t: Talk, v: View, a: Acts) = LazyColumn(Modifier.fillMaxSize().
     // What is out of sight does not exist, so it costs nothing.
     val m = t.laptop
     item("head") { Head(m.name.ifEmpty { "Laptop" }, if (t.here) "Changes show there right away." else wayText(t).first) }
-    m.vitals?.let { item("body") { Box(Modifier.rise(0)) { Body(m, it, t.here) } } }
+    m.vitals?.let { item("body") { Box(Modifier.rise(0)) { Body(t, v, a, it) } } }
     if (m.players.isNotEmpty()) item("plays") { Column(Modifier.rise(1), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Playing(m.players[0], a)
         for (p in m.players.drop(1)) Beside(p, a)
@@ -81,10 +81,10 @@ fun ControlsPage(t: Talk, v: View, a: Acts) = LazyColumn(Modifier.fillMaxSize().
     item("deck") { Deck(t, v, a) }
 }
 
-/** The laptop's own state, and a sea that is as rough as it is busy and as warm as it is hot. */
+/** The laptop's own state, and in the middle what matters most right now. */
 @Composable
-private fun Body(m: Machine, x: Vitals, live: Boolean) {
-    val glow by animateColorAsState(heat(x.hot), tween(900), label = "glow")
+private fun Body(t: Talk, v: View, a: Acts, x: Vitals) {
+    val m = t.laptop
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Ink.card).border(1.dp, Ink.hair, RoundedCornerShape(26.dp))) {
         Column(Modifier.fillMaxWidth().padding(20.dp, 18.dp), Arrangement.spacedBy(18.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
@@ -99,7 +99,8 @@ private fun Body(m: Machine, x: Vitals, live: Boolean) {
                     Percent(m.battery.toFloat(), 6.dp, color = if (m.battery <= 15 && !m.charging) HOT else Ink.text)
                 }
             }
-            Sea(Modifier.fillMaxWidth().height(118.dp), (x.load ?: 0) / 100f, glow, live)
+            Now(t, v, a)
+            Rule()
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Gauge("Busy", x.load?.toFloat() ?: 0f, x.load?.let { "$it%" } ?: "", Ink.accent)
                 if (x.of > 0) Gauge("Memory", x.memory * 100f / x.of, "%.1f of %.0f GB".format(x.memory / 1024f, x.of / 1024f), Ink.accent)

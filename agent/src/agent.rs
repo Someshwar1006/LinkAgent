@@ -1338,6 +1338,7 @@ impl Agent {
                 }
                 Ok(if l.is_empty() { "No alarm is set.".into() } else { l.join("\n") })
             }
+            Action::Saver(on) => self.exec.saver(on, &self.paths.root).await,
             Action::Vital(Vital::Busy) => Ok(crate::vitals::busy(Path::new("/")).await),
             Action::Vital(v) => {
                 let l = crate::vitals::look(Path::new("/")).await;

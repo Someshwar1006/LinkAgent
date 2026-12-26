@@ -475,6 +475,8 @@ struct Phones {
     desk: String,
     laptop: Laptop,
     /// When the look that is under way began.
+    /// KWin tells which program is in front.
+    fronts: bool,
     glancing: Option<Instant>,
     /// When to look again.
     soon: Option<tokio::time::Instant>,
@@ -2277,9 +2279,16 @@ impl Phones {
         }
         self.glancing = Some(Instant::now());
         let (agent, tx, name) = (self.agent.clone(), self.tx.clone(), host_name());
+        let follow = self.watched() && !self.fronts;
+        self.fronts |= follow;
         tokio::task::spawn_local(async move {
+            if follow {
+                crate::front::watch(&agent.exec, &agent.paths.root).await;
+            }
             let vitals = crate::vitals::look(std::path::Path::new("/"));
-            let (mut l, v) = tokio::join!(agent.exec.glance(&name), vitals);
+            let (mut l, mut v) = tokio::join!(agent.exec.glance(&name), vitals);
+            // Only worth asking while something has to be done about it.
+            v.closes = v.hot() && !agent.exec.dry && crate::vitals::own(&v.top) && !agent.exec.windows(&v.top).await.is_empty();
             l.vitals = Some(v);
             let _ = tx.send(Msg::Glance(l)).await;
         });
@@ -2717,6 +2726,13 @@ impl Phones {
             Wish::File(path) => {
                 let r = self.offer(&path, None);
                 self.announce(&r.msg, if r.ok { State::Done } else { State::Failed }, None, Vec::new());
+            }
+            Wish::Front(id) => {
+                let name = crate::front::title(&id);
+                if name != self.laptop.front {
+                    self.laptop.front = name;
+                    self.laptop_rev = self.chat.touch();
+                }
             }
             Wish::Pick(ask, n) => {
                 let id = self.new_id();
@@ -3403,6 +3419,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         jobs: Jobs::default(),
         desk: String::new(),
         laptop: Laptop { name: host_name(), ..Default::default() },
+        fronts: false,
         glancing: None,
         soon: None,
         ears: None,
@@ -3830,6 +3847,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         l.blue = p.laptop.blue.clone();
                         l.paper = p.laptop.paper.clone();
                         l.quiet = p.laptop.quiet;
+                        l.front = p.laptop.front.clone();
                         l.lights = p.laptop.lights.clone();
                         if l != p.laptop {
                             p.laptop = l;
@@ -3975,6 +3993,9 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                 };
                 let _ = back.send(reply);
                 if stop {
+                    if p.fronts {
+                        crate::front::leave(&p.agent.exec).await;
+                    }
                     tokio::task::yield_now().await;
                     break;
                 }

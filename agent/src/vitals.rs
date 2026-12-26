@@ -2,7 +2,7 @@
 //! graphics card is not woken to be asked.
 use linkagent_core::asks::Vital;
 use linkagent_core::chat::Vitals;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -10,6 +10,8 @@ use std::time::Duration;
 thread_local! {
     /// The processor's time so far: busy, and all of it.
     static BEFORE: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// What each program had used at the last look, and all of the processor's time then. Only while the laptop is busy.
+    static TASKS: RefCell<Option<(HashMap<u32, Task>, u64)>> = const { RefCell::new(None) };
 }
 
 fn read(p: impl AsRef<Path>) -> Option<String> {
@@ -81,6 +83,29 @@ async fn tool(args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Whether closing this would only close a program, and not the desktop or LinkAgent.
+pub fn own(name: &str) -> bool {
+    !name.is_empty() && !["Linux itself", "linkagent", "plasmashell", "kwin_wayland", "kwin_x11", "Xwayland", "kded6", "krunner", "systemd"].contains(&name)
+}
+
+/// The hardest worker since the last look. To know that, every program has to be looked at, so a calm laptop is left alone.
+fn hardest(proc: &Path, load: Option<u8>, cpu: Option<i16>) -> (String, u8) {
+    let busy = load.is_some_and(|l| l >= 35) || cpu.is_some_and(|c| c >= 80);
+    let now = busy.then(|| read(proc.join("stat")).and_then(|s| times(&s))).flatten().map(|t| (tasks(proc), t.1));
+    let old = TASKS.replace(now);
+    TASKS.with_borrow(|now| {
+        let (Some(old), Some(now)) = (&old, now) else { return Default::default() };
+        let l = shares(&old.0, &now.0, now.1.saturating_sub(old.1));
+        l.into_iter().next().filter(|x| x.1 >= 5).map(|x| (x.0, x.1.min(100) as u8)).unwrap_or_default()
+    })
+}
+
+/// Free space in GB, if it is less than 10 GB or a twentieth.
+fn room(free: u64, all: u64) -> Option<u32> {
+    const GB: u64 = 1_000_000_000;
+    (all > 0 && (free < 10 * GB || free < all / 20)).then_some((free / GB) as u32)
+}
+
 pub async fn look(root: &Path) -> Vitals {
     let (sys, proc) = (root.join("sys"), root.join("proc"));
     let real = root == Path::new("/");
@@ -98,19 +123,30 @@ pub async fn look(root: &Path) -> Vitals {
         let l = tool(&["nmcli", "-t", "-f", "TYPE,NAME", "connection", "show", "--active"]).await?;
         l.lines().find_map(|l| l.strip_prefix("802-11-wireless:")).map(|n| n.replace("\\:", ":"))
     };
-    let (gpu, wifi) = tokio::join!(card, wifi);
+    let saver = async { real && crate::desktop::saves().await };
+    let (gpu, wifi, saver) = tokio::join!(card, wifi, saver);
     let (memory, of) = memory(&proc).unwrap_or_default();
+    let cpu = chip(&sys, &["coretemp", "k10temp", "zenpower", "cpu_thermal", "dell_smm", "acpitz"]);
+    let load = load(&proc);
+    let (top, part) = hardest(&proc, load, cpu);
+    let home = std::env::var_os("HOME").filter(|_| real);
     Vitals {
-        cpu: chip(&sys, &["coretemp", "k10temp", "zenpower", "cpu_thermal", "dell_smm", "acpitz"]),
+        cpu,
         gpu,
         drive: chip(&sys, &["nvme", "drivetemp"]),
         fans: fans(&sys),
-        load: load(&proc),
+        load,
         memory,
         of,
         up: up(&proc),
         signal: read(proc.join("net/wireless")).and_then(|t| strength(&t)),
         wifi: wifi.unwrap_or_default(),
+        top,
+        part,
+        closes: false,
+        lasts: crate::desktop::lasts(&sys.join("class/power_supply")),
+        room: home.and_then(|h| crate::alerts::space(Path::new(&h))).and_then(|(free, all)| room(free, all)),
+        saver,
     }
 }
 
@@ -273,6 +309,22 @@ mod tests {
         BEFORE.set((0, 0));
         let v = look(&d).await;
         assert_eq!((v.cpu, v.drive, v.gpu, v.load, v.signal, v.fans.as_slice(), v.up), (Some(71), Some(56), None, Some(20), Some(100), &[2450u32][..], 7300));
+        assert_eq!((v.top.as_str(), v.lasts), ("", None));
+        // Busy now: the second look knows who it is.
+        put("proc/77/stat", "77 (x) S 1 1 1 0 0 0 0 0 0 0 100 0 0 0\n");
+        put("proc/77/cmdline", "blender\0");
+        put("proc/stat", "cpu  900 0 100 800 100 0 0 0 0 0\n");
+        put("sys/class/power_supply/BAT0/type", "Battery\n");
+        put("sys/class/power_supply/BAT0/status", "Discharging\n");
+        put("sys/class/power_supply/BAT0/charge_now", "2000000\n");
+        put("sys/class/power_supply/BAT0/current_now", "1000000\n");
+        assert_eq!(look(&d).await.lasts, Some(120));
+        put("proc/77/stat", "77 (x) S 1 1 1 0 0 0 0 0 0 0 700 0 0 0\n");
+        put("proc/stat", "cpu  1700 0 100 1000 100 0 0 0 0 0\n");
+        let busy = look(&d).await;
+        assert_eq!((busy.load, busy.top.as_str(), busy.part), (Some(80), "x", 60));
+        assert_eq!((room(8_000_000_000, 100_000_000_000), room(60_000_000_000, 500_000_000_000), room(20_000_000_000, 500_000_000_000)), (Some(8), None, Some(20)));
+        assert!(own("blender") && !own("plasmashell") && !own(""));
         let s = say(&v, Vital::Heat);
         assert!(s.starts_with("The processor is at 71 °C. That is normal.") && s.contains("Drive: 56 °C") && s.contains("Fan: 2450"), "{s}");
         assert_eq!(say(&v, Vital::Memory), "9.5 of 15.3 GB of memory are in use, 5.7 GB are free.");

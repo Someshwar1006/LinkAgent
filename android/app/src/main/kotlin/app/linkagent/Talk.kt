@@ -49,6 +49,8 @@ data class Report(val from: String, val task: String, val text: String, val phas
 data class Vitals(
     val cpu: Int? = null, val gpu: Int? = null, val drive: Int? = null, val fans: List<Int> = emptyList(), val load: Int? = null,
     val memory: Long = 0, val of: Long = 0, val up: Long = 0, val wifi: String = "", val signal: Int? = null,
+    /** Who works hardest while it is busy, minutes the battery lasts or takes, and the free GB if there are few. */
+    val top: String = "", val part: Int = 0, val closes: Boolean = false, val lasts: Int? = null, val room: Int? = null, val saver: Boolean = false,
 ) {
     val hot get() = listOfNotNull(cpu, gpu).maxOrNull()
 }
@@ -95,7 +97,7 @@ data class Player(
 data class Machine(
     val name: String = "", val battery: Int? = null, val charging: Boolean = false, val volume: Int? = null, val muted: Boolean = false,
     val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "",
-    val players: List<Player> = emptyList(), val quiet: Boolean = false, val vitals: Vitals? = null, val lights: Lamps? = null,
+    val players: List<Player> = emptyList(), val quiet: Boolean = false, val vitals: Vitals? = null, val lights: Lamps? = null, val front: String = "",
 )
 
 /** How well this phone hears its Wi-Fi, in percent. Null without one. */
@@ -166,10 +168,10 @@ class Talk private constructor(private val context: Context) {
         o.optJSONArray("players").all().map {
             Player(it.getString("name"), it.optString("title"), it.optBoolean("playing"), it.optBoolean("skips"), it.int("volume"), it.optBoolean("muted"), it.optLong("long"), it.optLong("at"))
         }, o.optBoolean("quiet"), o.optJSONObject("vitals")?.let { v ->
-            Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"))
+            Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"), v.optString("top"), v.optInt("part"), v.optBoolean("closes"), v.int("lasts"), v.int("room"), v.optBoolean("saver"))
         }, o.optJSONObject("lights")?.let { l ->
             Lamps(l.optBoolean("out"), l.optBoolean("dark"))
-        })
+        }, o.optString("front"))
 
     private fun announced(l: List<JSONObject>, whole: Boolean) {
         val new = l.map { Notice(it.getLong("id"), it.optLong("rev"), it.getLong("at"), it.optString("app"), it.optString("title"), it.optString("text")) }

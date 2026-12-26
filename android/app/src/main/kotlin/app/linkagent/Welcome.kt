@@ -42,7 +42,16 @@ import kotlin.math.sqrt
 enum class Act { HELLO, SAY, BOTH, YOURS, CODE, JOINED, ALLOW }
 
 /** What the dots can be. */
-private enum class Shape { BALL, VOICE, BOTH, LOCK, CODE, SEEK, TICK }
+private enum class Shape : Form {
+    BALL, VOICE, BOTH, LOCK, CODE, SEEK, TICK;
+    override fun dot(i: Int, t: Float, o: FloatArray) = Cloud.dot(this, i, t, o)
+}
+
+/** Something the dots of a [Swarm] can be: where dot [i] is at a time, in a square from -1 to 1, then its size and light. */
+interface Form { fun dot(i: Int, t: Float, o: FloatArray) }
+
+fun ball(i: Int, t: Float, o: FloatArray, works: Boolean = false) = Cloud.dot(if (works) Shape.SEEK else Shape.BALL, i, t, o)
+fun tick(i: Int, t: Float, o: FloatArray) = Cloud.dot(Shape.TICK, i, t, o)
 
 private const val N = 420
 private const val TAU = (2 * PI).toFloat()
@@ -155,14 +164,14 @@ private object Cloud {
     }
 }
 
-/** The dots of the welcome. They fly from one shape into the next, each at its own moment and on a small bow. */
+/** Dots that make a picture, of one [tint] or in all colours. They fly from one shape into the next, each at its own moment and on a small bow. */
 @Composable
-private fun Swarm(m: Modifier, shape: Shape, high: Float, wide: Float, joy: Int) {
-    val t = ticks { 60 }
+fun Swarm(m: Modifier, shape: Form, high: Float, wide: Float, joy: Int, tint: Color? = null, fps: Int = 60) {
+    val part = remember { Animatable(0f) }
+    val t = ticks { if (part.isRunning) 60 else fps }
     // Where each dot is right now, so that a new shape can begin from anywhere.
     val at = remember { FloatArray(N * 4).also { for (i in 0 until N) { val a = i * 2.4f; val far = 1.8f + (i * 37 % 100) / 60f; it[i * 4] = cos(a) * far; it[i * 4 + 1] = sin(a) * far * 1.4f; it[i * 4 + 2] = 0.5f } } }
     val from = remember { FloatArray(N * 4) }
-    val part = remember { Animatable(0f) }
     val burst = remember { Animatable(0f) }
     var now by remember { mutableStateOf(shape) }
     LaunchedEffect(shape) {
@@ -177,11 +186,11 @@ private fun Swarm(m: Modifier, shape: Shape, high: Float, wide: Float, joy: Int)
     Canvas(m) {
         val time = t.value; val p = part.value; val k = burst.value
         val r = minOf(size.width, size.height * 0.62f) * w
-        val inks = Grain.set("swarm", accent) { List(40) { val h = it / 8 / 4f; (if (h < 0.5f) lerp(accent, Color(0xFFF0A6CA), h * 2) else lerp(Color(0xFFF0A6CA), Color(0xFFFFC98A), h * 2 - 1)).copy(alpha = 0.08f + 0.92f * (it % 8) / 7f) } }
+        val inks = if (tint != null) Grain.set("tint", tint) { List(40) { val h = it / 8 / 4f; lerp(lerp(tint, Color.White, 0.22f), tint, h).copy(alpha = 0.08f + 0.92f * (it % 8) / 7f) } } else Grain.set("swarm", accent) { List(40) { val h = it / 8 / 4f; (if (h < 0.5f) lerp(accent, Color(0xFFF0A6CA), h * 2) else lerp(Color(0xFFF0A6CA), Color(0xFFFFC98A), h * 2 - 1)).copy(alpha = 0.08f + 0.92f * (it % 8) / 7f) } }
         val one = r * 0.052f
         Grain.begin()
         for (i in 0 until N) {
-            Cloud.dot(now, i, time, o)
+            now.dot(i, time, o)
             val j = i * 4
             if (p < 1f) {
                 val late = (i * 61 % 97) / 97f * 0.42f

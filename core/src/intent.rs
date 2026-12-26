@@ -75,6 +75,8 @@ pub enum Action {
     Auto(Option<(String, bool)>),
     /// Do not disturb, on the laptop and the phone, for so many seconds. None ends it.
     Quiet(Option<i64>),
+    /// Save power and stay cool, or go back to how it was.
+    Saver(bool),
     /// Makes a noise so that somebody finds the laptop.
     Ring,
     /// What the phone's messages and mails are about.
@@ -505,6 +507,9 @@ fn exact(input: &str) -> Option<Intent> {
     }
     if let Some(l) = crate::glow::read(input) {
         return Some(Intent::Do(Action::Light(l)));
+    }
+    if let Some(on) = saver(input) {
+        return Some(Intent::Do(Action::Saver(on)));
     }
     let low = input.trim().to_lowercase();
     let on = ["save it on ", "download it on ", "download it to ", "save it to ", "store it on "];
@@ -1029,6 +1034,19 @@ fn bridge(t: &[&str]) -> Option<Action> {
     matches!(t, ["phone", "to", "laptop", ..]).then_some(Action::Tune(!ends))
 }
 
+/// "save power", "cool the laptop down", "full power"
+fn saver(input: &str) -> Option<bool> {
+    let low = input.to_lowercase();
+    let t: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "the" | "my" | "please" | "mode" | "laptop" | "turn" | "switch" | "now" | "enable")).collect();
+    Some(match t.as_slice() {
+        ["save" | "saving", "power" | "battery"] | ["power" | "battery", "saver" | "saving"] | ["power" | "battery", "saver" | "saving", "on"] | ["on", "power" | "battery", "saver" | "saving"] => true,
+        ["cool", "down"] | ["cool", "it", "down"] | ["low", "power"] => true,
+        ["power" | "battery", "saver" | "saving", "off"] | ["off" | "stop" | "disable", "power" | "battery", "saver" | "saving"] | ["stop", "saving", "power" | "battery"] => false,
+        ["full" | "normal", "power" | "speed"] => false,
+        _ => return None,
+    })
+}
+
 /// "do not disturb for 2 hours", "dnd off"
 fn quiet(t: &[&str]) -> Option<Action> {
     let hush = matches!(t, ["be" | "stay" | "keep", "quiet", "for" | "until", ..]);
@@ -1410,6 +1428,11 @@ mod tests {
             ("do not disturb for 2 hours", "Quiet(Some(7200))"),
             ("dnd for half an hour", "Quiet(Some(1800))"),
             ("turn off dnd", "Quiet(None)"),
+            ("Save power", "Saver(true)"),
+            ("cool my laptop down", "Saver(true)"),
+            ("turn on power saver", "Saver(true)"),
+            ("battery saver off", "Saver(false)"),
+            ("full speed", "Saver(false)"),
             ("what do you do by yourself", "Auto(None)"),
             ("auto codes off", "Auto(Some((\"codes\", false)))"),
             ("turn on the automatic brief", "Auto(Some((\"brief\", true)))"),

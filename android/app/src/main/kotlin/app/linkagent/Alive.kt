@@ -148,34 +148,6 @@ fun Core(m: Modifier, mood: Mood = Mood.IDLE, done: Any? = null, dots: Int = 260
     }
 }
 
-/** A sea of dots seen from above its shore. The busier the laptop, the higher the waves; the hotter, the warmer they glow. */
-@Composable
-fun Sea(m: Modifier, busy: Float, color: Color, on: Boolean = true) {
-    val t = ticks(on)
-    val high by animateFloatAsState(busy.coerceIn(0f, 1f), spring(stiffness = 30f), label = "sea")
-    Canvas(m) {
-        val now = t.value
-        val rows = 15; val cols = 36
-        val inks = Grain.set("sea", color) { List(12) { lerp(Ink.line, color, 0.2f + it / 3 * 0.27f).copy(alpha = 0.35f + 0.22f * (it % 3) + 0.05f * (it / 3)) } }
-        val one = 1.dp.toPx()
-        Grain.begin()
-        for (j in 0 until rows) {
-            val d = j / (rows - 1f)
-            val base = size.height * (0.2f + 0.78f * d.pow(1.55f))
-            val spread = size.width * (0.82f + 0.62f * d)
-            for (i in 0 until cols) {
-                val x = i / (cols - 1f) - 0.5f
-                val wave = sin(i * 0.38f + now * 0.9f + j * 0.35f) * 0.5f + sin(i * 0.17f - now * 0.6f + j * 0.62f) * 0.5f
-                val up = wave * size.height * (0.035f + 0.15f * high) * (0.4f + d)
-                val h = ((wave + 1f) / 2f).coerceIn(0f, 0.999f)
-                val hi = (h * 4).toInt(); val di = (d * 2.99f).toInt()
-                Grain.add(center.x + x * spread, base - up, (1.7f + 1.2f * di + 0.35f * hi) * one, inks[hi * 3 + di])
-            }
-        }
-        Grain.end(this)
-    }
-}
-
 /** A record made of dots. It takes a moment to get going, and to stop. */
 @Composable
 fun Vinyl(m: Modifier, plays: Boolean, color: Color = Ink.accent) {

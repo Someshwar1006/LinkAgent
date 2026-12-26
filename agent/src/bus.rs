@@ -6,7 +6,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::{fdo, interface, Connection};
 
 pub const PATH: &str = "/app/linkagent";
-const NAME: &str = "app.linkagent";
+pub const NAME: &str = "app.linkagent";
 
 /// What the widget wants. Handled by the daemon's loop.
 pub enum Wish {
@@ -30,6 +30,8 @@ pub enum Wish {
     Apps(oneshot::Sender<String>),
     /// Show this app of the phone in a window.
     App(String),
+    /// KWin says which program is in front.
+    Front(String),
 }
 
 struct Service(mpsc::Sender<Wish>);
@@ -85,6 +87,10 @@ impl Service {
 
     async fn pick(&self, ask: String, n: i32) -> fdo::Result<()> {
         self.0.send(Wish::Pick(ask, n)).await.map_err(gone)
+    }
+
+    async fn front(&self, id: String) -> fdo::Result<()> {
+        self.0.send(Wish::Front(id)).await.map_err(gone)
     }
 
     async fn run(&self, text: String) -> fdo::Result<(bool, String)> {

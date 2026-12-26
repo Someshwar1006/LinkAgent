@@ -172,6 +172,7 @@ object Update {
 
     /** What this version brings. */
     val NEWS = listOf(
+        Triple(Draw.LAPTOP, "A card that knows", "What matters on the laptop, and what to do about it"),
         Triple(Draw.MOON, "Lights out", "Everything dark, the laptop on and unlocked"),
         Triple(Draw.SPARK, "A new welcome", "Setting up is a little show now"),
         Triple(Draw.CHECK, "Payment apps work", "LinkAgent no longer asks for accessibility"),

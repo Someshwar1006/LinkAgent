@@ -52,7 +52,7 @@ class ScreensTest {
                 Job("c", "Copying videos to the USB drive", "Files", percent = 88, left = 40), Job("d", "backup.tar.gz", "LinkAgent", phase = "done", total = 18_000_000)),
             Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf(
                 Player("Spotify", "Evening Water by Slow Harbour", true, true, 62, false, 214, System.currentTimeMillis() / 1000 - 97),
-                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps()), "Shut down", way,
+                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps(), front = "Blender"), "Shut down", way,
         )
         pretend(System.currentTimeMillis() / 1000 - 3, listOf(Report("Claude", "Phone app build", "Compiling, then the tests", "running", 62, at)))
         auto = listOf(Auto("power", "", true), Auto("codes", "", true), Auto("games", "", false))
@@ -179,10 +179,10 @@ class ScreensTest {
     /** Every picture of the laptop's card. */
     private fun now() {
         RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-hdpi")
-        val l = listOf(Pic.ASK to 0f, Pic.HOT to 0.7f, Pic.BATTERY to 0.17f, Pic.DRIVE to 0.95f, Pic.GET to 0.64f, Pic.WINDOW to 0f, Pic.WORK to 0f, Pic.DONE to 0f)
+        val l = listOf(Pic.ASK to 0f, Pic.HOT to 0.7f, Pic.BATTERY to 0.17f, Pic.DRIVE to 0.95f, Pic.WINDOW to 0f, Pic.WORK to 0f)
         for ((p, n) in l) shoot("now-${p.name.lowercase()}") {
             androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize().background(Ink.card).padding(20.dp)) {
-                Scenes(listOf(Matter("a", p, Ink.accent, "Only 8 GB free", "Large files are the quickest way to more room.", n, if (p == Pic.GET) 64 else null, listOf(Deed("Pause", Draw.PAUSE) {}, Deed("Then shut down", Draw.MOON) {})), Matter("b", Pic.CALM, Ink.accent, "All good")))
+                Scenes(listOf(Matter("a", p, Ink.accent, "Only 8 GB free", "Large files are the quickest way to more room.", n, listOf(Deed("Pause", Draw.PAUSE) {}, Deed("Lights out", Draw.MOON) {})), Matter("b", Pic.CALM, Ink.accent, "All good")))
             }
         }
     }

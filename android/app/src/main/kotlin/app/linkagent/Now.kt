@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -37,7 +36,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -49,26 +47,10 @@ import kotlin.math.sqrt
 
 private const val TURN = (2 * PI).toFloat()
 
+private val CHANCE = java.util.Random(7).let { r -> FloatArray(4096) { r.nextFloat() } }
+
 /** The pictures of the card, each out of the same dots. [level] is how full, far or hot it is, from 0 to 1. */
 enum class Pic : Form {
-    /** A ring that closes, and dots that are drawn into it. */
-    GET {
-        override fun dot(i: Int, t: Float, o: FloatArray) {
-            if (i < 260) {
-                val u = (i / 2) / 130f
-                val a = u * TURN - TURN / 4
-                val w = 0.93f + (i % 2) * 0.1f
-                val head = exp(-((u - level) * 26f).pow(2))
-                o[0] = cos(a) * w; o[1] = sin(a) * w
-                o[2] = 0.85f + 0.6f * head; o[3] = if (u <= level) 0.7f + 0.3f * sin(t * 2.6f - u * 12f) else 0.13f + 0.8f * head
-            } else {
-                val u = (grain(i) + t * 0.22f) % 1f
-                val a = i * 2.4f + u * 1.6f
-                val far = 2.15f - 1.05f * u
-                o[0] = cos(a) * far; o[1] = sin(a) * far * 0.62f; o[2] = 0.5f + 0.4f * u; o[3] = 0.75f * sin(u * PI.toFloat())
-            }
-        }
-    },
     /** A fire that burns higher the hotter it is. */
     HOT {
         override fun dot(i: Int, t: Float, o: FloatArray) {
@@ -141,12 +123,12 @@ enum class Pic : Form {
     /** All is well: a calm little world. */
     CALM { override fun dot(i: Int, t: Float, o: FloatArray) = ball(i, t, o) },
     /** The same one, hard at work. */
-    WORK { override fun dot(i: Int, t: Float, o: FloatArray) = ball(i, t, o, true) },
-    DONE { override fun dot(i: Int, t: Float, o: FloatArray) = tick(i, t, o) };
+    WORK { override fun dot(i: Int, t: Float, o: FloatArray) = ball(i, t, o, true) };
 
     var level = 0f
 
-    protected fun grain(i: Int) = ((i * 73) % 421) / 421f
+    /** Always the same number between 0 and 1 for a dot, and no pattern among them. */
+    protected fun grain(i: Int) = CHANCE[i and 4095]
 
     /** Along the edge of a box with round corners, from 0 to 1 all the way round. */
     protected fun edge(u: Float, w: Float, h: Float, o: FloatArray, soft: Float = 0.2f) {
@@ -169,7 +151,7 @@ enum class Pic : Form {
 class Deed(val name: String, val icon: String, val act: () -> Unit)
 
 /** One thing about the laptop, with its picture. */
-class Matter(val key: String, val pic: Pic, val color: Color, val title: String, val text: String = "", val level: Float = 0f, val percent: Int? = null, val deeds: List<Deed> = emptyList())
+class Matter(val key: String, val pic: Pic, val color: Color, val title: String, val text: String = "", val level: Float = 0f, val deeds: List<Deed> = emptyList())
 
 private val RED = Color(0xFFFF7A6B)
 private val AMBER = Color(0xFFFFB87A)
@@ -178,8 +160,8 @@ private val SKY = Color(0xFF93B4FF)
 
 private fun lasting(min: Int) = when { min < 60 -> "$min min"; min % 60 == 0 -> "${min / 60} h"; else -> "${min / 60} h ${min % 60} min" }
 
-/** Everything worth knowing about the laptop right now, the most urgent first. [ended] is a download that has just finished. */
-fun scenes(t: Talk, v: View, a: Acts, ended: Job? = null): List<Matter> {
+/** What is worth knowing about the laptop right now, the most urgent first. Downloads and renders have a page of their own. */
+fun scenes(t: Talk, v: View, a: Acts): List<Matter> {
     val m = t.laptop; val x = m.vitals ?: Vitals()
     if (!t.here) return listOf(Matter("away", Pic.CALM, Ink.dim, "Out of reach", "This is how it was when I last heard from it."))
     val talk = { s: String -> { a.say(s); v.tab = Tab.CHAT } }
@@ -201,22 +183,10 @@ fun scenes(t: Talk, v: View, a: Acts, ended: Job? = null): List<Matter> {
     if (m.battery != null && m.battery <= 20 && !m.charging) l += Matter("battery", Pic.BATTERY, if (m.battery <= 10) RED else AMBER, "${m.battery}% battery left",
         if (x.lasts != null) "Enough for about ${lasting(x.lasts)} at this pace." else "Plug it in soon.", m.battery / 100f,
         deeds = listOfNotNull(if (x.saver) null else Deed("Save power", Draw.MOON) { a.quietly("save power") }, Deed("Lights out", Draw.SCREEN) { a.quietly("lights out") }))
-    if (ended != null) l += Matter("done ${ended.id}", Pic.DONE, MINT, "Finished", ended.name, deeds = listOf(Deed("Send here", Draw.PHONE, talk("send ${ended.name} to my phone"))))
-    val running = t.jobs.filter { it.active }
-    running.firstOrNull()?.let { j ->
-        val still = j.phase == "paused"
-        val more = if (running.size > 1) "and ${running.size - 1} more" else null
-        l += Matter("get ${j.id}", Pic.GET, if (still) Ink.dim else SKY, j.name, listOfNotNull(if (still) "Paused" else j.time(), if (!still && j.speed > 0) "${Job.size(j.speed)}/s" else null, more).joinToString(", "), (j.percent ?: 0) / 100f, j.percent,
-            listOfNotNull(if (j.canPause) Deed(if (still) "Go on" else "Pause", if (still) Draw.PLAY else Draw.PAUSE) { a.job(j.id, if (still) "resume" else "pause") } else null,
-                if (t.after.isEmpty()) Deed("Then shut down", Draw.MOON) { a.quietly("shut down when it's done") } else Deed("Keep it on", Draw.SUN) { a.quietly("keep it on") }))
-    }
-    t.reports.firstOrNull { it.active && it.phase == "running" }?.let { r ->
-        l += Matter("work ${r.from} ${r.task}", if (r.percent != null) Pic.GET else Pic.WORK, Who.colour(r.from), r.task.ifEmpty { r.from }, listOf(r.from, r.text).filter { it.isNotEmpty() && it != r.task }.joinToString(": "), (r.percent ?: 0) / 100f, r.percent, listOf(Deed("See all", Draw.NEXT) { v.tab = Tab.DOWNLOADS }))
-    }
     if (x.room != null) l += Matter("room", Pic.DRIVE, AMBER, if (x.room < 1) "The drive is full" else "Only ${x.room} GB free", "Large files are the quickest way to more room.", 0.95f, deeds = listOf(Deed("Show the largest", Draw.FOLDER, talk("biggest files"))))
     if (!hot && (x.load ?: 0) >= 70 && who.isNotEmpty()) l += Matter("busy", Pic.WORK, AMBER, "Hard at work, ${x.load}%", who, deeds = listOf(cool))
     val live = t.way == Way.LOCAL && t.via != Via.BLUE
-    val see = Deed("Show my screen", Draw.SCREEN) { v.page = if (live) Page.LIVE else Page.SCREEN }
+    val see = Deed("See screen", Draw.SCREEN) { v.page = if (live) Page.LIVE else Page.SCREEN }
     if (m.front.isNotEmpty()) l += Matter("front", Pic.WINDOW, SKY, m.front, "Open on your laptop right now.", deeds = listOf(see, Deed("Lock", Draw.LOCK) { a.quietly("lock") }))
     val rest = listOfNotNull(x.cpu?.let { "$it °C" }, if (x.up > 0) "on for ${long(x.up)}" else null, if (m.charging && x.lasts != null) "battery full in ${lasting(x.lasts)}" else null)
     l += Matter("calm", Pic.CALM, Ink.accent, if (hot || x.room != null) "The rest is fine" else "All good", rest.joinToString(", ").replaceFirstChar { it.uppercase() }, deeds = if (m.front.isEmpty()) listOf(see) else if (x.saver) listOf(cool) else emptyList())
@@ -226,15 +196,7 @@ fun scenes(t: Talk, v: View, a: Acts, ended: Job? = null): List<Matter> {
 /** What matters on the laptop right now, in dots, and what can be done about it. A swipe shows the next thing. */
 @Composable
 fun Now(t: Talk, v: View, a: Acts) {
-    // A download that was running a moment ago and is done now gets its tick.
-    val was = remember { mutableSetOf<String>() }
-    var ended by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(t.jobs) {
-        t.jobs.firstOrNull { it.phase == "done" && it.id in was }?.let { ended = it; was -= it.id }
-        for (j in t.jobs) if (j.active) was += j.id
-    }
-    LaunchedEffect(ended) { if (ended != null) { delay(20_000); ended = null } }
-    Scenes(scenes(t, v, a, ended), t.here)
+    Scenes(scenes(t, v, a), t.here)
 }
 
 @Composable
@@ -255,10 +217,7 @@ fun Scenes(l: List<Matter>, live: Boolean = true) {
         }) { c, d -> far += d; c.consume() }
     }
     Column(Modifier.fillMaxWidth().then(swipe), Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.fillMaxWidth().height(172.dp), Alignment.Center) {
-            Swarm(Modifier.fillMaxSize(), s.pic, 0.5f, 0.72f, if (s.pic == Pic.DONE) 1 else 0, color, if (live) 30 else 10)
-            if (s.percent != null) Percent(s.percent.toFloat(), 5.dp)
-        }
+        Swarm(Modifier.fillMaxWidth().height(172.dp), s.pic, 0.5f, 0.72f, 0, color, if (live) 30 else 10)
         AnimatedContent(s.key, transitionSpec = { (fadeIn(tween(260, 120)) + slideInVertically(tween(320, 90)) { it / 5 }) togetherWith fadeOut(tween(120)) }, label = "words") { key ->
             // While one goes and the other comes, each keeps its own words.
             val keep = remember { mutableStateOf(s) }

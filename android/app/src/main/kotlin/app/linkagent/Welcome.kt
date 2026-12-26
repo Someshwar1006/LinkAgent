@@ -51,7 +51,6 @@ private enum class Shape : Form {
 interface Form { fun dot(i: Int, t: Float, o: FloatArray) }
 
 fun ball(i: Int, t: Float, o: FloatArray, works: Boolean = false) = Cloud.dot(if (works) Shape.SEEK else Shape.BALL, i, t, o)
-fun tick(i: Int, t: Float, o: FloatArray) = Cloud.dot(Shape.TICK, i, t, o)
 
 private const val N = 420
 private const val TAU = (2 * PI).toFloat()

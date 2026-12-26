@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 FROM=$1; TO=$2; BASE=models/functiongemma/base; LIKE=$(ls models/functiongemma/*Q4_K_M.gguf | head -1); DATA=models/linkagent-training
-PY=../Projects/env/bin/python; L=$(ls -d ../Projects/tools/llama/*/ | head -1)
+PY=../Projects/env/bin/python; L=$(dirname "$(ls ../Projects/tools/llama/*/llama-imatrix | head -1)")
 export LD_LIBRARY_PATH=$L CUDA_VISIBLE_DEVICES=
 nice "$PY" -I -B tools/train/export.py "$BASE" "$LIKE" "$FROM/layers.pt" "$FROM/f16.gguf"
 # Which weights matter most is measured with the examples themselves, so that they keep the most precision.

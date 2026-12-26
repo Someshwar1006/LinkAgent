@@ -92,6 +92,14 @@ pub fn sentence(name: &str, args: &Args) -> Option<String> {
                 Some(w) => format!("{verb} {w}"),
             })
         }
+        // Says when something is done, and may then turn the laptop off.
+        "wait" => match (number("level"), get("for"), get("then")) {
+            (Some(n), ..) => Some(format!("tell me when my {} is at {n}%", if is("device") == "phone" { "phone" } else { "laptop" })),
+            (_, Some(what), None) => Some(format!("tell me when the {what} is done")),
+            (_, Some(what), Some("shutdown")) => Some(format!("shut down when the {what} is done")),
+            (_, Some(what), Some(v @ ("sleep" | "restart"))) => Some(format!("{v} when the {what} is done")),
+            _ => None,
+        },
         "battery" => fixed(if is("device") == "phone" { "phone battery" } else { "battery" }),
         "status" => fixed(match is("what") {
             "temperature" => "how hot is my laptop",
@@ -229,7 +237,8 @@ mod tests {
             ("volume{level:40}", "VolumeSet(40)"), ("volume{app:<escape>spotify<escape>,change:<escape>down<escape>}", "Program(\"Spotify\""), ("brightness{change:<escape>down<escape>}", "BrightnessStep"),
             ("brightness{screen:<escape>monitor<escape>,level:30}", "Glow("), ("music{action:<escape>next<escape>}", "Media(Next)"), ("play{what:<escape>lofi<escape>}", "Play("), ("open{name:<escape>gimp<escape>}", "Open("),
             ("close{name:<escape>gimp<escape>}", "Close("), ("power{action:<escape>shutdown<escape>,when:<escape>in 30 min<escape>}", "Later("), ("power{action:<escape>sleep<escape>,when:<escape>after the downloads<escape>}", "After("),
-            ("battery{device:<escape>phone<escape>}", "PhoneBattery"), ("status{what:<escape>busy<escape>}", "Vital(Busy)"), ("status{what:<escape>temperature<escape>}", "Vital(Heat)"), ("downloads{action:<escape>list<escape>}", "Jobs"),
+            ("wait{for:<escape>app build<escape>}", "Watch(\"build\")"), ("wait{for:<escape>claude<escape>}", "Watch(\"claude\")"), ("wait{for:<escape>render<escape>,then:<escape>shutdown<escape>}", "Once(\"render\", Shutdown)"),
+            ("wait{device:<escape>phone<escape>,level:100}", "Level(\"phone\", 100)"), ("battery{device:<escape>phone<escape>}", "PhoneBattery"), ("status{what:<escape>busy<escape>}", "Vital(Busy)"), ("status{what:<escape>temperature<escape>}", "Vital(Heat)"), ("downloads{action:<escape>list<escape>}", "Jobs"),
             ("find_file{words:<escape>camera logs<escape>,when:<escape>last tuesday<escape>}", "Find("), ("find_file{kind:<escape>pdf<escape>,which:<escape>latest<escape>,where:<escape>phone<escape>,then:<escape>open<escape>}", "Plan("),
             ("find_file{words:<escape>resume<escape>,then:<escape>nikhil<escape>}", "Plan("), ("folder{name:<escape>downloads<escape>}", "Folder("), ("screen{action:<escape>shot<escape>}", "Screenshot"), ("ring{device:<escape>laptop<escape>}", "Ring"),
             ("alarm{time:<escape>6 30 am<escape>}", "Alarm"), ("alarm{minutes:10}", "Alarm"), ("remind{text:<escape>pay rent<escape>,when:<escape>tomorrow at 9<escape>}", "Remind"), ("message{person:<escape>uncle raj<escape>,text:<escape>im late<escape>}", "Text(\"uncle raj\", \"im late\")"),

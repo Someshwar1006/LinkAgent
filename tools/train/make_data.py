@@ -43,7 +43,7 @@ SLOTS = {
     "mins": lambda: str(R.choice([1, 2, 3, 5, 5, 10, 10, 15, 20, 25, 30, 45, 60, 90, R.randrange(1, 60)])), "app": lambda: R.choice(APPS), "prog": lambda: R.choice(PROGS), "player": lambda: R.choice(PLAYERS), "person": lambda: R.choice(PEOPLE),
     "msg": lambda: R.choice(MSG), "song": lambda: R.choice(SONGS), "task": lambda: R.choice(TASKS), "fwords": lambda: R.choice(WORDS), "kind": lambda: R.choice(KINDS), "when": lambda: R.choice(WHENS), "clock": lambda: R.choice(CLOCK),
     "rwhen": lambda: R.choice(RWHEN), "delay": lambda: R.choice(DELAY), "topic": lambda: R.choice(TOPIC), "query": lambda: R.choice(QUERY), "note": lambda: R.choice(NOTE), "job": lambda: R.choice(JOB), "folder": lambda: R.choice(FOLDER),
-    "mapp": lambda: R.choice(MAPP), "dev": lambda: R.choice(["phone", "laptop"]), "paction": lambda: R.choice(["shutdown", "sleep", "restart"]),
+    "level": lambda: str(R.choice([10, 15, 20, 25, 30, 40, 50, 60, 70, 75, 80, 85, 90, 95])), "mapp": lambda: R.choice(MAPP), "dev": lambda: R.choice(["phone", "laptop"]), "paction": lambda: R.choice(["shutdown", "sleep", "restart"]),
 }
 # How a slot is written in a sentence when that differs from its value in the call.
 SAID = {"paction": {"shutdown": ["shut down", "shutdown", "turn off", "switch off"], "sleep": ["sleep", "go to sleep", "suspend"], "restart": ["restart", "reboot"]}}

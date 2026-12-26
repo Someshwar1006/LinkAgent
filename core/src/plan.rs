@@ -202,7 +202,12 @@ pub fn after(input: &str, now: &Zoned, some: Option<bool>) -> Option<Vec<Step>> 
     while words.len() > 1 && matches!(clean(words[0]).as_str(), "please" | "pls" | "plz" | "hey" | "ok" | "okay" | "can" | "could" | "you" | "u" | "linkagent" | "just" | "yo" | "bro") {
         words.remove(0);
     }
-    let parts = cut(&words.join(" "));
+    let text = words.join(" ");
+    // "play the latest video by mkbhd on youtube" is no file of the user's.
+    if clean(words.first()?) == "play" && (words.iter().any(|w| clean(w) == "by") || crate::daily::stage(&text).is_some()) {
+        return None;
+    }
+    let parts = cut(&text);
     if parts.is_empty() || parts.len() > 8 {
         return None;
     }

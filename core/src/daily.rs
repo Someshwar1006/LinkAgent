@@ -270,6 +270,11 @@ pub fn escape(s: &str) -> String {
     out
 }
 
+/// Where "on spotify" begins at the end of a sentence, or its end.
+fn stand(t: &[&str]) -> usize {
+    t.iter().rposition(|w| *w == "on").filter(|i| *i > 2 && t.len() - i <= 3).unwrap_or(t.len())
+}
+
 /// Where something is to be played: "dark on netflix" is what Netflix finds for "dark".
 pub fn stage(name: &str) -> Option<(&'static str, String)> {
     const PLACES: &[(&str, &str, &str)] = &[
@@ -387,8 +392,12 @@ fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
             (!name.is_empty() && !["everything", "all", "it", "this", "that"].contains(&name.to_lowercase().as_str())).then(|| Intent::Do(Action::Close(name)))
         }
         ["play", "my" | "the", ..] if (3..=9).contains(&t.len()) && t.iter().any(|w| matches!(*w, "playlist" | "album" | "mix" | "mixtape" | "soundtrack" | "podcast" | "radio")) => act(Action::Play(raw[1..].join(" ").trim_matches(['"', '.', '!', ' ']).to_string())),
+        // "play the new album by adele"
+        ["play", "the", "new" | "newest" | "latest" | "last" | "first" | "old" | "best" | "top", "song" | "songs" | "album" | "video" | "videos" | "track" | "single" | "episode", "by" | "from" | "of", _, ..] if t.len() <= 12 => {
+            act(Action::Play(raw[1..].join(" ").trim_matches(['"', '.', '!', ' ']).to_string()))
+        }
         // "play the weeknd", and not "play the game".
-        ["play", "the", w, ..] if t.len() <= 8 && !t[2..].iter().any(|w| crate::messy::known_word(w) && !matches!(*w, "best" | "of" | "and" | "a" | "in")) && w.len() > 2 => act(Action::Play(raw[1..].join(" ").trim_matches(['"', '.', '!', ' ']).to_string())),
+        ["play", "the", w, ..] if t.len() <= 8 && !t[2..stand(t)].iter().any(|w| crate::messy::known_word(w) && !matches!(*w, "best" | "of" | "and" | "a" | "in")) && w.len() > 2 => act(Action::Play(raw[1..].join(" ").trim_matches(['"', '.', '!', ' ']).to_string())),
         ["play", w, ..] if t.len() <= 10 && !matches!(*w, "music" | "song" | "songs" | "video" | "it" | "again" | "next" | "previous" | "something" | "anything" | "pause" | "the" | "my" | "last" | "sound" | "phone" | "some" | "this" | "that" | "on" | "now" | "spotify" | "youtube") => {
             let n = t.len();
             let end = if n > 3 && t[n - 2] == "on" && matches!(t[n - 1], "spotify" | "steam" | "laptop") { n - 2 } else { n };

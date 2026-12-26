@@ -19,7 +19,7 @@ fn switches_quiet_and_ringing() {
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     let n = news(&mut c, 0);
     let on = |n: &News, p: &str| n.auto.as_ref().unwrap().iter().find(|a| a.name == p).unwrap().on;
-    assert!(on(&n, "codes") && n.auto.as_ref().unwrap().len() == 11);
+    assert!(on(&n, "codes") && n.auto.as_ref().unwrap().len() == 16);
     assert!(news(&mut c, n.rev).auto.is_none());
     // An app that has just started again has no list yet, although it knows the conversation.
     let phone = linkagent_core::chat::Phone { fresh: true, ..Default::default() };
@@ -51,4 +51,21 @@ fn switches_quiet_and_ringing() {
     assert!(l.cli(&["do", "stop ringing"]).contains("The laptop is quiet again."));
     std::thread::sleep(Duration::from_millis(50));
     assert!(!l.cli(&["do", "stop ringing"]).contains("quiet again"));
+}
+
+#[test]
+fn lights_out_leaves_the_laptop_on() {
+    let l = Laptop::start("lights");
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let out = |n: &News| n.laptop.as_ref().and_then(|x| x.lights.as_ref()).map(|x| x.out);
+    assert_eq!(out(&news(&mut c, 0)), Some(false));
+    assert!(l.cli(&["do", "lights out"]).contains("still on and unlocked"));
+    assert!(l.output().contains("[dry run] screens off"));
+    assert_eq!(out(&news(&mut c, 0)), Some(true));
+    assert!(l.cli(&["do", "lights on"]).contains("lit again"));
+    assert!(l.output().contains("[dry run] screens on") && !l.output().contains("[dry run] lock"));
+    assert_eq!(out(&news(&mut c, 0)), Some(false));
+    // Said, not done: this keyboard is only pretended.
+    assert!(l.cli(&["do", "how do i take a screenshot"]).contains("Screenshot: Print."));
 }

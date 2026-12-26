@@ -172,10 +172,10 @@ object Update {
 
     /** What this version brings. */
     val NEWS = listOf(
+        Triple(Draw.MOON, "Lights out", "Everything dark, the laptop on and unlocked"),
+        Triple(Draw.KEYS, "Keyboard colours", "Tap keys to colour them"),
         Triple(Draw.CHECK, "Payment apps work", "LinkAgent no longer asks for accessibility"),
         Triple(Draw.FILM, "Cinema", "The laptop's videos, played on this phone"),
-        Triple(Draw.LINK, "Magnet links", "Paste one on the Activity page"),
-        Triple(Draw.DOWN, "Download by name", "Say \u201cdownload ubuntu\u201d and pick a version"),
     )
 }
 

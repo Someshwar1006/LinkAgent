@@ -188,6 +188,29 @@ pub struct Laptop {
     /// The picture on its desktop, by name and size, if it is one. The phone asks for it like for any picture.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paper: Option<(String, u64)>,
+    /// The lights of its keyboard and mouse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lights: Option<Lights>,
+}
+
+/// Lights that can be switched.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lights {
+    /// Everything is dark, the screens too.
+    pub out: bool,
+    /// Keyboard and mouse are dark.
+    pub dark: bool,
+    /// A keyboard whose keys can be coloured is there.
+    pub keyboard: bool,
+    /// "on" if the mouse's lights can be switched, "ask" if the laptop's user has to allow it first.
+    pub mouse: String,
+    /// The keyboard's own effect. 16 stands for a colour on each key.
+    pub mode: u8,
+    /// Six digits for each of its 126 places.
+    pub colours: String,
+    /// Dark from one minute of the day to another.
+    pub night: Option<(u16, u16)>,
 }
 
 /// The laptop's own values. Only measured while somebody looks at them.

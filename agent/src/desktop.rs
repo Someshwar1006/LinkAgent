@@ -405,6 +405,56 @@ impl Exec {
         Ok("Copied to the laptop's clipboard".into())
     }
 
+    /// All screens off or on. The laptop itself goes on as before.
+    pub async fn screens_lit(&self, on: bool) -> Res<()> {
+        if self.dry {
+            println!("[dry run] screens {}", if on { "on" } else { "off" });
+            return Ok(());
+        }
+        let mut c = std::process::Command::new("kscreen-doctor");
+        c.args(["--dpms", if on { "on" } else { "off" }]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        user_env(&mut c);
+        match tokio::time::timeout(Duration::from_secs(5), Command::from(c).kill_on_drop(true).status()).await {
+            Ok(Ok(s)) if s.success() => Ok(()),
+            _ => Err("The screens could not be switched.".into()),
+        }
+    }
+
+    /// Keeps the desktop from locking on its own. Ends with the number it gives back.
+    pub async fn stay_open(&self) -> Res<u32> {
+        if self.dry {
+            return Ok(1);
+        }
+        let to = Some("org.freedesktop.ScreenSaver");
+        let m = self.bus().await?.call_method(to, "/ScreenSaver", to, "Inhibit", &("app.linkagent", "Lights out: on and unlocked, but dark")).await.map_err(|e| e.to_string())?;
+        m.body().deserialize().map_err(|e| e.to_string())
+    }
+
+    pub async fn may_lock(&self, n: u32) {
+        if self.dry {
+            return;
+        }
+        let to = Some("org.freedesktop.ScreenSaver");
+        if let Ok(b) = self.bus().await {
+            let _ = b.call_method(to, "/ScreenSaver", to, "UnInhibit", &(n,)).await;
+        }
+    }
+
+    /// The light under the laptop's own keys: sets it, and tells how it was.
+    pub async fn key_light(&self, to: Option<u32>) -> Option<u32> {
+        const LED: &str = "dell::kbd_backlight";
+        if self.dry {
+            return None;
+        }
+        let now = std::fs::read_to_string(format!("/sys/class/leds/{LED}/brightness")).ok()?.trim().parse().ok()?;
+        if let Some(n) = to.filter(|n| *n != now) {
+            let sys = crate::exec::connect(true).await.ok()?;
+            let login = Some("org.freedesktop.login1.Session");
+            sys.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1/session/auto", login, "SetBrightness", &("leds", LED, n)).await.ok()?;
+        }
+        Some(now)
+    }
+
     /// What kscreen-doctor says about the monitors, and the name of the one in use.
     async fn outputs(&self) -> (String, String) {
         let mut c = std::process::Command::new("kscreen-doctor");

@@ -681,13 +681,13 @@ mod tests {
     #[test]
     fn other_sentences_stay_unknown() {
         let all = [
-            "look", "clock", "stop the car", "lock the front door", "clean my screen", "turn off", "turn off the lights",
+            "look", "clock", "stop the car", "lock the front door", "clean my screen", "turn off", "turn off the heater",
             "shut down the project", "restart firefox", "play it cool", "send my clipboard to the laptop", "cancel", "keep", "off",
             "the space station", "how much is a car", "who won the match", "tell me a joke", "i love this song", "the phone is on the table",
             "call me when dinner is done", "shut down when I say so", "how are you", "asdfghjkl", "lol", "?!", "",
             "is the sound of music a good movie", "buy a new battery for the car", "my laptop is old", "next week", "music theory",
             "mute the lights volume", "mute the volume of the tv", "the battery of my car is dead", "don't pause the music", "what is running late", "how long is the song",
-            "who is calling", "picture of a cat", "turn on the lights", "she keeps on talking", "change my password",
+            "who is calling", "picture of a cat", "turn on the heater", "she keeps on talking", "change my password",
         ];
         let bad: Vec<_> = all.iter().map(|s| (s, p(s))).filter(|(_, got)| got != "unknown").collect();
         assert!(bad.is_empty(), "{bad:#?}");

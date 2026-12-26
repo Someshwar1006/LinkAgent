@@ -48,6 +48,33 @@ fn file(p: &Path) -> Option<PathBuf> {
     l.filter_map(|f| Some((f.metadata().ok()?.len(), f.path()))).max().map(|f| f.1)
 }
 
+/// The picture's strongest colour, for lights. None if it is all grey.
+pub fn tint(root: &Path, name: &str) -> Option<[u8; 3]> {
+    let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(known(root, name)?).args(["-vf", "scale=24:24", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdin(Stdio::null()).output().ok()?;
+    strongest(&o.stdout)
+}
+
+fn strongest(l: &[u8]) -> Option<[u8; 3]> {
+    let mut sum = [[0u64; 4]; 12];
+    for c in l.chunks_exact(3) {
+        let (hi, lo) = (*c.iter().max()?, *c.iter().min()?);
+        let d = (hi - lo) as i32;
+        if d < 24 {
+            continue;
+        }
+        let [r, g, b] = [c[0], c[1], c[2]].map(i32::from);
+        let h = if hi == c[0] { ((g - b) * 60 / d + 360) % 360 } else if hi == c[1] { (b - r) * 60 / d + 120 } else { (r - g) * 60 / d + 240 };
+        let s = &mut sum[(h / 30) as usize % 12];
+        // Strong colours count for more.
+        let w = d as u64;
+        (0..3).for_each(|i| s[i] += (c[i] - lo) as u64 * w);
+        s[3] += w * w;
+    }
+    let s = sum.iter().max_by_key(|s| s[3]).filter(|s| s[3] > 0)?;
+    let most = s[..3].iter().max().copied().filter(|m| *m > 0)?;
+    Some([s[0], s[1], s[2]].map(|x| (x * 255 / most) as u8))
+}
+
 /// Makes the small copy if there is none yet. Returns its name and size.
 pub fn look(root: &Path, home: &Path) -> Option<(String, u64)> {
     let config = std::fs::read_to_string(home.join(".config/plasma-org.kde.plasma.desktop-appletsrc")).ok()?;

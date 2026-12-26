@@ -45,6 +45,8 @@ pub enum Action {
     Mute(Option<bool>),
     Lock,
     BrightnessGet,
+    /// Lights of the keyboard and the mouse, and the screens.
+    Light(crate::glow::Light),
     BrightnessSet(u8),
     BrightnessStep(i8),
     Media(Media),
@@ -500,6 +502,9 @@ fn unnamed(rest: &str) -> bool {
 fn exact(input: &str) -> Option<Intent> {
     if let Some(l) = input.split_whitespace().find(|w| w.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("magnet:?"))) {
         return Some(Intent::Do(Action::Fetch(l.into())));
+    }
+    if let Some(l) = crate::glow::read(input) {
+        return Some(Intent::Do(Action::Light(l)));
     }
     let low = input.trim().to_lowercase();
     let on = ["save it on ", "download it on ", "download it to ", "save it to ", "store it on "];
@@ -967,10 +972,15 @@ fn spot(t: &[&str]) -> Option<Action> {
 
 /// "auto codes off", "what do you do by yourself"
 fn auto(t: &[&str]) -> Option<Action> {
-    const PARTS: [(&str, &[&str]); 11] = [
+    const PARTS: [(&str, &[&str]); 16] = [
         ("power", &["power", "cut"]),
         ("data", &["data", "downloads", "download"]),
         ("codes", &["codes", "code", "otp", "otps"]),
+        ("progress", &["progress"]),
+        ("signals", &["signals", "signal"]),
+        ("gamekeys", &["gamekeys"]),
+        ("wallkeys", &["wallkeys"]),
+        ("lockdark", &["lockdark"]),
         ("battery", &["battery"]),
         ("games", &["games", "game", "gaming"]),
         ("clipboard", &["clipboard", "copy"]),
@@ -1438,7 +1448,7 @@ mod tests {
             "organise my downloads folder by file type",
             "cancel my flight",
             "turn off",
-            "turn off the lights",
+            "turn off the heater",
             "shut down the project",
             "restart firefox",
             "play it cool",

@@ -10,6 +10,7 @@ pub mod client;
 mod code;
 pub mod fuzzy;
 pub mod insight;
+pub mod glow;
 pub mod intent;
 pub mod looks;
 pub mod mail;

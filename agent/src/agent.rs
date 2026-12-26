@@ -146,6 +146,7 @@ pub enum Next {
     Spot(Option<bool>),
     SpotAuto(bool),
     Auto(Option<(String, bool)>),
+    Light(linkagent_core::glow::Light),
     Quiet(Option<i64>),
     Ring,
     Look(Look),
@@ -1068,6 +1069,7 @@ impl Agent {
             Action::Sms(who, text) => Next::Text(who, text, true),
             Action::Auto(what) => Next::Auto(what),
             Action::Quiet(secs) => Next::Quiet(secs),
+            Action::Light(l) => Next::Light(l),
             Action::Ring => Next::Ring,
             Action::Jobs => Next::Jobs,
             Action::Job(what, words) => Next::Job(what, words),
@@ -1384,6 +1386,7 @@ impl Agent {
             | Action::Play(_)
             | Action::Auto(_)
             | Action::Quiet(_)
+            | Action::Light(_)
             | Action::Ring
             | Action::Jobs
             | Action::Job(..)

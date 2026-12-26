@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(i("strt plaing musc pls"), Intent::Do(Action::Media(crate::intent::Media::Play)));
         // It uses mobile data, so a guess is asked about.
         assert!(matches!(i("strt my hotspt pls"), Intent::Maybe(_, Action::Spot(Some(true)))));
-        for s in ["write a poem about the sea", "let me know", "i want to talk", "put on the lights", "where is paris", "i need a holiday on my phone", "write code for a website", "i am done with work", "tell me a story"] {
+        for s in ["write a poem about the sea", "let me know", "i want to talk", "where is paris", "i need a holiday on my phone", "write code for a website", "i am done with work", "tell me a story"] {
             assert!(!matches!(i(s), Intent::Do(_)), "{s}: {:?}", i(s));
         }
     }

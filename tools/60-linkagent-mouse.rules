@@ -1,0 +1,2 @@
+# Razer DeathAdder Essential: the logged-in user may switch its lights (USB interface 0, which only knows the mouse).
+KERNEL=="hidraw*", DEVPATH=="*:1.0/0003:1532:0098.*", TAG+="uaccess"

@@ -126,7 +126,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -194,6 +194,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.NEWS -> NewsPage(v)
             Page.HELP -> HelpPage(v)
             Page.CINEMA -> CinemaPage(t, v, a)
+            Page.LAMPS -> LampsPage(t, v, a)
             Page.VOICE -> { val c = androidx.compose.ui.platform.LocalContext.current; VoicePage(t, v, a, remember { Hearing(c.applicationContext) }) }
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
@@ -340,6 +341,11 @@ private fun part(p: Auto) = when (p.name) {
     "brief" -> Triple(Draw.CLOCK, "Morning overview", "Bills, parcels and reminders at a glance")
     "nudges" -> Triple(Draw.CHAT, "Waiting for you", "Reminds you of people you have not answered")
     "summaries" -> Triple(Draw.SPARK, "Short versions", "Long chats in a sentence, made on the laptop only")
+    "progress" -> Triple(Draw.DOWN, "Progress on F1 to F12", "Downloads and renders fill the keyboard's top row")
+    "signals" -> Triple(Draw.BELL, "Keyboard alerts", "Green for a call, Esc for a message, red for heat")
+    "gamekeys" -> Triple(Draw.GAMES, "Game lights", "The keys for playing light up")
+    "wallkeys" -> Triple(Draw.IMAGE, "Wallpaper colours", "The keyboard matches a new wallpaper")
+    "lockdark" -> Triple(Draw.LOCK, "Dark when locked", "Keyboard and mouse rest with the laptop")
     "updates" -> Triple(Draw.AGAIN, "App updates", "This app gets new versions from the laptop")
     else -> Triple(Draw.SPARK, p.text, "")
 }

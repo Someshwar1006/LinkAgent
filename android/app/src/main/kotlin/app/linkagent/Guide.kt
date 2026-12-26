@@ -32,6 +32,13 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.12", "26 December 2026", "Lights out", listOf(
+        "One switch turns off the screens and the lights of keyboard and mouse. The laptop stays on and unlocked, and moving the mouse brings everything back",
+        "Colour the laptop's keyboard from here, key by key",
+        "Downloads and renders fill F1 to F12, green when done and red if they fail",
+        "The keyboard lights up for calls, messages, heat and games. Each has a switch in \u201cBy itself\u201d",
+        "Ask \u201chow do i take a screenshot\u201d and the right keys light up",
+    )),
     Release("1.11", "26 December 2026", "Pay in peace", listOf(
         "The option to press Send in WhatsApp for you is gone. Payment apps such as Google Pay refuse to work while any app has that access",
         "WhatsApp messages open ready to go, and you tap Send",
@@ -73,6 +80,7 @@ private class Topic(val icon: String, val color: Color, val name: String, val te
 private val TOPICS = listOf(
     Topic(Draw.CHAT, Color(0xFFB9A7F5), "Just say it", "Write as you would to a friend. Typing mistakes are fine. If something is risky, it asks first.", listOf("how hot is my laptop", "what did i miss", "open youtube on laptop and play lofi")),
     Topic(Draw.DOWN, Color(0xFF8FD9C4), "Downloads and files", "Paste a link on the Activity page, or ask. With the plus in the chat you send files to the laptop.", listOf("how is my download going", "find the pdf i downloaded yesterday", "shut down when it's done")),
+    Topic(Draw.KEYS, Color(0xFF9BE08A), "Lights", "Lights out makes the laptop completely dark while it goes on, unlocked. Your own keyboard lights always come back. The mouse needs a permission once, which the Keyboard page explains.", listOf("lights out", "keyboard red", "make wasd blue", "keyboard lights off at 11pm", "how do i take a screenshot")),
     Topic(Draw.FILM, Color(0xFFFF9E9E), "Cinema", "On the Laptop page. Videos play from the laptop while both are in the same Wi-Fi. Tap twice on a side to jump ten seconds. If a video does not play, open it in another player such as VLC.", listOf("download ubuntu", "download blender")),
     Topic(Draw.BELL, Color(0xFFF0925F), "Pings and agents", "Get told when something ends. Claude and other agents write into the chat themselves.", listOf("tell me when the render is done", "what is claude doing", "is the build done")),
     Topic(Draw.HEAD, Color(0xFFFFB87A), "Music and sound", "Soundbridge on the Laptop page plays the laptop here, or this phone there.", listOf("pause spotify", "spotify volume 40", "whats playing")),

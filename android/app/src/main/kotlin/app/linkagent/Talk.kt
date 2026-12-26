@@ -95,7 +95,7 @@ data class Player(
 data class Machine(
     val name: String = "", val battery: Int? = null, val charging: Boolean = false, val volume: Int? = null, val muted: Boolean = false,
     val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "",
-    val players: List<Player> = emptyList(), val quiet: Boolean = false, val vitals: Vitals? = null,
+    val players: List<Player> = emptyList(), val quiet: Boolean = false, val vitals: Vitals? = null, val lights: Lamps? = null,
 )
 
 /** How well this phone hears its Wi-Fi, in percent. Null without one. */
@@ -167,6 +167,8 @@ class Talk private constructor(private val context: Context) {
             Player(it.getString("name"), it.optString("title"), it.optBoolean("playing"), it.optBoolean("skips"), it.int("volume"), it.optBoolean("muted"), it.optLong("long"), it.optLong("at"))
         }, o.optBoolean("quiet"), o.optJSONObject("vitals")?.let { v ->
             Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"))
+        }, o.optJSONObject("lights")?.let { l ->
+            Lamps(l.optBoolean("out"), l.optBoolean("dark"), l.optBoolean("keyboard"), l.optString("mouse"), l.optInt("mode"), l.optString("colours"), l.optJSONArray("night")?.let { it.getInt(0) to it.getInt(1) })
         })
 
     private fun announced(l: List<JSONObject>, whole: Boolean) {

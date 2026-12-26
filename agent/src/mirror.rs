@@ -646,12 +646,27 @@ pub fn parse_used(text: &str) -> HashMap<String, u32> {
     all
 }
 
-/// Runs scrcpy until its window is closed. `id` ties the window to its entry in the menu, and so to its icon.
-/// What it says goes to logs/windows.log.
-fn show(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Res<()> {
+/// Runs scrcpy until its window is closed. If only the laptop's sound fails, the window comes back without it.
+fn show(c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Res<()> {
+    let mut silent = Command::new(c.get_program());
+    silent.args(c.get_args()).arg("--no-audio");
+    match run(c, id, name, root, serial) {
+        Err((_, true)) => run(silent, id, name, root, serial).map_err(|e| e.0),
+        r => r.map_err(|e| e.0),
+    }
+}
+
+/// scrcpy closes the picture too when it finds no way to play the sound.
+fn no_sound(line: &str) -> bool {
+    line.contains("Could not open audio device")
+}
+
+/// One run of scrcpy. `id` ties the window to its entry in the menu, and so to its icon. What it says goes to
+/// logs/windows.log. A failure comes with whether the laptop's sound was the reason.
+fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Result<(), (String, bool)> {
     c.env("SDL_APP_ID", id).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     user_env(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("\"scrcpy\" could not be started: {e}. It is in the package scrcpy."))?;
+    let mut child = c.spawn().map_err(|e| (format!("\"scrcpy\" could not be started: {e}. It is in the package scrcpy."), false))?;
     let log = root.join("logs/windows.log");
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > 200_000) {
         let _ = std::fs::remove_file(&log);
@@ -667,7 +682,7 @@ fn show(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Res<
             tell(&l);
         }
     });
-    let mut why = String::new();
+    let (mut why, mut mute) = (String::new(), false);
     for l in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
         if let Some(n) = made(&l) {
             steady(serial, n);
@@ -675,14 +690,15 @@ fn show(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Res<
         if let Some(e) = l.trim().strip_prefix("ERROR: ").or_else(|| l.trim().strip_prefix("[server] ERROR: ")) {
             why = clean(e, 200);
         }
+        mute |= no_sound(&l);
         note(&l);
     }
-    let done = child.wait().map_err(|e| e.to_string())?;
+    let done = child.wait().map_err(|e| (e.to_string(), false))?;
     // 2 means that the connection to the phone ended, which is what pulling the cable does.
     match done.code() {
         Some(0) => Ok(()),
-        Some(2) if why.is_empty() => Err(format!("The connection to the phone ended, so {name} was closed here.")),
-        _ => Err(format!("{name} could not be shown. {why}")),
+        Some(2) if why.is_empty() => Err((format!("The connection to the phone ended, so {name} was closed here."), false)),
+        _ => Err((format!("{name} could not be shown. {why}"), mute)),
     }
 }
 
@@ -747,6 +763,12 @@ mod tests {
             // The whole monitor is a tablet: at least 600 of Android's units on its shorter side.
             assert!(m.0 * unit >= 600.0, "{m:?}");
         }
+    }
+
+    #[test]
+    fn a_window_does_without_sound() {
+        assert!(no_sound("ERROR: Could not open audio device: ALSA: Couldn't open audio device: Host is down"));
+        assert!(!no_sound("ERROR: Demuxer error"));
     }
 
     #[test]

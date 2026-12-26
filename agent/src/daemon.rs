@@ -2514,7 +2514,10 @@ impl Phones {
         use linkagent_core::glow::Light::*;
         let rule = if self.mouse_asks() { " The mouse stays lit until you allow it once: see \"Lights out\" in the app's guide." } else { "" };
         match l {
-            Out => self.blackout().await.map(|s| s + rule),
+            Out => {
+                let s = self.blackout().await?;
+                Ok(s + self.mouse_word(rule).await)
+            }
             Screens => self.agent.exec.screens_lit(false).await.map(|_| "The screens are off. Moving the mouse wakes them.".into()),
             On => {
                 self.agent.exec.screens_lit(true).await?;
@@ -2524,8 +2527,22 @@ impl Phones {
             Dark => {
                 self.lights.dark = true;
                 self.glint();
-                Ok(format!("The keyboard's and the mouse's lights are off.{rule}"))
+                Ok(match self.mouse_word(rule).await {
+                    "" => "The keyboard's and the mouse's lights are off.".into(),
+                    w => format!("The keyboard's lights are off.{w}"),
+                })
             }
+        }
+    }
+
+    /// What to add if the mouse is still lit.
+    async fn mouse_word(&self, rule: &'static str) -> &'static str {
+        if !rule.is_empty() {
+            rule
+        } else if self.lights.mouse_lit().await {
+            " The mouse did not switch its light off."
+        } else {
+            ""
         }
     }
 

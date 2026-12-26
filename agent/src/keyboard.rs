@@ -89,7 +89,7 @@ pub fn mouse(sys: &Path) -> Option<Result<File>> {
     node(sys, "0003:00001532:00000098", ":1.0").map(|p| open(&p))
 }
 
-const WHEEL: u8 = 1;
+/// This model has one light setting, the logo's. It refuses the one for the wheel that larger models have.
 const LOGO: u8 = 4;
 
 /// Sets (0x04) or reads (0x84) the brightness of one light, as OpenRazer does for this model.
@@ -128,14 +128,15 @@ fn talk(f: &File, mut m: [u8; 91]) -> Result<u8> {
     Err(Error::new(ErrorKind::TimedOut, "the mouse did not answer"))
 }
 
-/// How bright the wheel and the logo are.
-pub fn mouse_light(f: &File) -> Result<[u8; 2]> {
-    Ok([talk(f, razer(0x84, WHEEL, 0))?, talk(f, razer(0x84, LOGO, 0))?])
+/// How bright it is.
+pub fn mouse_light(f: &File) -> Result<u8> {
+    talk(f, razer(0x84, LOGO, 0))
 }
 
-pub fn set_mouse_light(f: &File, to: [u8; 2]) -> Result<()> {
-    talk(f, razer(4, WHEEL, to[0]))?;
-    talk(f, razer(4, LOGO, to[1])).map(|_| ())
+/// Asks afterwards, because a mouse can say yes and do nothing.
+pub fn set_mouse_light(f: &File, to: u8) -> Result<()> {
+    talk(f, razer(4, LOGO, to))?;
+    if mouse_light(f)? == to { Ok(()) } else { Err(Error::other("the mouse kept its light")) }
 }
 
 #[cfg(test)]

@@ -508,6 +508,20 @@ mod tests {
     }
 
     #[test]
+    fn known_messages_are_not_new() {
+        let mut i = Inbox::load("/nonexistent/inbox.json".into());
+        i.take("w1", "com.whatsapp", "WhatsApp", "Mum", "Reached?", true, 100);
+        // The phone's app started again and gives every notification a new number.
+        assert_eq!(i.same("w9", "com.whatsapp", "Mum", "Reached?").as_deref(), Some("w1"));
+        assert_eq!(i.same("w9", "com.whatsapp", "Mum", "Reached?"), None);
+        // Other words, or somebody else, are new.
+        assert_eq!(i.same("w10", "com.whatsapp", "Mum", "Hello?"), None);
+        assert_eq!(i.same("w10", "com.whatsapp", "Ravi", "Reached?"), None);
+        i.gone("w9");
+        assert_eq!(i.same("w11", "com.whatsapp", "Mum", "Reached?"), None);
+    }
+
+    #[test]
     fn a_day_with_a_phone() {
         let mut i = Inbox::load("/nonexistent/inbox.json".into());
         // A Friday.

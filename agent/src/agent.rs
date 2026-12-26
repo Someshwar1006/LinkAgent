@@ -247,6 +247,8 @@ pub enum Then {
     Who(Vec<String>),
     /// Where to speak with them: on the phone, or here.
     Place(String),
+    /// The addresses of what can be downloaded.
+    Get(Vec<String>),
     /// These alarms, one of which is cancelled.
     Alarms(Vec<String>),
     /// The request goes on with the chosen file, or with what it is about to do.
@@ -841,6 +843,7 @@ impl Agent {
                 (Some(_), Then::Whom(mut l, text, sms)) => Ok(Outcome::Next(Next::Text(l.swap_remove(n), text, sms), String::new())),
                 (Some(_), Then::Who(mut l)) => Ok(self.dial(vec![l.swap_remove(n)])),
                 (Some(_), Then::Place(who)) => Ok(Outcome::Next(Next::Call(who, n == 1), String::new())),
+                (Some(_), Then::Get(mut l)) => Ok(Outcome::Next(Next::Fetch(l.swap_remove(n)), String::new())),
                 (Some(_), Then::Alarms(mut l)) => self.act(Action::CancelReminder(l.swap_remove(n)), source, now).await.map(Outcome::Done),
                 (Some(_), Then::Steps(mut run, mut l)) => {
                     run.go_on((!l.is_empty()).then(|| l.swap_remove(n)));
@@ -1032,6 +1035,7 @@ impl Agent {
             Action::Plan(steps) => Next::Plan(Box::new(Run::new(steps, None))),
             Action::PhoneBattery => Next::PhoneBattery,
             Action::Later(p, at) => Next::Later(p, at),
+            Action::Grab(what) => return Self::grab(&what).await,
             Action::Find(q) => return self.look_for(&q, now).await,
             Action::Folder(name) => {
                 let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
@@ -1072,6 +1076,22 @@ impl Agent {
             a => return self.act(a, source, now).await.map(Outcome::Done),
         };
         Ok(Outcome::Next(next, String::new()))
+    }
+
+    /// Asks which version, unless there is only one that fits.
+    async fn grab(what: &str) -> Result<Outcome, String> {
+        match crate::catalog::find(what).await {
+            None => {
+                let l = vec![button("Search the web", &format!("search {what} download"))];
+                Ok(Outcome::Offer(format!("I don't know where to get \"{what}\". Paste a direct link or a magnet link and I download it. By name I can get {}.", crate::catalog::titles()), l))
+            }
+            Some((name, l)) if l.is_empty() => Err(format!("The download page of {name} cannot be reached right now.")),
+            Some((_, mut l)) if l.len() == 1 => Ok(Outcome::Next(Next::Fetch(l.remove(0).1), String::new())),
+            Some((name, l)) => {
+                let (names, urls) = l.into_iter().unzip();
+                Ok(Outcome::Ask(format!("Which {name} do you want?"), names, Then::Get(urls)))
+            }
+        }
     }
 
     /// Something for one program alone. One that is to play is opened first if it is not there.
@@ -1352,6 +1372,7 @@ impl Agent {
             | Action::After(_)
             | Action::Fetch(_)
             | Action::Place(_)
+            | Action::Grab(_)
             | Action::Watch(_)
             | Action::Once(..)
             | Action::Level(..)

@@ -105,6 +105,8 @@ class MainActivity : ComponentActivity(), Acts {
                 val l = i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.filter { it.scheme == "content" }
                 if (!l.isNullOrEmpty()) offerFiles(l)
             }
+            // A magnet link that was tapped in a browser.
+            Intent.ACTION_VIEW -> i.dataString?.takeIf { it.startsWith("magnet:?", true) }?.let(::shared)
             TYPE -> { view.tab = Tab.CHAT; view.type = true }
         }
         if (i.getStringExtra("page") == "files") view.page = Page.FILES
@@ -113,6 +115,12 @@ class MainActivity : ComponentActivity(), Acts {
 
     /** Text from another app: a link can be downloaded or opened there, anything can go to the clipboard. */
     private fun shared(text: String) {
+        Regex("magnet:\\?\\S+", RegexOption.IGNORE_CASE).find(text)?.value?.let { m ->
+            ask(Ask("Download this on the laptop?", Uri.decode(m.substringAfter("dn=", "").substringBefore('&')).replace('+', ' ').ifEmpty { "A magnet link" }.take(300), listOf(
+                "Download it there" to { say("download $m"); view.page = Page.MAIN; view.tab = Tab.DOWNLOADS },
+            )))
+            return
+        }
         val link = Regex("https?://\\S+").find(text)?.value
         // A reel, a video or a page goes straight into the conversation, where the laptop can open it. A file gets the question.
         if (link != null && !link.substringBefore('?').substringAfter("://").substringAfter('/', "").matches(Regex(".*\\.(?!html?$|php$)[A-Za-z0-9]{1,8}"))) {

@@ -48,6 +48,7 @@ mod spot;
 mod steps;
 mod torrent;
 mod transfer;
+mod catalog;
 mod triggers;
 mod vitals;
 mod works;

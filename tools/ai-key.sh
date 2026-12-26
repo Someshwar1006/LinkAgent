@@ -1,8 +1,10 @@
 #!/bin/bash
 # Asks for your free Gemini key, checks it with Google and keeps it in .env.local, readable only by you.
+# With "backup" it is the second key, for when Google's limit for the first one is used up.
 # What you paste is not shown and does not land in the shell's history. Run it again to change the key.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+name=GEMINI_API_KEY; [ "${1:-}" != backup ] || name=GEMINI_API_KEY_BACKUP
 echo "Make a free key at https://aistudio.google.com/api-keys and copy it."
 read -rsp "Paste it here (nothing will show) and press Enter: " key; echo
 key="${key//[[:space:]]/}"
@@ -17,6 +19,6 @@ case "$code" in
 esac
 umask 077
 new=".env.local.$$"; trap 'rm -f "$new"' EXIT
-{ [ ! -f .env.local ] || grep -v '^[[:space:]]*GEMINI_API_KEY' .env.local || true; printf 'GEMINI_API_KEY=%s\n' "$key"; } > "$new"
+{ [ ! -f .env.local ] || grep -vE "^[[:space:]]*(export +)?$name[[:space:]]*=" .env.local || true; printf '%s=%s\n' "$name" "$key"; } > "$new"
 mv -f "$new" .env.local
 echo "Saved. LinkAgent uses it from now on."

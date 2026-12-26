@@ -95,6 +95,8 @@ pub enum Action {
     Fetch(String),
     /// Puts the download that waits for room on this drive.
     Place(String),
+    /// Downloads something that is known by its name.
+    Grab(String),
     /// Say when this is done: a program, "render", "build", "claude", or empty for whatever runs.
     Watch(String),
     /// The same, and then turn the laptop off or let it sleep.
@@ -293,6 +295,7 @@ impl Action {
             Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
             Watch(_) | Once(..) => "Looking at what is running",
+            Grab(_) => "Looking at what there is",
             Fetch(_) | Place(_) => "Starting the download",
             Web(_) => "Opening the page",
             Net(_) => "Looking at the network",
@@ -484,6 +487,12 @@ fn gist(input: &str, now: &Zoned) -> Intent {
     }
 }
 
+/// Words after "download" that do not name anything to get.
+fn unnamed(rest: &str) -> bool {
+    let all = |l: &[&str]| rest.split(' ').all(|w| l.contains(&w));
+    all(&["how", "what", "show", "check", "see", "status", "progress", "complete", "yet", "left", "long", "speed", "list", "it", "that", "this", "on", "the", "laptop", "is", "to", "here", "over", "time", "page", "all", "them"])
+}
+
 /// What must not be read as words: a magnet link, and the name of a drive.
 fn exact(input: &str) -> Option<Intent> {
     if let Some(l) = input.split_whitespace().find(|w| w.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("magnet:?"))) {
@@ -491,7 +500,28 @@ fn exact(input: &str) -> Option<Intent> {
     }
     let low = input.trim().to_lowercase();
     let on = ["save it on ", "download it on ", "download it to ", "save it to ", "store it on "];
-    on.iter().find_map(|s| low.strip_prefix(s)).map(|d| Intent::Do(Action::Place(d.trim().into())))
+    if let Some(d) = on.iter().find_map(|s| low.strip_prefix(s)).filter(|d| !d.contains("phone")) {
+        return Some(Intent::Do(Action::Place(d.trim().into())));
+    }
+    // "doenalod ubuntu". From the phone it is a file, which others know about.
+    let words: Vec<String> = input.split_whitespace().map(clean).filter(|w| !w.is_empty()).collect();
+    let lead = words.iter().take_while(|w| matches!(w.as_str(), "please" | "pls" | "hey" | "bro" | "can" | "could" | "u" | "you" | "and" | "linkagent" | "ok" | "okay")).count();
+    let end = words.iter().rev().take_while(|w| matches!(w.as_str(), "please" | "pls" | "bro" | "lol" | "now")).count();
+    if let Some((first, rest)) = words[lead..words.len().max(lead + end) - end].split_first() {
+        let is = |w: &str| w == "download" || ((6..=10).contains(&w.len()) && w.starts_with('d') && w.ends_with('d') && w != "downloaded" && crate::fuzzy::distance(w, "download") <= 3);
+        let other = ["phone", "from", "photo", "folder", "done", "finished"];
+        if let Some(url) = input.split_whitespace().find(|w| w.starts_with("https://") || w.starts_with("http://")).filter(|_| is(first) && rest.len() == 1) {
+            return Some(Intent::Do(Action::Fetch(url.into())));
+        }
+        if is(first) && (1..7).contains(&rest.len()) && !rest.iter().any(|w| w.contains("://") || other.contains(&w.as_str())) {
+            let what = rest.join(" ");
+            // "download status" asks how it goes, and "it" needs something before it.
+            if !unnamed(&what) {
+                return Some(Intent::Do(Action::Grab(what)));
+            }
+        }
+    }
+    None
 }
 
 /// One order, written without mistakes. For what is kept, such as the steps of a routine.

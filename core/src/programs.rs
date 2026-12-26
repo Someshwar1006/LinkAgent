@@ -260,7 +260,7 @@ mod tests {
             // Something else is meant.
             ("open spotify", r#"Open("spotify")"#),
             ("start youtube", r#"Open("youtube")"#),
-            ("download spotify", "Unknown"),
+            ("download spotify", "Grab(\"spotify\")"),
             ("is spotify free", "Unknown"),
             ("who made spotify", "Unknown"),
             ("spotify", "Unknown"),

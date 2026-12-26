@@ -101,6 +101,7 @@ pub fn allowed(text: &str, now: &Zoned) -> Option<Action> {
             | Action::Phone(PhoneAct::Answer | PhoneAct::Reject | PhoneAct::Listen | PhoneAct::Launch)
             | Action::Fetch(_)
             | Action::Place(_)
+            | Action::Grab(_)
             | Action::Text(..)
             | Action::Sms(..)
             | Action::Call(..)
@@ -240,16 +241,16 @@ impl Ai {
     /// From .env.local, which only the user writes. Read each time, so a new key works at once.
     /// Whether it can be asked at all.
     pub fn ready(&self) -> bool {
-        self.key().is_some()
+        self.key(MAIN).is_some()
     }
 
-    fn key(&self) -> Option<String> {
+    fn key(&self, name: &str) -> Option<String> {
         let text = std::fs::read_to_string(self.paths.root.join(".env.local")).ok()?;
         let line = |l: &str| {
             Some(
                 l.trim()
                     .trim_start_matches("export ")
-                    .strip_prefix("GEMINI_API_KEY")?
+                    .strip_prefix(name)?
                     .trim()
                     .strip_prefix('=')?
                     .trim()
@@ -287,9 +288,10 @@ impl Ai {
         let days: BTreeMap<String, Day> = self.load("ai-usage.json");
         let none = Day::default();
         let today = days.get(&now.date().to_string()).unwrap_or(&none);
-        let state = match (self.settings.enabled, self.key()) {
+        let state = match (self.settings.enabled, self.key(MAIN)) {
             (false, _) => "off in data/config.json".to_string(),
             (_, None) => "off, because there is no GEMINI_API_KEY in .env.local".to_string(),
+            _ if self.key(SPARE).is_some() => format!("on, {}, with a backup key", self.settings.model),
             _ => format!("on, {}", self.settings.model),
         };
         let mode = std::fs::metadata(self.paths.root.join(".env.local")).map_or(0, |m| m.permissions().mode());
@@ -306,7 +308,7 @@ impl Ai {
 
     /// Which AI does what, for the one who asks.
     pub fn who(&self, root: &std::path::Path, ear: bool) -> String {
-        let far = match (self.settings.enabled, self.key()) {
+        let far = match (self.settings.enabled, self.key(MAIN)) {
             (true, Some(_)) => {
                 let days: BTreeMap<String, Day> = self.load("ai-usage.json");
                 let n = days.get(&Zoned::now().date().to_string()).map_or(0, |d| d.requests);
@@ -329,7 +331,7 @@ impl Ai {
         if words.is_empty() || !self.settings.enabled {
             return Err(UNKNOWN.into());
         }
-        let Some(key) = self.key() else { return Err(format!("{UNKNOWN} The AI is off: there is no key in .env.local.")) };
+        let Some(key) = self.key(MAIN) else { return Err(format!("{UNKNOWN} The AI is off: there is no key in .env.local.")) };
         if words.len() > MAX_SENTENCE {
             return Err(format!("{UNKNOWN} It is also too long to ask the AI."));
         }
@@ -442,7 +444,15 @@ impl Ai {
     /// One question, within the limits. When a model is overloaded, the next one is asked.
     async fn ask(&self, key: &str, body: &Value, now: &Zoned) -> Result<Value, String> {
         let mut last = String::new();
-        for model in std::iter::once(&self.settings.model).chain(&self.settings.spare) {
+        let models = || std::iter::once(&self.settings.model).chain(&self.settings.spare);
+        let other = self.key(SPARE).filter(|k| k != key);
+        let all = models().map(|m| (key, m)).chain(other.iter().flat_map(|k| models().map(move |m| (k.as_str(), m))));
+        // Whether the first key is of no use now, and which one Google refuses.
+        let (mut spent, mut refused) = (false, "");
+        for (with, model) in all {
+            if with == refused || (with != key && !spent) {
+                continue;
+            }
             self.recent.borrow_mut().retain(|t| t.elapsed() < Duration::from_secs(60));
             if self.recent.borrow().len() >= self.settings.per_minute {
                 return Err(format!("The AI limit of {} requests per minute is used up. Try again in a minute.", self.settings.per_minute));
@@ -453,9 +463,11 @@ impl Ai {
             }
             self.recent.borrow_mut().push(Instant::now());
             self.count(now, |d| d.requests += 1);
-            match tokio::time::timeout(EACH, self.post(key, model, body)).await {
+            match tokio::time::timeout(EACH, self.post(with, model, body)).await {
                 Ok(Ok(v)) => return Ok(v),
                 Ok(Err(Trouble::Busy(e))) => last = e,
+                Ok(Err(Trouble::Spent(e))) => (spent, last) = (true, e),
+                Ok(Err(Trouble::Refused(e))) => (spent, refused, last) = (true, with, e),
                 Ok(Err(Trouble::Ours(e))) => return Err(e),
                 Err(_) => last = "The AI took too long to answer. Try again.".into(),
             }
@@ -500,17 +512,26 @@ impl Ai {
         let code: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
         match code {
             200 => serde_json::from_str(body).map_err(|_| Trouble::Busy("The AI's answer was cut off.".into())),
-            429 => Err(Trouble::Busy("Google's free AI limit is used up for now. Everything else still works.".into())),
-            400 | 401 | 403 => Err(Trouble::Ours(format!("Google refused the AI request ({code}). Check the key in .env.local."))),
+            429 => Err(Trouble::Spent("Google's free AI limit is used up for now. Everything else still works.".into())),
+            400 if !body.contains("API key") => Err(Trouble::Ours(format!("Google refused the AI request ({code})."))),
+            400 | 401 | 403 => Err(Trouble::Refused(format!("Google refused the AI request ({code}). Check the key in .env.local."))),
             404 => Err(Trouble::Busy(format!("Google has no AI model named {model}. Change it in data/config.json."))),
             _ => Err(Trouble::Busy("Google's AI is overloaded right now. Try again in a minute. Everything else still works.".into())),
         }
     }
 }
 
+const MAIN: &str = "GEMINI_API_KEY";
+/// Used when the first one is used up or refused.
+const SPARE: &str = "GEMINI_API_KEY_BACKUP";
+
 /// Why there is no answer: another model may have one, or it is of no use to try.
 enum Trouble {
     Busy(String),
+    /// This key's limit is used up.
+    Spent(String),
+    /// Google does not take this key.
+    Refused(String),
     Ours(String),
 }
 

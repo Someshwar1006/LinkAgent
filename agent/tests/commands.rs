@@ -319,6 +319,21 @@ fn ai_out_of_reach_or_quota() {
 }
 
 #[test]
+fn ai_goes_on_with_the_backup_key() {
+    let good = || says(r#"[{"do":"say","text":"volume 20"}]"#);
+    let (port, asked) = gemini(vec![(429, "{}".into()), good(), (400, r#"{"error":{"message":"API key not valid."}}"#.into()), good()]);
+    let (l, _) = ai_laptop("cmd-backup", port, r#","spare":[]"#);
+    std::fs::write(l.home.join(".env.local"), "GEMINI_API_KEY_BACKUP=second-key\nGEMINI_API_KEY=first-key\n").unwrap();
+    let mut p = Phone::new(&l, "Phone");
+    for text in ["juggle three balls", "juggle four balls"] {
+        let msg = p.say(text).1;
+        assert!(msg.contains("volume 0.20"), "{msg}");
+        let key = |k: &str| asked.recv().unwrap().contains(&format!("x-goog-api-key: {k}\r\n"));
+        assert!(key("first-key") && key("second-key"));
+    }
+}
+
+#[test]
 fn files_both_ways() {
     use linkagent_core::MAX_FILE;
     let (l, home) = ai_laptop("cmd-files", 1, "");

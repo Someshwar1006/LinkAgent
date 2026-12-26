@@ -490,12 +490,12 @@ private fun DownloadsPage(t: Talk, v: View, a: Acts) {
             }
         }
         var link by remember { mutableStateOf("") }
-        val ok = Regex("https?://\\S+").matches(link.trim())
+        val ok = Regex("(https?://|magnet:\\?)\\S+", RegexOption.IGNORE_CASE).matches(link.trim())
         val go = { if (ok) { a.say("download ${link.trim()}"); link = "" } }
         Row(Modifier.fillMaxWidth().imePadding().padding(16.dp, 6.dp, 16.dp, 10.dp).background(Ink.field, RoundedCornerShape(28.dp)).padding(20.dp, 4.dp, 4.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicTextField(link, { link = it }, Modifier.weight(1f), textStyle = style(), cursorBrush = SolidColor(Ink.accent), singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { go() }),
-                decorationBox = { inner -> Box { if (link.isEmpty()) T("Paste a link to download it there", color = Ink.dim, lines = 1); inner() } })
+                decorationBox = { inner -> Box { if (link.isEmpty()) T("Paste a link or a magnet link", color = Ink.dim, lines = 1); inner() } })
             Round(Draw.DOWN, "Download it on the laptop", back = if (ok) Ink.accent else Ink.button, ink = if (ok) Ink.ink else Ink.dim) { go() }
         }
     }

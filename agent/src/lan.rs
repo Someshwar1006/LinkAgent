@@ -318,7 +318,8 @@ impl Lan {
 
     pub async fn start_pairing(&mut self) -> Result<String, String> {
         let secret = random();
-        *self.shared.pairing.borrow_mut() = Some(Pairing { secret, until: Instant::now() + PAIR_FOR, tries: 0, waiter: None });
+        let old = self.shared.pairing.borrow_mut().replace(Pairing { secret, until: Instant::now() + PAIR_FOR, tries: 0, waiter: None });
+        end(old, false, "A newer code was shown, so this one no longer works.");
         self.sync().await;
         let Some(port) = self.listener.as_ref().and_then(|l| l.local_addr().ok()).map(|a| a.port()) else {
             *self.shared.pairing.borrow_mut() = None;

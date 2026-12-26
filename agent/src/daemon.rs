@@ -2070,6 +2070,23 @@ impl Phones {
                 self.jobs_rev = self.chat.touch();
                 set(&mut a, r);
             }
+            Next::Game(id, name) => {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                if crate::steam::state(&home, id).is_some_and(|s| s.ready) {
+                    a.buttons = vec![button("Open it", &format!("open {name}"))];
+                    set(&mut a, Ok(format!("{name} is installed already.")));
+                } else {
+                    let app = crate::apps::App::new("Steam".into(), crate::steam::command(&home, id));
+                    let r = self.agent.exec.open(&app).map(|_| {
+                        let j = self.jobs.steam(&home, id, &name);
+                        self.jobs_rev = self.chat.touch();
+                        a.card = Some(Card::Jobs { ids: vec![j.id] });
+                        a.buttons = vec![button("Show my screen", "show my screen")];
+                        format!("Steam is asking on the laptop where to install {name}. Press Install there, and I follow the download.")
+                    });
+                    set(&mut a, r);
+                }
+            }
             Next::Place(name) => {
                 let r = self.place(&name).map(|j| {
                     let said = format!("Downloading {} to {name}.", j.name);

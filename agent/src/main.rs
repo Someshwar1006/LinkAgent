@@ -50,6 +50,8 @@ mod steps;
 mod torrent;
 mod transfer;
 mod catalog;
+mod steam;
+mod links;
 mod triggers;
 mod vitals;
 mod works;
@@ -86,6 +88,8 @@ const HELP: &str = "LinkAgent
                                       --waiting instead of --progress ends it and tells the phone
   linkagent ask \"<question>\" \"<answer>\" [\"<answer>\" ...]
                                       ask on the phone and wait until an answer is tapped, or for --wait <minutes>
+  linkagent links [--since <time>] [--json]
+                                      only the links that were shared from the phone, the newest last
   linkagent mcp                       the same for AI agents, as tools: claude mcp add linkagent -- <path>/linkagent mcp
   linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
   linkagent do \"find my phone\"        ring it at full volume. Also \"stop alarm\", \"snooze\", \"mute my phone\"
@@ -419,6 +423,27 @@ fn main() -> ExitCode {
                 command(p, Request::Ask { text, options, from: from.clone(), wait: wait * 60 })
             })
         }
+        // Reads the saved conversation, so it also works while the agent is stopped.
+        ["links", rest @ ..] => go(&|p| {
+            let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
+            let (json, rest): (Vec<&str>, Vec<&str>) = rest.iter().partition(|w| **w == "--json");
+            let since = match rest.as_slice() {
+                [] => 0,
+                ["--since", t] => links::since(t, jiff::Timestamp::now().as_second()).map_err(bad)?,
+                _ => return Err(bad("Use: linkagent links [--since <time>] [--json]".into())),
+            };
+            let text = match std::fs::read_to_string(p.root.join("data/chat.jsonl")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                r => r?,
+            };
+            let l = links::list(&text, since);
+            let msg = match json.is_empty() {
+                false => serde_json::to_string(&l)?,
+                true if l.is_empty() => "No links were shared from the phone in that time.".into(),
+                true => l.iter().map(|l| format!("{}  {}  {}", l.time, l.from, l.url)).collect::<Vec<_>>().join("\n"),
+            };
+            Ok(Reply { ask: None, ok: true, msg })
+        }),
         ["send", file, to @ ..] => go(&|p| {
             let to = (!to.is_empty()).then(|| to.join(" "));
             command(p, Request::SendFile { path: std::fs::canonicalize(file)?, to })

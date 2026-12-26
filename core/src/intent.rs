@@ -97,6 +97,8 @@ pub enum Action {
     Place(String),
     /// Downloads something that is known by its name.
     Grab(String),
+    /// Installs a game from Steam.
+    Install(String),
     /// Say when this is done: a program, "render", "build", "claude", or empty for whatever runs.
     Watch(String),
     /// The same, and then turn the laptop off or let it sleep.
@@ -295,6 +297,7 @@ impl Action {
             Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
             Watch(_) | Once(..) => "Looking at what is running",
+            Install(_) => "Looking in Steam",
             Grab(_) => "Looking at what there is",
             Fetch(_) | Place(_) => "Starting the download",
             Web(_) => "Opening the page",
@@ -508,6 +511,14 @@ fn exact(input: &str) -> Option<Intent> {
     let lead = words.iter().take_while(|w| matches!(w.as_str(), "please" | "pls" | "hey" | "bro" | "can" | "could" | "u" | "you" | "and" | "linkagent" | "ok" | "okay")).count();
     let end = words.iter().rev().take_while(|w| matches!(w.as_str(), "please" | "pls" | "bro" | "lol" | "now")).count();
     if let Some((first, rest)) = words[lead..words.len().max(lead + end) - end].split_first() {
+        // "instal hades from steam"
+        if let [name @ .., "from" | "on" | "in" | "via" | "using" | "through", "steam"] = rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            let get = matches!(first.as_str(), "install" | "get" | "download") || crate::fuzzy::distance(first, "install") <= 2 || crate::fuzzy::distance(first, "download") <= 3;
+            let name: Vec<&str> = name.iter().copied().skip_while(|w| matches!(*w, "the" | "game" | "me")).collect();
+            if get && !name.is_empty() && first != "open" && first != "play" {
+                return Some(Intent::Do(Action::Install(name.join(" "))));
+            }
+        }
         let is = |w: &str| w == "download" || ((6..=10).contains(&w.len()) && w.starts_with('d') && w.ends_with('d') && w != "downloaded" && crate::fuzzy::distance(w, "download") <= 3);
         let other = ["phone", "from", "photo", "folder", "done", "finished"];
         if let Some(url) = input.split_whitespace().find(|w| w.starts_with("https://") || w.starts_with("http://")).filter(|_| is(first) && rest.len() == 1) {

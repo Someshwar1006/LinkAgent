@@ -112,6 +112,17 @@ sentence that it does not understand goes to an AI service with a small free quo
 Things that cannot be undone, such as turning the laptop off, are asked about first. A script cannot answer that question, so
 it prints `Nothing was done` and ends with 1. Do not look for a way around it. Ask the owner.
 
+## Links the owner shared
+
+```
+linkagent links --since 2h --json
+```
+
+Prints only the links that the owner sent from the phone, the newest last, as
+`[{"at":1798290000,"time":"2026-12-26T18:30:00+05:30","url":"https://...","from":"<phone>"}]`, or `[]`. `at` is in seconds
+since 1970. `--since` takes `30m`, `2h`, `3d`, such a number, or a time with its zone, and includes that second. It looks
+through the last 400 messages of the chat or a little more. Use this and not the whole conversation when links are all you need.
+
 ## Files and reminders
 
 ```

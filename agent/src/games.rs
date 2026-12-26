@@ -81,6 +81,17 @@ fn steam(home: &Path, out: &mut Vec<App>) {
     }
 }
 
+/// Every folder that Steam keeps games in.
+pub fn libraries(home: &Path) -> Vec<PathBuf> {
+    let mut l = Vec::new();
+    for r in [home.join(".local/share/Steam"), home.join(".steam/steam"), home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")] {
+        let text = std::fs::read_to_string(r.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
+        l.push(r);
+        l.extend(values(&text, "path").into_iter().map(PathBuf::from));
+    }
+    l
+}
+
 fn json(p: PathBuf) -> serde_json::Value {
     std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }

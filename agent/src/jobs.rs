@@ -28,6 +28,8 @@ enum Kind {
     Desk(u32),
     Fetch(Box<Fetch>),
     Torrent(Box<Torrent>),
+    /// A game that Steam installs, by its number there, and since when.
+    Steam(PathBuf, u32, Instant),
     /// A program, by a descriptor that becomes readable when it ends. A script may also just rest after its last piece of work.
     Watch(OwnedFd, Option<Pulse>),
     /// A session of Claude Code, by its log and when that was last looked at.
@@ -298,6 +300,16 @@ impl Jobs {
         Ok(job)
     }
 
+    /// Follows a game that Steam was asked to install.
+    pub fn steam(&mut self, home: &Path, id: u32, name: &str) -> Job {
+        if let Some(e) = self.list.iter().find(|e| e.job.active() && matches!(e.kind, Kind::Steam(_, n, _) if n == id)) {
+            return e.job.clone();
+        }
+        let job = Job { id: self.id(), name: name.into(), by: "Steam".into(), ..Default::default() };
+        self.add(job.clone(), Kind::Steam(home.into(), id, Instant::now()));
+        job
+    }
+
     /// The one that waits for a drive with more room: its id and how much it needs.
     pub fn homeless(&self) -> Option<(String, u64)> {
         let e = self.list.iter().rev().find(|e| {
@@ -519,6 +531,23 @@ impl Jobs {
                         out.push(Event::Failed(j.clone()));
                     }
                 }
+                Kind::Steam(home, id, since) => match crate::steam::state(home, *id) {
+                    Some(s) if s.ready => {
+                        // Nothing of it is to be sent anywhere, so it has no size.
+                        (j.phase, j.percent, j.total, j.speed, j.left, e.ended) = (Phase::Done, Some(100), 0, 0, None, Some(now));
+                        out.push(Event::Done(j.clone()));
+                    }
+                    Some(s) => {
+                        (j.done, j.total) = (s.done, s.total);
+                        j.percent = percent(s.done, s.total);
+                    }
+                    // Nobody pressed "Install" there.
+                    None if since.elapsed() > Duration::from_secs(20 * 60) || j.total > 0 => {
+                        (j.phase, j.note, e.ended) = (Phase::Failed, "It was not installed in Steam.".into(), Some(now));
+                        out.push(Event::Failed(j.clone()));
+                    }
+                    None => {}
+                },
                 Kind::Torrent(t) => {
                     let s = t.told();
                     if !s.name.is_empty() {
@@ -638,7 +667,7 @@ impl Jobs {
         let e = self.list.iter_mut().find(|e| e.job.id == id).ok_or("That one is gone.")?;
         match &mut e.kind {
             Kind::Desk(n) => return Ok(Some(*n)),
-            Kind::Watch(..) | Kind::Talk(..) => self.list.retain(|e| e.job.id != id),
+            Kind::Watch(..) | Kind::Talk(..) | Kind::Steam(..) => self.list.retain(|e| e.job.id != id),
             Kind::Torrent(t) => {
                 (e.job.speed, e.job.left) = (0, None);
                 match what {

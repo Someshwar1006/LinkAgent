@@ -102,6 +102,7 @@ pub fn allowed(text: &str, now: &Zoned) -> Option<Action> {
             | Action::Fetch(_)
             | Action::Place(_)
             | Action::Grab(_)
+            | Action::Install(_)
             | Action::Text(..)
             | Action::Sms(..)
             | Action::Call(..)

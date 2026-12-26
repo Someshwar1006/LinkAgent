@@ -182,6 +182,8 @@ pub enum Next {
     After(Option<Power>),
     Fetch(String),
     Place(String),
+    /// Steam installs it, and its download is followed.
+    Game(u32, String),
     /// Say when that is done, and then perhaps turn off.
     Watch(String, Option<Power>),
     Level(String, u8),
@@ -247,6 +249,8 @@ pub enum Then {
     Who(Vec<String>),
     /// Where to speak with them: on the phone, or here.
     Place(String),
+    /// The games one of which is installed.
+    Game(Vec<(u32, String)>),
     /// The addresses of what can be downloaded.
     Get(Vec<String>),
     /// These alarms, one of which is cancelled.
@@ -843,6 +847,10 @@ impl Agent {
                 (Some(_), Then::Whom(mut l, text, sms)) => Ok(Outcome::Next(Next::Text(l.swap_remove(n), text, sms), String::new())),
                 (Some(_), Then::Who(mut l)) => Ok(self.dial(vec![l.swap_remove(n)])),
                 (Some(_), Then::Place(who)) => Ok(Outcome::Next(Next::Call(who, n == 1), String::new())),
+                (Some(_), Then::Game(mut l)) => {
+                    let (id, name) = l.swap_remove(n);
+                    Ok(Outcome::Next(Next::Game(id, name), String::new()))
+                }
                 (Some(_), Then::Get(mut l)) => Ok(Outcome::Next(Next::Fetch(l.swap_remove(n)), String::new())),
                 (Some(_), Then::Alarms(mut l)) => self.act(Action::CancelReminder(l.swap_remove(n)), source, now).await.map(Outcome::Done),
                 (Some(_), Then::Steps(mut run, mut l)) => {
@@ -1035,6 +1043,7 @@ impl Agent {
             Action::Plan(steps) => Next::Plan(Box::new(Run::new(steps, None))),
             Action::PhoneBattery => Next::PhoneBattery,
             Action::Later(p, at) => Next::Later(p, at),
+            Action::Install(what) => return Self::game(&what).await,
             Action::Grab(what) => return Self::grab(&what).await,
             Action::Find(q) => return self.look_for(&q, now).await,
             Action::Folder(name) => {
@@ -1078,11 +1087,20 @@ impl Agent {
         Ok(Outcome::Next(next, String::new()))
     }
 
+    /// Asks which game of Steam is meant, also if there is only one: an install is large, and names are alike.
+    async fn game(what: &str) -> Result<Outcome, String> {
+        let l = crate::steam::search(what).await.ok_or("Steam's store cannot be reached right now.")?;
+        let Some(first) = l.first() else { return Err(format!("Steam has nothing called \"{what}\".")) };
+        let q = if l.len() == 1 { format!("Install {} from Steam?", first.name) } else { "Which one should Steam install?".into() };
+        let names = l.iter().map(|o| o.label()).collect();
+        Ok(Outcome::Ask(q, names, Then::Game(l.into_iter().map(|o| (o.id, o.name)).collect())))
+    }
+
     /// Asks which version, unless there is only one that fits.
     async fn grab(what: &str) -> Result<Outcome, String> {
         match crate::catalog::find(what).await {
             None => {
-                let l = vec![button("Search the web", &format!("search {what} download"))];
+                let l = vec![button("Look in Steam", &format!("install {what} from steam")), button("Search the web", &format!("search {what} download"))];
                 Ok(Outcome::Offer(format!("I don't know where to get \"{what}\". Paste a direct link or a magnet link and I download it. By name I can get {}.", crate::catalog::titles()), l))
             }
             Some((name, l)) if l.is_empty() => Err(format!("The download page of {name} cannot be reached right now.")),
@@ -1373,6 +1391,7 @@ impl Agent {
             | Action::Fetch(_)
             | Action::Place(_)
             | Action::Grab(_)
+            | Action::Install(_)
             | Action::Watch(_)
             | Action::Once(..)
             | Action::Level(..)

@@ -323,12 +323,35 @@ pub(crate) fn clean(word: &str) -> String {
 /// Longer than any sensible sentence, and short enough that comparing it with every app's name takes no time.
 const MAX: usize = 2000;
 
+/// What somebody wants to be told.
+fn told(input: &str) -> Option<&str> {
+    let mut rest = input.trim_start();
+    let mut n = 0;
+    for w in ["tell", "me", "about", "the", "my"] {
+        let end = rest.find(' ')?;
+        if rest[..end].eq_ignore_ascii_case(w) {
+            rest = rest[end..].trim_start();
+            n += 1;
+        } else if n < 2 {
+            return None;
+        }
+    }
+    (n >= 2 && !rest.is_empty()).then_some(rest)
+}
+
 /// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
 pub fn understand(input: &str, now: &Zoned) -> Intent {
     if let Some(l) = crate::plan::read(input, now) {
         return Intent::Do(Action::Plan(l));
     }
     let strict = parse(input, now);
+    // "tell me the battery" is "battery".
+    if let (Intent::Unknown, Some(rest)) = (&strict, told(input)) {
+        let i = understand(rest, now);
+        if matches!(&i, Intent::Do(a) if a.harmless()) {
+            return i;
+        }
+    }
     match &strict {
         Intent::Unknown | Intent::Ask(_) => {}
         Intent::Do(Action::Remind { text, .. }) if crate::messy::late_time(text) => {

@@ -133,7 +133,9 @@ fn clause(raw: &[&str], t: &[&str], now: &Zoned, some: Option<bool>) -> Option<V
             }
         }
     }
-    if open && t.len() > 2 {
+    // "open the thing where i watch videos" is about a program.
+    let vague = t.iter().any(|w| matches!(*w, "thing" | "thingy" | "app" | "site" | "website" | "where" | "program" | "place"));
+    if open && t.len() > 2 && !vague {
         let (q, strong) = seek::read(&raw[1..], &t[1..], now);
         // "open downloads" is a folder and "open the phone camera" an app.
         let sure = strong && (q.newest || q.from.is_some() || !q.words.is_empty() && q.kind.is_some()) || q.newest && q.downloads;
@@ -311,6 +313,7 @@ mod tests {
             ("turn the volume down to 20 and open spotify", "-"),
             ("send hi to mom", "-"),
             ("open spotify", "-"),
+            ("open the thing where i watch videos", "-"),
             ("open it", "-"),
             ("text mom that i find it and send it later", "-"),
             ("open the phone camera", "-"),

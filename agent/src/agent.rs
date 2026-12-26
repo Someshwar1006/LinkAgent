@@ -175,8 +175,6 @@ pub enum Next {
     After(Option<Power>),
     Fetch(String),
     Watch(String),
-    /// One after the other.
-    Many(Vec<Next>),
 }
 
 const COPIED: &str = "clipboard sent";
@@ -444,8 +442,7 @@ impl Agent {
                 let whole = intent::parse(&text, &now);
                 if !matches!(whole, Intent::Do(ref a) if !matches!(a, Action::Open(_) | Action::SendFile(_))) {
                     if let Some(steps) = crate::pieces::several(&text, &now) {
-                        let res = self.several(steps, source, &now).await;
-                        return self.answer(res, text, source, &now);
+                        return self.answer(Ok(self.several(steps)), text, source, &now);
                     }
                 }
                 let i = intent::understand(&text, &now);
@@ -592,11 +589,16 @@ impl Agent {
             return self.run(a, source, now).await;
         }
         if harmless {
-            return self.run_plan(jobs, source, now, false).await;
+            let l = jobs.into_iter().filter_map(|j| if let Job::Do(a) = j { Some(a) } else { None }).collect();
+            return Ok(Outcome::Next(Next::Plan(Box::new(Run::list(l, false, false))), String::new()));
         }
         let list: Vec<_> = lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect();
         let msg = format!("The AI suggests this. Do it?\n{}", list.join("\n"));
-        Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)))
+        if jobs.iter().any(|j| matches!(j, Job::Tidy(_))) {
+            return Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)));
+        }
+        let l = jobs.into_iter().filter_map(|j| if let Job::Do(a) = j { Some(a) } else { None }).collect();
+        Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Steps(Box::new(Run::list(l, true, false)), Vec::new())))
     }
 
     /// What the AI wants to know before it answers. It only gets to look.
@@ -632,55 +634,39 @@ impl Agent {
         }
     }
 
-    /// Several commands in one message.
-    async fn several(&self, steps: Vec<(String, Action)>, source: &str, now: &Zoned) -> Result<Outcome, String> {
+    /// Several commands in one message. They run one after the other, and each says how it went.
+    fn several(&self, steps: Vec<(String, Action)>) -> Outcome {
         let risky = steps.iter().any(|s| s.1.confirm().is_some());
         let list: Vec<_> = steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.0)).collect();
-        let jobs = steps.into_iter().map(|s| Job::Do(s.1)).collect();
+        let run = Box::new(Run::list(steps.into_iter().map(|s| s.1).collect(), risky, true));
         if risky {
-            return Ok(Outcome::Ask(format!("Do all of this?\n{}", list.join("\n")), vec!["Yes".into()], Then::Plan(jobs)));
+            return Outcome::Ask(format!("Do all of this?\n{}", list.join("\n")), vec!["Yes".into()], Then::Steps(run, Vec::new()));
         }
-        self.run_plan(jobs, source, now, true).await
+        Outcome::Next(Next::Plan(run), String::new())
     }
 
-    /// With `all`, a step that fails does not keep the others from running.
-    async fn run_plan(&self, jobs: Vec<Job>, source: &str, now: &Zoned, all: bool) -> Result<Outcome, String> {
-        let (total, mut done, mut later, mut failed) = (jobs.len(), Vec::new(), Vec::new(), 0);
+    /// A plan in which files are sorted, after a yes. It stops where something goes wrong.
+    async fn run_plan(&self, jobs: Vec<Job>, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        let (total, mut done) = (jobs.len(), Vec::new());
         for j in jobs {
             let r = match j {
                 Job::Tidy(_) if self.exec.dry => Ok("[dry run] sort files".into()),
                 Job::Tidy(t) => t.run(&self.paths.root.join("data/undo.jsonl")),
-                // Reaches for one thing only: a plan does not stop halfway to ask which app was meant.
                 Job::Do(a) => match self.run(a, source, now).await {
-                    Ok(Outcome::Done(m)) => Ok(m),
-                    Ok(Outcome::Ask(q, ..)) => Err(format!("{q} Ask for that one by itself.")),
-                    Ok(Outcome::Show(m, _) | Outcome::Offer(m, _)) => Ok(m),
-                    Ok(Outcome::Next(n @ (Next::Phones(_) | Next::Spot(_) | Next::SpotAuto(_) | Next::Notices(_) | Next::Look(_) | Next::Tune(_) | Next::Hush | Next::Ping(..) | Next::Link(_) | Next::PhoneBattery | Next::Later(..) | Next::Quiet(_) | Next::Job(..) | Next::Jobs | Next::After(_) | Next::Launch(..) | Next::Handoff | Next::Ring | Next::Auto(_)), _)) => {
-                        later.push(n);
-                        continue;
-                    }
-                    Ok(Outcome::Next(..)) => Err("Ask for that one by itself.".into()),
+                    Ok(Outcome::Done(m) | Outcome::Show(m, _) | Outcome::Offer(m, _)) => Ok(m),
+                    Ok(Outcome::Ask(..) | Outcome::Next(..)) => Err("Ask for that one by itself.".into()),
                     Err(e) => Err(e),
                 },
             };
             match r {
                 Ok(m) => done.push(m),
-                Err(e) if all => {
-                    failed += 1;
-                    done.push(e);
-                }
                 Err(e) => {
                     done.push(format!("Stopped at step {} of {total}: {e}", done.len() + 1));
                     return Err(done.join("\n"));
                 }
             }
         }
-        let said = done.join("\n");
-        match later.is_empty() {
-            false => Ok(Outcome::Next(Next::Many(later), said)),
-            true if failed == total => Err(said),
-            true => Ok(Outcome::Done(said)),
-        }
+        Ok(Outcome::Done(done.join("\n")))
     }
 
     pub fn answer(&self, res: Result<Outcome, String>, input: String, source: &str, now: &Zoned) -> Answer {
@@ -726,7 +712,7 @@ impl Agent {
             (Some(w), Some(n)) => match (w.ask.options.get(n), w.then) {
                 (None, _) => Err("That was not one of the options. Nothing was done.".into()),
                 (Some(_), Then::Do(a)) => self.run(a, source, now).await,
-                (Some(_), Then::Plan(jobs)) => self.run_plan(jobs, source, now, false).await,
+                (Some(_), Then::Plan(jobs)) => self.run_plan(jobs, source, now).await,
                 (Some(_), Then::Send(mut l)) => {
                     let p = l.swap_remove(n);
                     let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());

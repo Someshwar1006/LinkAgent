@@ -4,6 +4,7 @@ use crate::agent::{Agent, Next, Outcome};
 use crate::hunt::{self, Place, Thing};
 use jiff::Zoned;
 use linkagent_core::chat::{self, Card, State};
+use linkagent_core::intent::Action;
 use linkagent_core::plan::Step;
 use std::path::PathBuf;
 
@@ -21,7 +22,13 @@ pub struct Run {
     pub it: Option<Thing>,
     /// The user said yes to the step that is next.
     pub agreed: bool,
+    /// The user said yes to all of them.
+    sure: bool,
+    /// They have nothing to do with each other, so one that fails does not keep the others from running.
+    apart: bool,
     failed: bool,
+    /// Those that failed on the way.
+    bad: Vec<usize>,
 }
 
 /// How a step went.
@@ -38,7 +45,12 @@ pub enum Did {
 
 impl Run {
     pub fn new(steps: Vec<Step>, it: Option<Thing>) -> Run {
-        Run { steps, at: 0, notes: Vec::new(), it, agreed: false, failed: false }
+        Run { steps, at: 0, notes: Vec::new(), it, agreed: false, sure: false, apart: false, failed: false, bad: Vec::new() }
+    }
+
+    /// Requests that follow each other. `sure` if the user already said yes to them, `apart` if none needs another.
+    pub fn list(steps: Vec<Action>, sure: bool, apart: bool) -> Run {
+        Run { apart, sure, agreed: sure, ..Run::new(steps.into_iter().map(Step::Do).collect(), None) }
     }
 
     /// After an answer: with the chosen file, or with a yes to what is next.
@@ -56,10 +68,14 @@ impl Run {
     pub fn over(&mut self, note: String) {
         self.notes.push(note);
         self.at += 1;
-        self.agreed = false;
+        self.agreed = self.sure;
     }
 
     pub fn fail(&mut self, why: String) {
+        if self.apart {
+            self.bad.push(self.at);
+            return self.over(why);
+        }
         self.notes.push(why);
         self.failed = true;
     }
@@ -69,13 +85,14 @@ impl Run {
     }
 
     pub fn ok(&self) -> bool {
-        !self.failed
+        !self.failed && (self.bad.is_empty() || self.bad.len() < self.steps.len())
     }
 
     /// For the conversation: every step, with a mark at those that are over.
     pub fn card(&self, waits: bool) -> Card {
         let one = |(i, s): (usize, &Step)| {
             let state = match i.cmp(&self.at) {
+                std::cmp::Ordering::Less if self.bad.contains(&i) => Some(State::Failed),
                 std::cmp::Ordering::Less => Some(State::Done),
                 std::cmp::Ordering::Equal if self.failed => Some(State::Failed),
                 std::cmp::Ordering::Equal if !waits => Some(State::Working),
@@ -89,7 +106,7 @@ impl Run {
     /// For a terminal, and for the headline of the card.
     pub fn say(&self, long: bool) -> String {
         if long {
-            let mark = |i: usize| if i < self.at { "\u{2713}" } else if i == self.at && self.failed { "\u{2717}" } else { "\u{2022}" };
+            let mark = |i: usize| if self.bad.contains(&i) { "\u{2717}" } else if i < self.at { "\u{2713}" } else if i == self.at && self.failed { "\u{2717}" } else { "\u{2022}" };
             let l = self.steps.iter().enumerate().map(|(i, s)| {
                 let note = self.notes.get(i).filter(|n| !n.is_empty()).map(|n| format!(": {n}")).unwrap_or_default();
                 format!("{} {}{note}", mark(i), s.describe())
@@ -100,6 +117,9 @@ impl Run {
             (true, Some(why)) if self.at == 0 => why.clone(),
             (true, Some(why)) => format!("I got as far as step {} of {}. {why}", self.at + 1, self.steps.len()),
             (_, Some(last)) if self.steps.len() == 1 => last.clone(),
+            _ if self.bad.len() == self.steps.len() => "None of that worked.".into(),
+            _ if !self.bad.is_empty() => format!("{} of {} are done.", self.steps.len() - self.bad.len(), self.steps.len()),
+            _ if self.steps.len() == 2 => "Both are done.".into(),
             _ => format!("All {} steps are done.", self.steps.len()),
         }
     }
@@ -220,6 +240,12 @@ mod tests {
         assert_eq!(states(&r, false), [Some(State::Done), Some(State::Done), Some(State::Failed)]);
         assert!(r.step().is_none() && !r.ok());
         assert_eq!(r.say(false), "I got as far as step 3 of 3. No.");
+        // Those that stand by themselves all get their turn.
+        let mut r2 = Run::list(vec![Action::Lock, Action::Battery], true, true);
+        r2.fail("No.".into());
+        assert!(r2.agreed && r2.step().is_some());
+        r2.over("Full".into());
+        assert_eq!((states(&r2, false), r2.ok(), r2.say(false).as_str()), (vec![Some(State::Failed), Some(State::Done)], true, "1 of 2 are done."));
         assert!(r.say(true).starts_with("\u{2713} Find the ") && r.say(true).contains(": a.pdf\n"), "{}", r.say(true));
     }
 }

@@ -29,6 +29,7 @@ mod inbox;
 mod jobs;
 mod lan;
 mod live;
+mod mcp;
 mod mind;
 mod mirror;
 mod near;
@@ -80,6 +81,7 @@ const HELP: &str = "LinkAgent
                                       --waiting instead of --progress ends it and tells the phone
   linkagent ask \"<question>\" \"<answer>\" [\"<answer>\" ...]
                                       ask on the phone and wait until an answer is tapped, or for --wait <minutes>
+  linkagent mcp                       the same for AI agents, as tools: claude mcp add linkagent -- <path>/linkagent mcp
   linkagent send <file> [phone]       offer a file to the phone, up to 25 MB, on the same network
   linkagent do \"find my phone\"        ring it at full volume. Also \"stop alarm\", \"snooze\", \"mute my phone\"
   linkagent app <package>             show an app of the phone in a window, such as: app com.whatsapp
@@ -413,6 +415,18 @@ fn main() -> ExitCode {
             command(p, Request::SendFile { path: std::fs::canonicalize(file)?, to })
         }),
         ["app", package] => go(&|p| Ok(shown(mirror::open_app(&p.root, package)))),
+        // For AI agents. Questions go to the phone, never to whoever sits here, because this input is not a person.
+        ["mcp"] => go(&|p| {
+            let send = move |req: Request| {
+                let r = ask_daemon(&p, &req)?;
+                Ok(match r.ask {
+                    Some(_) => Reply { ask: None, ok: false, msg: format!("{}\nThat needs the owner's yes, so nothing was done.", r.msg) },
+                    None => r,
+                })
+            };
+            mcp::serve(io::stdin().lock(), io::stdout(), send)?;
+            Ok(Reply { ask: None, ok: true, msg: String::new() })
+        }),
         ["webcam"] => Ok(shown(mirror::webcam(true))),
         ["webcam", "back"] => Ok(shown(mirror::webcam(false))),
         ["phone-apps", "wifi"] => go(&|p| {

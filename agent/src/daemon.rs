@@ -1903,21 +1903,6 @@ impl Phones {
                 self.notices.clear(rev);
                 set(&mut a, Ok("The laptop's notifications are gone from the app.".into()));
             }
-            Next::Many(l) => {
-                let mut said: Vec<String> = Some(std::mem::take(&mut a.reply.msg)).filter(|m| !m.is_empty()).into_iter().collect();
-                let (mut w, mut good) = (w, !said.is_empty());
-                for n in l {
-                    let mut one = Answer::new(true, "", "");
-                    one.next = Some(n);
-                    // None only comes of downloads, which are never part of a list.
-                    let (back, one) = Box::pin(self.go_on(w, one)).await?;
-                    w = back;
-                    good |= one.reply.ok;
-                    said.push(one.reply.msg);
-                }
-                (a.reply.ok, a.reply.msg) = (good, said.join("\n"));
-                return Some((w, a));
-            }
             Next::Jobs => {
                 let l = self.jobs.list();
                 let some: Vec<&Task> = l.iter().filter(|j| j.active()).collect();
@@ -2275,10 +2260,11 @@ impl Phones {
         }
         n.files = !device.is_empty() && !self.files.offers(device, now).is_empty();
         n.reminders = self.rems;
+        // The widget says 0 the first time, a phone comes with a number from before.
+        if self.reports_rev > since || fresh || since == 0 {
+            n.reports = Some(self.agent.works.borrow().0.clone());
+        }
         if !device.is_empty() {
-            if self.reports_rev > since || fresh {
-                n.reports = Some(self.agent.works.borrow().0.clone());
-            }
             n.app = if self.care.on("updates") { self.app } else { 0 };
         }
         self.orders.retain(|(d, ..)| d != device);

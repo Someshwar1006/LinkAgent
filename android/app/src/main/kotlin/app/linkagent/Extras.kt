@@ -2,15 +2,10 @@ package app.linkagent
 
 import android.Manifest
 import android.app.PendingIntent
-import android.app.job.JobInfo
-import android.app.job.JobParameters
-import android.app.job.JobScheduler
-import android.app.job.JobService
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
 import android.content.ComponentName
-import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -22,7 +17,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.service.dreams.DreamService
 import android.service.wallpaper.WallpaperService
 import android.util.Base64
@@ -132,52 +126,6 @@ object Apps {
         @Suppress("DEPRECATION")
         b.compress(if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP, 80, o)
         return Packed.pack(o.toByteArray())
-    }
-}
-
-/** Sends new pictures to the laptop while both are at home. Android starts it when a picture is added, so nothing runs in between. */
-class PhotoJob : JobService() {
-    override fun onStartJob(p: JobParameters): Boolean {
-        Laptop.pool.execute {
-            runCatching { send(this) }.onFailure { Log.w("LinkAgent", "photos: $it") }
-            jobFinished(p, false)
-            schedule(this)
-        }
-        return true
-    }
-
-    override fun onStopJob(p: JobParameters) = true
-
-    companion object {
-        private const val ID = 4
-        val NEEDED = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-
-        fun schedule(c: Context) {
-            val store = Store.get(c)
-            val s = c.getSystemService(JobScheduler::class.java)
-            if (store["photos"] != "1" || store.laptop == null || !CallReceiver.allowed(c, NEEDED)) return s.cancel(ID)
-            // Only what comes from now on.
-            if (store["photo_last"] == null) store["photo_last"] = (System.currentTimeMillis() / 1000).toString()
-            if (s.getPendingJob(ID) != null) return
-            s.schedule(JobInfo.Builder(ID, ComponentName(c, PhotoJob::class.java))
-                .addTriggerContentUri(JobInfo.TriggerContentUri(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
-                .setTriggerContentUpdateDelay(2000).setTriggerContentMaxDelay(20_000).build())
-        }
-
-        @Synchronized fun send(c: Context) {
-            val store = Store.get(c)
-            val since = store["photo_last"]?.toLongOrNull() ?: return
-            val m = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            val what = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.SIZE)
-            val new = ArrayList<Triple<Long, String, Long>>()
-            c.contentResolver.query(m, what, "${MediaStore.Images.Media.DATE_ADDED} > ? AND ${MediaStore.Images.Media.IS_PENDING} = 0 AND ${MediaStore.Images.Media.RELATIVE_PATH} NOT LIKE 'Download/LinkAgent%'", arrayOf("$since"), "${MediaStore.Images.Media.DATE_ADDED} ASC")?.use {
-                while (it.moveToNext()) if (it.getLong(3) > 0) new += Triple(it.getLong(0), it.getString(1) ?: "photo.jpg", it.getLong(2))
-            }
-            for ((id, name, at) in new.takeLast(20)) {
-                Laptop.get(c).sendPhoto(ContentUris.withAppendedId(m, id), name)
-                store["photo_last"] = "$at"
-            }
-        }
     }
 }
 

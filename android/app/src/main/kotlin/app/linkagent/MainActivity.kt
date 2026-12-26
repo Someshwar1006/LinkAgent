@@ -11,7 +11,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -208,7 +207,6 @@ class MainActivity : ComponentActivity(), Acts {
     override fun add() = ask(Ask("Send something", options = listOf(
         "Photos or files" to { more(More.FILE_SEND) },
         "A whole folder" to { more(More.FOLDER_SEND) },
-        "A scan of paper" to { view.page = Page.PAPER },
         "What I copied on this phone" to { sendClipboard() },
         "Get what I copied on the laptop" to { laptop.send("send my clipboard to my phone") },
     ), strong = false))
@@ -276,9 +274,6 @@ class MainActivity : ComponentActivity(), Acts {
 
     private val many = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { sendFiles(it) }
     private val tree = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Moves.sendFolder(this, u) }
-    private val photo = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicture()) { ok ->
-        if (ok) later({ Scanner.load(Scanner.photo(this)) }) { b -> if (b != null) view.paper.take(b) }
-    }
 
     override fun folder(path: String, then: (Shelf?, String) -> Unit) = later({ laptop.folder(path) }) { (s, bad) -> then(s, bad) }
 
@@ -307,30 +302,6 @@ class MainActivity : ComponentActivity(), Acts {
     }
 
     override fun again(m: Move) = Moves.again(this, m)
-
-    override fun camera(p: Paper) {
-        if (checkSelfPermission(Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) return allow.launch(arrayOf(Manifest.permission.CAMERA))
-        Scanner.photo(this).delete()
-        Scanner.photo(this).createNewFile()
-        runCatching { photo.launch(Scanner.uri(this)) }.onFailure { toast("This phone has no camera app for this.") }
-    }
-
-    override fun paper(p: Paper, cut: Boolean) {
-        val b = p.photo
-        if (cut) {
-            if (b == null) return
-            val at = p.at.toList()
-            later({ Scanner.clean(Scanner.cut(b, at), p.look) }) { p.pages.add(it); p.photo = null }
-        } else {
-            val l = p.pages.toList()
-            val name = "Scan " + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm")) + ".pdf"
-            later({
-                val f = java.io.File(java.io.File(filesDir, "scans").apply { mkdirs(); listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() } }, name)
-                f.outputStream().use { Scanner.pdf(l, it) }
-                f
-            }) { f -> p.pages.clear(); Moves.send(this, f, name); view.page = Page.FILES }
-        }
-    }
 
     private val offers = HashSet<String>()
 
@@ -369,10 +340,6 @@ class MainActivity : ComponentActivity(), Acts {
             More.ALARMS -> if (listening()) flip("alarms", view.switches[what] != true) else access("alarms", R.string.alarms, R.string.alarms_text)
             More.NOTES -> if (listening()) flip("notes", view.switches[what] != true) else access("notes", R.string.notes, R.string.notes_text)
             More.FILE -> flip("auto_files", view.switches[what] != true)
-            More.PHOTOS -> if (view.switches[what] == true) flip("photos", false) else ask(Ask(getString(R.string.photos), getString(R.string.photos_text), listOf("Turn on" to {
-                store["photos"] = "1"
-                allow.launch(arrayOf(PhotoJob.NEEDED))
-            })))
             More.AI -> { view.page = Page.MAIN; view.tab = Tab.CHAT; laptop.send("ai usage") }
             More.PHONES -> phones()
             More.PAIR -> { view.pairing = ""; view.page = Page.PAIR }
@@ -389,7 +356,6 @@ class MainActivity : ComponentActivity(), Acts {
                 !Apps.mayDebug(this) -> ask(Ask("Phone apps without the cable", "This needs the cable once. Connect the phone to the laptop, switch on USB debugging in Android's developer options, and run this on the laptop:\n\n./linkagent phone-apps wifi", listOf("Okay" to {})))
                 else -> { flip("windows", view.switches[what] != true); Laptop.pool.execute { Apps.debug(this, true) } }
             }
-            More.ROUTINES -> ask(Ask("New routine", "Say its name, then what it does. For example:\nwhen I say movie mode, brightness 30 and volume 60", listOf("Save" to {}), field = "When I say", typed = { say(if (it.startsWith("when", true)) it else "when I say $it"); view.tab = Tab.CHAT }))
             More.WALLPAPER -> open(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
                 .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, ScenePaper::class.java)))
         }
@@ -424,7 +390,9 @@ class MainActivity : ComponentActivity(), Acts {
         Step.NOTES -> if (listening()) flip("notes", true) else access("notes", R.string.notes, R.string.notes_text)
         Step.SPOT -> open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
         Step.BLUE -> blue()
-        Step.TEXT -> allow.launch(arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS))
+        Step.TEXT -> allow.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.SEND_SMS, Manifest.permission.CALL_PHONE))
+        Step.HAND -> ask(Ask(s.title, s.text, listOf(getString(R.string.open_settings) to { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })))
+        Step.ALARM -> open(Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:$packageName")))
     }
 
     private val blueAllowed = registerForActivityResult(RequestMultiplePermissions()) { refresh(); if (Near.get(this).blue.allowed) blue() }
@@ -463,7 +431,7 @@ class MainActivity : ComponentActivity(), Acts {
         }
     }
 
-    private val allow = registerForActivityResult(RequestMultiplePermissions()) { refresh(); PhotoJob.schedule(this) }
+    private val allow = registerForActivityResult(RequestMultiplePermissions()) { refresh() }
 
     private fun refresh() {
         view.name = store.laptop?.getString("name") ?: ""
@@ -472,7 +440,6 @@ class MainActivity : ComponentActivity(), Acts {
             More.ALARMS to (listening() && store["alarms"] != "0"), More.NOTES to (listening() && store["notes"] == "1"),
             More.WINDOWS to (Apps.mayDebug(this) && store["windows"] == "1"),
             More.FILE to (store["auto_files"] == "1"), More.LOCK to (store["lock"] == "1"), More.LINK to (store["link"] != "0"),
-            More.PHOTOS to (store["photos"] == "1" && CallReceiver.allowed(this, PhotoJob.NEEDED)),
         )
         view.steps = if (store.laptop == null) emptyList() else Step.entries.filter { it.missing(this) }
         Share.look(this)
@@ -511,24 +478,23 @@ class MainActivity : ComponentActivity(), Acts {
 
     // ---- Sound
 
-    override fun hear(what: Hear) {
-        Share.alone = what != Hear.BOTH
-        if (Share.at == Side.PHONE) when {
-            what == Hear.PHONE -> HearService.stop(this)
-            Share.toPhone -> HearService.focus(this)
-            else -> HearService.start(this)
-        } else when {
-            what == Hear.LAPTOP -> { if (Share.blue) tune(false); if (SoundService.on) SoundService.stop(this) }
-            else -> {
-                if (what == Hear.PHONE) quietly("pause")
-                if (Share.toLaptop) return
+    override fun sound(way: Sound) {
+        if (way != Sound.HERE) HearService.stop(this)
+        if (way != Sound.THERE) { if (Share.blue) tune(false); if (SoundService.on) SoundService.stop(this) }
+        when (way) {
+            Sound.HERE -> if (!Share.toPhone) HearService.start(this)
+            Sound.THERE -> if (!Share.toLaptop) {
                 // Over Bluetooth Android asks nothing. The other way is for a laptop without it.
                 if (Near.get(this).blue.paired) tune(true)
-                else ask(Ask("This phone's sound on the laptop", "Pair the two over Bluetooth once, and it works like a speaker, without a question from Android.",
+                else ask(Ask("This phone's sound on the laptop", "Pair the two over Bluetooth once, and the laptop works like a speaker, without a question from Android.",
                     listOf("Pair over Bluetooth" to { blue() }, "Use the Wi-Fi this time" to { record(true) })))
             }
+            Sound.NONE -> {}
         }
     }
+
+    override suspend fun ping(): Int? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { laptop.beat() }.getOrNull() }
+    override suspend fun reconnect(): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { laptop.anew() }.getOrDefault(false) }
 
     private fun tune(on: Boolean) {
         if (on) toast("Connecting the sound")
@@ -619,7 +585,6 @@ class MainActivity : ComponentActivity(), Acts {
         // Mail, reminders and offered files. The conversation itself comes with Talk.
         runCatching { laptop.check() }.onFailure { Log.w("LinkAgent", "check: $it") }
         SyncJob.schedule(this)
-        PhotoJob.schedule(this)
         runCatching { PushReceiver.register(this) }.onFailure { Log.w("LinkAgent", "push: $it") }
         runCatching { Apps.tell(this) }.onFailure { Log.w("LinkAgent", "apps: $it") }
     }

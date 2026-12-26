@@ -33,8 +33,22 @@ data class Question(val id: String, val options: List<String>, val until: Long) 
 data class Line(
     val id: String, val at: Long, val me: Boolean, val text: String, val state: String = "done", val from: String = "",
     val ask: Question? = null, val picked: String? = null, val jobs: List<String> = emptyList(), val picture: Picture? = null,
-    val buttons: List<Say> = emptyList(),
+    val buttons: List<Say> = emptyList(), val steps: List<Stage> = emptyList(), val ping: Boolean = false,
 )
+
+/** One part of a request with several. [state] is null until its turn has come. */
+data class Stage(val text: String, val state: String? = null, val note: String = "")
+
+/** What an AI agent or a build on the laptop says about its work. [phase] is "running", "waiting", "done" or "failed". */
+data class Report(val from: String, val task: String, val text: String, val phase: String, val percent: Int?, val at: Long)
+
+/** How hot, how busy and how full the laptop is. */
+data class Vitals(
+    val cpu: Int? = null, val gpu: Int? = null, val drive: Int? = null, val fans: List<Int> = emptyList(), val load: Int? = null,
+    val memory: Long = 0, val of: Long = 0, val up: Long = 0, val wifi: String = "", val signal: Int? = null,
+) {
+    val hot get() = listOfNotNull(cpu, gpu).maxOrNull()
+}
 
 data class Job(
     val id: String, val name: String, val by: String = "", val phase: String = "running", val percent: Int? = null, val done: Long = 0,
@@ -77,9 +91,16 @@ data class Player(
 
 data class Machine(
     val name: String = "", val battery: Int? = null, val charging: Boolean = false, val volume: Int? = null, val muted: Boolean = false,
-    val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "", val routines: List<String> = emptyList(),
-    val players: List<Player> = emptyList(), val quiet: Boolean = false,
+    val brightness: Int? = null, val song: String = "", val playing: Boolean = false, val headphones: String = "",
+    val players: List<Player> = emptyList(), val quiet: Boolean = false, val vitals: Vitals? = null,
 )
+
+/** How well this phone hears its Wi-Fi, in percent. Null without one. */
+@Suppress("DEPRECATION")
+fun signal(c: Context): Int? = runCatching {
+    val w = c.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo ?: return null
+    if (w.networkId == -1 || w.rssi < -120) null else android.net.wifi.WifiManager.calculateSignalLevel(w.rssi, 101)
+}.getOrNull()
 
 private fun JSONArray?.all(): List<JSONObject> = this?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()
 private fun JSONObject.int(k: String) = if (isNull(k)) null else getInt(k)
@@ -112,6 +133,10 @@ class Talk private constructor(private val context: Context) {
     var notices by mutableStateOf<List<Notice>>(emptyList()); private set
     var auto by mutableStateOf<List<Auto>>(emptyList())
     var unread by mutableStateOf(0); private set
+    /** What agents and builds on the laptop say about their work, newest first. */
+    var reports by mutableStateOf<List<Report>>(emptyList())
+    /** When the laptop was last heard, in seconds. */
+    var heard by mutableStateOf(0L); private set
     /** By which way it is reached, if it is near. */
     var via by mutableStateOf<Via?>(null)
     /** The laptop said that it goes to sleep, and nothing since. It knocks when it is back. */
@@ -124,6 +149,7 @@ class Talk private constructor(private val context: Context) {
         runCatching {
             val o = JSONObject(file.readText())
             synced = o.getLong("rev")
+            heard = o.optLong("heard")
             for (l in o.getJSONArray("lines").all()) raw[l.getString("id")] = l
             o.optJSONObject("laptop")?.let { laptop = machine(it) }
             announced(o.optJSONArray("notices").all(), true)
@@ -134,10 +160,11 @@ class Talk private constructor(private val context: Context) {
 
     private fun machine(o: JSONObject) = Machine(o.optString("name"), o.int("battery"), o.optBoolean("charging"), o.int("volume"),
         o.optBoolean("muted"), o.int("brightness"), o.optString("song"), o.optBoolean("playing"), o.optString("headphones"),
-        o.optJSONArray("routines")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
         o.optJSONArray("players").all().map {
             Player(it.getString("name"), it.optString("title"), it.optBoolean("playing"), it.optBoolean("skips"), it.int("volume"), it.optBoolean("muted"), it.optLong("long"), it.optLong("at"))
-        }, o.optBoolean("quiet"))
+        }, o.optBoolean("quiet"), o.optJSONObject("vitals")?.let { v ->
+            Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"))
+        })
 
     private fun announced(l: List<JSONObject>, whole: Boolean) {
         val new = l.map { Notice(it.getLong("id"), it.optLong("rev"), it.getLong("at"), it.optString("app"), it.optString("title"), it.optString("text")) }
@@ -162,6 +189,8 @@ class Talk private constructor(private val context: Context) {
             card?.optJSONArray("ids")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
             card?.takeIf { it.getString("t") == "picture" }?.let { Picture(it.getString("name"), it.getLong("size"), areas(it.optJSONArray("screens"))) },
             o.optJSONArray("buttons").all().map { Say(it.getString("label"), it.getString("say")) },
+            card?.takeIf { it.getString("t") == "steps" }?.optJSONArray("list").all().map { Stage(it.getString("text"), it.optString("state").ifEmpty { null }, it.optString("note")) },
+            o.optBoolean("ping"),
         )
     }
 
@@ -211,6 +240,8 @@ class Talk private constructor(private val context: Context) {
                 it.optJSONArray("paper").let { p -> Wall.take(context, p?.getString(0) ?: "", p?.getLong(1) ?: 0) }
                 it.optString("blue").ifEmpty { null }?.let { b -> if (store["blue"] != b) store["blue"] = b }
             }
+            n.optJSONArray("reports")?.let { l -> reports = l.all().map { Report(it.optString("from"), it.optString("task"), it.optString("text"), it.optString("phase"), it.int("percent"), it.optLong("at")) }.sortedByDescending { it.at } }
+            heard = System.currentTimeMillis() / 1000
             n.optJSONObject("notices")?.let { announced(it.optJSONArray("list").all(), it.optBoolean("whole")) }
             if (whole) synced = n.getLong("rev")
             save(n.optJSONObject("laptop"))
@@ -226,14 +257,14 @@ class Talk private constructor(private val context: Context) {
             runCatching { Laptop.get(context).sync(true) }.onSuccess { store["rems"] = rems }.onFailure { Log.i("LinkAgent", "reminders later: $it") }
         }
         for (o in n.optJSONArray("orders").all()) Ringing.act(context, o)
-        if (whole && way == Way.LOCAL) n.optLong("lists").toString().let { r -> Lists.get(context).run { if (due(r)) sync(r) } }
+        if (whole && way == Way.LOCAL) Laptop.pool.execute { runCatching { People.tell(context, Laptop.get(context)) }.onFailure { Log.i("LinkAgent", "people later: $it") } }
         n.optLong("app").let { if (it > 0 && it.toString() != store["app_there"]) store["app_there"] = it.toString() }
         if (whole && way == Way.LOCAL && Later.any(context)) Laptop.pool.execute { runCatching { Later.send(context, Laptop.get(context)) } }
         if (n.optBoolean("files")) Laptop.pool.execute { runCatching { Laptop.get(context).offers() } }
         if (n.has("jobs") && !n.isNull("jobs")) Progress.show(context, this)
         Widget.update(context)
         // After a while without a connection only the newest, instead of a pile.
-        if (watchers == 0) for (l in fresh.filter { System.currentTimeMillis() / 1000 - it.at < 12 * 3600 && worth(it) }.takeLast(5)) Progress.say(context, l)
+        for (l in fresh.filter { System.currentTimeMillis() / 1000 - it.at < 12 * 3600 && (it.ping || watchers == 0 && worth(it)) }.takeLast(5)) Progress.say(context, l)
     }
 
     /** Answers to what somebody said on the laptop itself are not news here. */
@@ -253,7 +284,7 @@ class Talk private constructor(private val context: Context) {
     }
 
     private fun text(): String {
-        val o = JSONObject().put("rev", synced).put("lines", JSONArray(raw.values)).put("laptop", saved).put("notices", JSONArray(notices.map {
+        val o = JSONObject().put("rev", synced).put("heard", heard).put("lines", JSONArray(raw.values)).put("laptop", saved).put("notices", JSONArray(notices.map {
             JSONObject().put("id", it.id).put("rev", it.rev).put("at", it.at).put("app", it.app).put("title", it.title).put("text", it.text)
         }))
         return o.toString()
@@ -262,6 +293,9 @@ class Talk private constructor(private val context: Context) {
     private fun write(s: String) { runCatching { File(file.path + ".new").let { it.writeText(s); it.renameTo(file) } }.onFailure { Log.w("LinkAgent", "talk: $it") } }
 
     private val version = Update.mine(context)
+
+    /** For the pictures of the pages. */
+    fun pretend(heard: Long, reports: List<Report>) { this.heard = heard; this.reports = reports }
 
     /** How long the laptop may keep an answer back while there is no news, in seconds. In a pocket the phone sleeps meanwhile. */
     fun hold() = when { watchers > 0 -> 25; LinkService.lit(context) -> 60; else -> POCKET }
@@ -278,6 +312,9 @@ class Talk private constructor(private val context: Context) {
             .put("charging", b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
         phone.put("locked", LinkService.locked(context)).put("door", LinkService.door).put("nap", Step.AWAKE.missing(context))
             .put("spot", Hotspot.state(context) ?: JSONObject.NULL).put("dead", Hotspot.dead(context)).put("fresh", auto.isEmpty()).put("app", version)
+        signal(context)?.let { phone.put("signal", it) }
+        phone.put("off", JSONArray(Step.entries.filter { it != Step.NEW && it.missing(context) }.map { it.title }))
+        runCatching { context.getSystemService(android.app.AlarmManager::class.java).nextAlarmClock?.let { phone.put("alarm", it.triggerTime / 1000) } }
         calm = hold == POCKET
         return JSONObject().put("t", "chat").put("id", "s").put("since", synchronized(this) { synced }).put("wait", hold > 0).put("hold", hold)
             .put("calm", calm).put("phone", phone)

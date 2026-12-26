@@ -46,13 +46,15 @@ class ScreensTest {
             ),
             listOf(iso, Job("b", "holiday-photos.zip", "Chrome", percent = 32, total = 212_000_000, done = 68_000_000, left = 180),
                 Job("c", "Copying videos to the USB drive", "Files", percent = 88, left = 40), Job("d", "backup.tar.gz", "LinkAgent", phase = "done", total = 18_000_000)),
-            Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf("Focus mode", "Good night", "Movie mode"), listOf(
+            Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf(
                 Player("Spotify", "Evening Water by Slow Harbour", true, true, 62, false, 214, System.currentTimeMillis() / 1000 - 97),
-                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231))), "Shut down", way,
+                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72)), "Shut down", way,
         )
+        pretend(System.currentTimeMillis() / 1000 - 3, listOf(Report("Claude", "Phone app build", "Compiling, then the tests", "running", 62, at)))
+        auto = listOf(Auto("power", "", true), Auto("codes", "", true), Auto("games", "", false))
     }
 
-    private fun view(f: View.() -> Unit = {}) = app.linkagent.View().apply { paired = true; name = "My laptop"; switches = mapOf(More.NOTES to true, More.CALLS to true) }
+    private fun view(f: View.() -> Unit = {}) = app.linkagent.View().apply { paired = true; name = "My laptop"; switches = mapOf(More.NOTES to true, More.CALLS to true); steps = listOf(Step.TEXT, Step.SPOT) }
 
     private fun shoot(name: String, content: @Composable () -> Unit): Bitmap {
         // Frames only as time goes by. Otherwise an endless animation keeps the computer busy forever.
@@ -85,7 +87,7 @@ class ScreensTest {
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
         val all = listOf("chat" to ::chat, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
-            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "lists" to ::lists, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "paper" to ::paper)
+            "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
     }
@@ -104,18 +106,35 @@ class ScreensTest {
         assertTrue(Ink.accent == VIOLET)
     }
 
-    private fun lists() {
-        val t = System.currentTimeMillis()
-        fun one(n: Int, list: String, text: String, done: Boolean = false) = Thing("$n", list, text, done, false, t + n)
-        Lists.get(c).pretend(listOf(one(1, "shopping", "Milk"), one(2, "shopping", "Brown bread"), one(3, "shopping", "Eggs, a dozen"), one(4, "shopping", "Coffee", true), one(5, "to do", "Call the bank"),
-            one(6, "to do", "Renew the bus pass"), one(7, "notes", "The plumber comes on Monday between 10 and 12."), one(8, "films to see", "Dune")))
-        shoot("lists") { App(talk(), view().also { it.page = Page.LISTS }, none) }
-        shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) }
+    private fun link() {
+        val acts = object : Acts { private var n = 0; override suspend fun ping(): Int { n++; return 14 + n * 7 % 11 } }
+        shoot("link") { App(talk(), view().also { it.tab = Tab.LINK }, acts) }
+        shoot("link2") { App(talk(Way.OFFLINE), view().also { it.tab = Tab.LINK }, none) }
+    }
+    private fun alarm() { shoot("alarm") { AlarmPage("Gym", {}, {}) } }
+    /** What is left of the chat above a keyboard. */
+    private fun typing() {
+        RuntimeEnvironment.setQualifiers("w390dp-h500dp-port-xhdpi")
+        shoot("typing") { App(talk(), view().also { it.later = true }, none) }
+        RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-xhdpi")
     }
     private fun downloads() { shoot("downloads") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) } }
     private fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }
+    /** Long pages from top to bottom. */
+    private fun long() {
+        RuntimeEnvironment.setQualifiers("w390dp-h1700dp-port-hdpi")
+        shoot("long1") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) }
+        shoot("long2") { App(talk(), view().also { it.tab = Tab.LINK }, none) }
+        shoot("long3") { App(talk(), view().also { it.page = Page.SETTINGS }, none) }
+        shoot("long4") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) }
+        RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-xhdpi")
+    }
     private fun settings() { shoot("settings") { App(talk(), view().also { it.page = Page.SETTINGS }, none) } }
-    private fun sound() { Share.toLaptop = true; shoot("sound") { App(talk(), view().also { it.page = Page.SOUND }, none) }; Share.toLaptop = false }
+    private fun sound() {
+        shoot("sound") { App(talk(), view().also { it.page = Page.SOUND }, none) }
+        Share.toPhone = true; shoot("sound2") { App(talk(), view().also { it.page = Page.SOUND }, none) }; Share.toPhone = false
+        Share.toLaptop = true; shoot("sound3") { App(talk(), view().also { it.page = Page.SOUND }, none) }; Share.toLaptop = false
+    }
     private fun pairing() { shoot("pairing") { App(talk(), view().also { it.paired = false }, none) } }
 
     private fun question() {
@@ -134,6 +153,8 @@ class ScreensTest {
             Line("2-a", at + 6, false, "There is no app called notes.", "failed", buttons = listOf(Say("Open Kate", "open kate"), Say("Open Obsidian", "open obsidian"))),
             Line("3", at + 9, true, "show my screen"),
             Line("3-a", at + 10, false, "Here is your screen.", picture = Picture("x.jpg", 5L)),
+            Line("s", at + 12, true, "find the latest pdf on my phone, send it to the laptop and open it"),
+            Line("s-a", at + 13, false, "", "working", steps = listOf(Stage("Find the latest PDF on your phone", "done", "Rent contract.pdf"), Stage("Send it to the laptop", "working"), Stage("Open it"))),
             Line("4", at + 20, true, "whats using memory"),
             Line("4-a", at + 21, false, "Looking", "working"),
             Line("5", at + 25, true, "and close it", "sending"),
@@ -149,33 +170,6 @@ class ScreensTest {
         Moves.list += Move("Trip to the mountains.mp4", 812_000_000, false).apply { done = 517_000_000; state = "goes" }
         shoot("files") { App(talk(), view().apply { page = Page.FILES; folder = "/d" }, acts(Shelf("Downloads", "/d", "/", l))) }
         Moves.list.clear()
-    }
-
-    private fun paper() {
-        val b = Bitmap.createBitmap(1200, 1600, Bitmap.Config.ARGB_8888)
-        val g = android.graphics.Canvas(b)
-        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        g.drawColor(0xFF5A4636.toInt())
-        // A sheet that lies a little turned, with a shadow over its lower half.
-        g.save(); g.rotate(6f, 600f, 800f)
-        p.color = 0xFFE9E4DA.toInt(); g.drawRect(210f, 250f, 990f, 1350f, p)
-        p.color = 0xFF23232B.toInt(); p.textSize = 58f; g.drawText("Rent contract", 280f, 380f, p)
-        p.textSize = 26f; for (k in 0..24) g.drawText("The tenant pays the rent on the first day of each month,", 280f, 460f + k * 34, p)
-        p.shader = android.graphics.LinearGradient(0f, 700f, 0f, 1350f, 0, 0x66000000, android.graphics.Shader.TileMode.CLAMP); g.drawRect(210f, 700f, 990f, 1350f, p); p.shader = null
-        g.restore()
-        val c = Scanner.corners(b)
-        val want = listOf(270f to 212f, 1045f to 293f, 930f to 1388f, 155f to 1306f)
-        for ((i, q) in want.withIndex()) assertTrue("corner $i: ${c[i].x * 1200}, ${c[i].y * 1600}", kotlin.math.hypot(c[i].x * 1200 - q.first, c[i].y * 1600 - q.second) < 30)
-        val done = Scanner.clean(Scanner.cut(b, c), Scanner.Look.CLEAN)
-        java.io.File("build/screens/scan.png").outputStream().use { done.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        // Below the last line, where the shadow is darkest.
-        val strip = (done.width / 5 until done.width * 4 / 5 step 7).flatMap { x -> (15..40 step 5).map { done.getPixel(x, done.height - it) and 255 } }
-        assertTrue("the shadow is gone: ${strip.min()} to ${strip.max()}", strip.count { it > 225 } > strip.size * 0.95)
-        val f = java.io.File("build/screens/scan.pdf")
-        f.outputStream().use { Scanner.pdf(listOf(done, Scanner.clean(Scanner.cut(b, c), Scanner.Look.INK)), it) }
-        val acts = object : Acts {}
-        shoot("paper") { App(talk(), view().apply { page = Page.PAPER; paper.take(b) }, acts) }
-        shoot("pages") { App(talk(), view().apply { page = Page.PAPER; paper.pages += done; paper.pages += done }, acts) }
     }
 
     private fun auto() {

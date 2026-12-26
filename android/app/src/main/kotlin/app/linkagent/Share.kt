@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -29,22 +28,19 @@ import java.io.DataInputStream
 import java.util.ArrayDeque
 import kotlin.math.roundToInt
 
-enum class Side { LAPTOP, PHONE }
-enum class Hear { BOTH, LAPTOP, PHONE }
+/** Where sound crosses to: [HERE] is the laptop heard on this phone, [THERE] this phone heard on the laptop. */
+enum class Sound { NONE, HERE, THERE }
 
-/** One pair of headphones hears both devices: the sound of one goes to the other over the Wi-Fi. */
+/** The sound of one device on the other. */
 object Share {
-    /** Where the headphones are, and what they are called if that is known. */
-    var at by mutableStateOf(Side.LAPTOP); private set
+    /** What the headphones on this phone are called. */
     var name by mutableStateOf(""); private set
-    private var chosen: Side? = null
 
     /** The laptop's sound plays here right now. */
     var toPhone by mutableStateOf(false)
     /** This phone's sound plays on the laptop right now. */
     var toLaptop by mutableStateOf(false)
-    /** Only the other device is wanted. */
-    var alone by mutableStateOf(false)
+    val way get() = if (toPhone) Sound.HERE else if (toLaptop) Sound.THERE else Sound.NONE
 
     /** This phone's volume, and how loud the other device is mixed in here. */
     var phone by mutableFloatStateOf(50f); private set
@@ -53,11 +49,6 @@ object Share {
     var auto by mutableStateOf(false); private set
     /** Whether the laptop's music pauses while this phone rings or is on a call. */
     var pause by mutableStateOf(true); private set
-
-    val hear get() = when {
-        at == Side.PHONE -> if (!toPhone) Hear.PHONE else if (alone) Hear.LAPTOP else Hear.BOTH
-        else -> if (!toLaptop) Hear.LAPTOP else if (alone) Hear.PHONE else Hear.BOTH
-    }
 
     private fun audio(c: Context) = c.getSystemService(AudioManager::class.java)
 
@@ -79,9 +70,7 @@ object Share {
         val was = blue
         blue = audio(c).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { laptop(c, it) }
         if (blue) toLaptop = true else if (was && !SoundService.on) toLaptop = false
-        val there = Talk.get(c).laptop.headphones
-        at = chosen ?: if (mine != null) Side.PHONE else if (there.isNotEmpty()) Side.LAPTOP else if (toPhone) Side.PHONE else at
-        name = if (at == Side.PHONE) mine?.productName?.toString()?.takeIf { it != Build.MODEL } ?: "" else there
+        name = mine?.productName?.toString()?.takeIf { it != Build.MODEL } ?: ""
         gain = store["gain"]?.toFloatOrNull() ?: 1f
         sent = store["sent"]?.toFloatOrNull() ?: 1f
         auto = store["share"] == "1"
@@ -89,16 +78,14 @@ object Share {
         phone = if (toLaptop && !blue) sent * 100 else audio(c).let { it.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / it.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
     }
 
-    fun move(c: Context, to: Side) { chosen = to; look(c) }
-
-    /** The laptop's slider: its own volume if the headphones are there, otherwise how loud it is mixed in here. */
+    /** The laptop's slider: how loud it is mixed in here, or its own volume while this phone plays there. */
     fun laptopLevel(c: Context, v: Int, act: Acts) {
-        if (at == Side.LAPTOP) act.quietly("volume $v") else { gain = v / 100f; Store.get(c)["gain"] = "$gain"; HearService.level() }
+        if (toPhone) { gain = v / 100f; Store.get(c)["gain"] = "$gain"; HearService.level() } else act.quietly("volume $v")
     }
 
     fun phoneLevel(c: Context, v: Int) {
         phone = v.toFloat()
-        if (at == Side.LAPTOP && !blue) { sent = v / 100f; Store.get(c)["sent"] = "$sent" }
+        if (toLaptop && !blue) { sent = v / 100f; Store.get(c)["sent"] = "$sent" }
         else audio(c).let { it.setStreamVolume(AudioManager.STREAM_MUSIC, (v / 100f * it.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).roundToInt(), 0) }
     }
 
@@ -141,7 +128,6 @@ class HearService : Service() {
             val (from, to) = ParcelFileDescriptor.createPipe().let { it[0] to it[1] }
             pipe = from
             Share.toPhone = true
-            focus()
             Thread({ play(from) }, "hear").start()
             Laptop.pool.execute { end(runCatching { Laptop.get(this).hear(to) }.getOrElse { it.message ?: "$it" }) }
         } catch (e: Exception) {
@@ -198,23 +184,11 @@ class HearService : Service() {
         }
     }
 
-    private var request: AudioFocusRequest? = null
-
-    /** "Only the laptop" pauses this phone's own music the way a call does; "both" leaves it alone. */
-    private fun focus() {
-        val a = getSystemService(AudioManager::class.java)
-        request?.let(a::abandonAudioFocusRequest)
-        request = null
-        if (Share.alone) request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setOnAudioFocusChangeListener { }.build().also(a::requestAudioFocus)
-    }
-
     private fun end(said: String?) = main.post {
         live = false
         // Closing the pipe tells the native side to stop.
         runCatching { pipe?.close() }
         pipe = null
-        request?.let(getSystemService(AudioManager::class.java)::abandonAudioFocusRequest)
-        request = null
         if (running === this) { running = null; Share.toPhone = false }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -243,7 +217,6 @@ class HearService : Service() {
 
         fun start(c: Context) { c.startForegroundService(Intent(c, HearService::class.java)) }
         fun stop(c: Context) { running?.end(null) }
-        fun focus(c: Context) { running?.focus() }
         fun level() { running?.track?.setVolume(Share.gain) }
     }
 }
@@ -258,7 +231,7 @@ class HeadphoneReceiver : BroadcastReceiver() {
             try {
                 // The sound path is ready a little after the connection.
                 for (n in 0 until 6) { Thread.sleep(1000); if (Share.headphones(app) != null) break }
-                if (Share.headphones(app) != null && Laptop.get(app).near()) { Share.alone = false; HearService.start(app) }
+                if (Share.headphones(app) != null && Laptop.get(app).near()) HearService.start(app)
             } catch (e: Exception) {
                 Log.w("LinkAgent", "headphones: $e")
             } finally {

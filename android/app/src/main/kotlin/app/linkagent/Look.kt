@@ -72,7 +72,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
@@ -268,13 +267,14 @@ fun Round(icon: String, label: String, m: Modifier = Modifier, size: Dp = 48.dp,
 
 /** A hundred dots are a hundred percent. */
 @Composable
-fun Dots(value: Float, m: Modifier = Modifier, columns: Int = 50, warm: Boolean = false, off: Boolean = false, tween: Boolean = true) {
-    val v by animateFloatAsState(value.coerceIn(0f, 100f), if (tween) spring(stiffness = 120f) else spring(stiffness = 4000f), label = "dots")
-    val rows = 100 / columns
-    Canvas(m.fillMaxWidth().aspectRatio(columns / rows.toFloat()).semantics { progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..100f) }) {
+fun Dots(value: Float, m: Modifier = Modifier, columns: Int = 50, warm: Boolean = false, off: Boolean = false, tween: Boolean = true, most: Int = 100) {
+    val v by animateFloatAsState(value.coerceIn(0f, most.toFloat()), if (tween) spring(stiffness = 120f) else spring(stiffness = 4000f), label = "dots")
+    val rows = most / columns
+    Canvas(m.fillMaxWidth().aspectRatio(columns / rows.toFloat()).semantics { progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..most.toFloat()) }) {
         val cell = size.width / columns
         for (x in 0 until columns) {
-            val on = if (off) Color(0xFF4A5078) else Ink.shade(x / (columns - 1f), warm)
+            // Louder than the laptop was built for shows in another colour.
+            val on = if (off) Color(0xFF4A5078) else if (x * rows >= 100) lerp(Color(0xFFFFB87A), Color(0xFFFF7A6B), (x * rows - 100) / 50f) else Ink.shade(x / (100f / rows - 1f), warm)
             for (y in 0 until rows) {
                 // The dot in progress shows how far it is.
                 val part = (v - (x * rows + y)).coerceIn(0f, 1f)
@@ -356,8 +356,8 @@ fun slide(name: String, value: Int?, most: Int = 100, set: (Int, Boolean) -> Uni
 }
 
 @Composable
-fun DotSlider(name: String, icon: String?, value: Int?, sub: String = "", warm: Boolean = false, off: Boolean = false, set: (Int, Boolean) -> Unit) {
-    val s = slide(name, value, set = set)
+fun DotSlider(name: String, icon: String?, value: Int?, sub: String = "", warm: Boolean = false, off: Boolean = false, most: Int = 100, set: (Int, Boolean) -> Unit) {
+    val s = slide(name, value, most, set)
     androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().height(30.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             if (icon != null) Icon(icon)
@@ -365,7 +365,7 @@ fun DotSlider(name: String, icon: String?, value: Int?, sub: String = "", warm: 
             T(sub, Modifier.weight(1f), size = 13f, color = Ink.dim, lines = 1)
             if (value != null || s.held) Percent(s.value, 3.9.dp, color = if (off) Ink.dim else Ink.text)
         }
-        Box(Modifier.fillMaxWidth().then(s.touch)) { Dots(s.value, columns = 25, warm = warm, off = off, tween = !s.held) }
+        Box(Modifier.fillMaxWidth().then(s.touch)) { Dots(s.value, columns = if (most > 100) 30 else 25, warm = warm, off = off, tween = !s.held, most = most) }
     }
 }
 

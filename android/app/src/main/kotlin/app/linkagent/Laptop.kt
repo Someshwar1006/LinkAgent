@@ -2,18 +2,14 @@ package app.linkagent
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
 import android.os.ParcelFileDescriptor
-import android.provider.MediaStore
 import android.text.format.DateFormat
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -70,7 +66,6 @@ class Laptop private constructor(private val context: Context) {
                 store["ack"] = null
                 reminders.clear()
                 talk.forget()
-                Lists.get(context).forget()
                 store.laptop = c
                 null
             }
@@ -100,6 +95,22 @@ class Laptop private constructor(private val context: Context) {
             }
         }
         return r
+    }
+
+    /** How long the laptop takes to answer over the near way, in milliseconds. */
+    fun beat(): Int? {
+        val t = System.nanoTime()
+        return if (direct("", null, false).optString("state") == "done") ((System.nanoTime() - t) / 1_000_000).toInt() else null
+    }
+
+    /** Forgets which way worked last and tries all of them. */
+    fun anew(): Boolean {
+        roads.moved()
+        val w = check()
+        LinkService.look(context)
+        LinkService.awake(context)
+        talk.poke()
+        return w == Way.LOCAL || w == Way.RELAY
     }
 
     /** How the laptop can be reached right now. */
@@ -290,11 +301,6 @@ class Laptop private constructor(private val context: Context) {
                 val (ok, answer) = Ringing.run(context, p.getString("act"))
                 return store.add(Entry(UUID.randomUUID().toString(), text, answer, ok, now))
             }
-            // The laptop does these when it is near. Otherwise this phone can do them alone.
-            "lists" -> if (talk.way != Way.LOCAL && talk.way != Way.RELAY) {
-                val (ok, answer) = Lists.get(context).say(text)
-                return store.add(Entry(UUID.randomUUID().toString(), text, answer, ok, now))
-            }
             "spot" -> if (talk.way != Way.LOCAL) {
                 val e = Entry(UUID.randomUUID().toString(), text, context.getString(R.string.sending), true, now, now + 60_000)
                 store.add(e)
@@ -427,12 +433,6 @@ class Laptop private constructor(private val context: Context) {
         return r
     }
 
-    /** Brings [new] entries of the lists, and gets those of the laptop from number [from] on. Null if it is not near. */
-    fun lists(new: org.json.JSONArray, from: Int, answer: Boolean): JSONObject? {
-        val r = direct("", null, false, JSONObject().put("t", "lists").put("id", "l").put("items", new).put("from", if (answer) from else Int.MAX_VALUE))
-        return r.takeIf { it.optJSONArray("items") != null }
-    }
-
     /** The laptop need not keep what it got of this file so far. */
     fun dropped(id: String) { direct("", null, false, JSONObject().put("t", "drop").put("id", id).put("got", false)) }
 
@@ -456,14 +456,6 @@ class Laptop private constructor(private val context: Context) {
 
     fun decline(o: JSONObject) = pool.execute {
         direct("", null, false, JSONObject().put("t", "drop").put("id", o.getString("id")).put("got", false))
-    }
-
-    /** A new picture for the widget on the laptop. Not worth a line in the conversation. */
-    fun sendPhoto(from: Uri, name: String) {
-        val fd = context.contentResolver.openFileDescriptor(from, "r") ?: throw IOException("That photo cannot be read.")
-        val m = JSONObject().put("t", "push").put("id", UUID.randomUUID().toString()).put("name", name).put("size", fd.statSize).put("kind", "photo")
-        val r = move("push", m, fd.detachFd())
-        if (r.getString("state") != "done") throw IOException(r.optString("msg"))
     }
 
     /** Sends live sound from [pipe] until either side ends it. Returns what to tell the user, or null if they stopped it here. */

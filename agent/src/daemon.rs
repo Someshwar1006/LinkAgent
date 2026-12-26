@@ -2110,9 +2110,9 @@ impl Phones {
         self.glancing = Some(Instant::now());
         let (agent, tx, name) = (self.agent.clone(), self.tx.clone(), host_name());
         tokio::task::spawn_local(async move {
-            let vitals = async { if agent.exec.dry { None } else { Some(crate::vitals::look(std::path::Path::new("/")).await) } };
+            let vitals = crate::vitals::look(std::path::Path::new("/"));
             let (mut l, v) = tokio::join!(agent.exec.glance(&name), vitals);
-            l.vitals = v;
+            l.vitals = Some(v);
             let _ = tx.send(Msg::Glance(l)).await;
         });
     }

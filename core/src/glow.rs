@@ -1,5 +1,5 @@
 //! Sentences about lights: "lights out", "keyboard lights off", "lights on", "keyboard red", "mouse light 40".
-use crate::chat::BarStyle;
+use crate::chat::{BarStyle, Signal};
 use crate::fuzzy::distance;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +35,19 @@ pub enum Light {
     BarShape(BarStyle),
     /// Whether the mouse keeps its light in "lights out".
     MouseStays(bool),
+    /// These places on the keyboard in this colour, painted with a finger in the app.
+    Keys(Vec<u8>, [u8; 3]),
+    /// The number pad as a thermometer in the dark, and from where on it is red: graphics card, drive or memory.
+    Heat(bool),
+    Limit(usize, u8),
+    /// What else the dark keyboard tells.
+    Tell(Signal, bool),
+    TellColour(Signal, [u8; 3]),
+    MouseTells(bool),
+    /// How bright it is in the dark, out of a hundred.
+    Glow(u8),
+    /// Every signal for a moment, to see whether they can be told apart.
+    Show,
 }
 
 const COLOURS: &[(&str, [u8; 3])] = &[
@@ -109,6 +122,43 @@ fn choice(words: &[&str]) -> Option<Light> {
     paint.map(Light::All)
 }
 
+/// "#ff8800", or a name.
+fn any_colour(w: &str) -> Option<[u8; 3]> {
+    let Some(h) = w.strip_prefix('#') else { return if w == "off" || w == "black" { Some([0; 3]) } else { colour(w) } };
+    let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6)?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+/// How the app says what the dark keyboard shows, and which keys were painted.
+fn told(words: &[&str]) -> Option<Light> {
+    let part = |w: &str| ["gpu", "ssd", "ram"].iter().position(|x| *x == w);
+    let what = |w: &str| Some(match w {
+        "call" | "calls" => Signal::Call,
+        "failed" | "failure" => Signal::Failed,
+        "claude" | "agents" => Signal::Claude,
+        "message" | "messages" => Signal::Message,
+        "done" | "finished" => Signal::Done,
+        _ => return None,
+    });
+    let switch = |w: &str| match w { "on" => Some(true), "off" => Some(false), _ => None };
+    match words {
+        ["show", "keyboard", "signals"] => Some(Light::Show),
+        ["paint", "keys", l @ .., c] if !l.is_empty() => {
+            let l: Option<Vec<u8>> = l.iter().map(|w| w.parse().ok().filter(|n| *n < 126)).collect();
+            Some(Light::Keys(l?, any_colour(c)?))
+        }
+        ["keyboard", "heat", w] => switch(w).map(Light::Heat),
+        ["keyboard", "heat", "limit", p, n] => Some(Light::Limit(part(p)?, n.parse().ok().filter(|n| (40..=110).contains(n))?)),
+        ["keyboard", "signal", "brightness", n] => n.parse().ok().filter(|n| *n <= 100).map(Light::Glow),
+        ["keyboard", "signal", "mouse", w] => switch(w).map(Light::MouseTells),
+        ["keyboard", "signal", s, w] => {
+            let s = what(s)?;
+            switch(w).map(|on| Light::Tell(s, on)).or_else(|| any_colour(w).map(|c| Light::TellColour(s, c)))
+        }
+        _ => None,
+    }
+}
+
 fn near(w: &str, to: &str) -> bool {
     w == to || to.len() > 3 && w.len() > 3 && distance(w, to) <= if to.len() > 6 { 2 } else { 1 }
 }
@@ -116,6 +166,9 @@ fn near(w: &str, to: &str) -> bool {
 pub fn read(input: &str) -> Option<Light> {
     let low = input.trim().to_lowercase();
     let words: Vec<&str> = low.split_whitespace().map(|w| w.trim_matches(|c: char| matches!(c, '?' | '!' | ',' | '.'))).filter(|w| !w.is_empty()).collect();
+    if let Some(l) = told(&words) {
+        return Some(l);
+    }
     // Somebody's sentence, not a story.
     if words.is_empty() || words.len() > 14 || input.contains('"') {
         return None;
@@ -173,6 +226,17 @@ mod tests {
             assert!(matches!((read(&format!("keyboard {c}")), read(&format!("keyboard progress {c}"))), (Some(Light::All(_)), Some(Light::BarColour(_)))), "{c}");
         }
         for m in MODES { assert_eq!(read(&format!("keyboard {m}")), Some(Light::Mode(m.to_string()))); }
+    }
+
+    #[test]
+    fn what_the_dark_keyboard_tells() {
+        for (s, l) in [
+            ("paint keys 44 64 65 66 #ff8800", Light::Keys(vec![44, 64, 65, 66], [255, 136, 0])), ("paint keys 0 off", Light::Keys(vec![0], [0; 3])),
+            ("keyboard heat on", Light::Heat(true)), ("keyboard heat limit ssd 78", Light::Limit(1, 78)), ("show keyboard signals", Light::Show),
+            ("keyboard signal message on", Light::Tell(Signal::Message, true)), ("keyboard signal claude #ff5000", Light::TellColour(Signal::Claude, [255, 80, 0])),
+            ("keyboard signal call white", Light::TellColour(Signal::Call, [255; 3])), ("keyboard signal mouse on", Light::MouseTells(true)), ("keyboard signal brightness 50", Light::Glow(50)),
+        ] { assert_eq!(read(s), Some(l), "{s}"); }
+        for s in ["paint keys 126 red", "paint keys red", "paint the wall red", "keyboard heat limit cpu 90", "keyboard heat limit gpu 300", "keyboard signal door on"] { assert_eq!(read(s), None, "{s}"); }
     }
 
     #[test]

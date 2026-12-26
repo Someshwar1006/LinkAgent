@@ -211,6 +211,34 @@ pub enum BarStyle {
     Rise,
 }
 
+/// What the dark keyboard can tell, the most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Signal {
+    Call,
+    Failed,
+    /// An agent asks something, or wrote.
+    Claude,
+    Message,
+    Done,
+}
+
+/// Whether the keyboard shows it, and in which colour.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tell {
+    pub what: Signal,
+    pub on: bool,
+    pub colour: [u8; 3],
+}
+
+impl Tell {
+    /// Nothing is on before the user wants it.
+    pub fn all() -> Vec<Tell> {
+        [(Signal::Call, [255, 255, 255]), (Signal::Failed, [255, 0, 0]), (Signal::Claude, [255, 80, 0]), (Signal::Message, [0, 0, 255]), (Signal::Done, [0, 255, 0])]
+            .map(|(what, colour)| Tell { what, on: false, colour }).into()
+    }
+}
+
 /// Whether everything is dark, or only the keyboard and the mouse, and what can be chosen for them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -232,6 +260,18 @@ pub struct Lights {
     pub bar_colour: Option<[u8; 3]>,
     pub bar_style: BarStyle,
     pub mouse_stays: bool,
+    /// In the dark the number pad goes from blue to red. Pure red is above these limits: graphics card, drive, memory.
+    pub heat: bool,
+    pub limits: [u8; 3],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<Tell>,
+    /// The mouse glows with them.
+    pub mouse_tells: bool,
+    /// How bright the keyboard is in the dark, out of a hundred.
+    pub glow: u8,
+    /// The colour of each key, six letters each, in the keyboard's own order.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub keys: String,
 }
 
 /// The laptop's own values. Only measured while somebody looks at them.

@@ -1,8 +1,9 @@
 //! The lights of the keyboard and the mouse. Nothing here happens unless the user asks for it: dark and lit, their own
 //! choices from the app, and in "lights out" the progress of what runs, over the dark keyboard.
 //! A thread of its own does it, because the keyboard may take its time.
+use crate::beacon::{self, warm, Limits};
 use crate::keyboard::{self, colours, effect, paint, set_colours, set_effect, Port, Rgb, CUSTOM, MODES};
-use linkagent_core::chat::{BarStyle, Lights as Seen};
+use linkagent_core::chat::{BarStyle, Lights as Seen, Tell};
 use linkagent_core::glow::Light;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,10 @@ const STEP: u8 = 5;
 const REST: Duration = Duration::from_secs(20);
 /// What is over sooner needs no bar.
 const SETTLED: Duration = Duration::from_secs(8);
+/// How long each signal stays when they are only shown.
+const SHOWN: Duration = Duration::from_millis(2200);
+/// The mouse's light while something waits.
+const GLOW: u8 = 130;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Look {
@@ -47,10 +52,42 @@ pub struct Bar {
     style: BarStyle,
 }
 
+/// Everything the dark keyboard shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scene {
+    bar: Option<Bar>,
+    /// Something waits: all keys but the number pad in this colour.
+    signal: Option<Rgb>,
+    /// The number pad, from cold to hot.
+    heat: Option<u8>,
+    /// The effect's brightness, from 1 to 4.
+    bright: u8,
+    /// The mouse glows as well.
+    mouse: bool,
+}
+
+impl Scene {
+    fn empty(&self) -> bool {
+        self.bar.is_none() && self.signal.is_none() && self.heat.is_none()
+    }
+
+    /// Nothing here blinks: each change is a write to the keyboard's memory.
+    fn colours(&self) -> Vec<u8> {
+        let numbers = self.heat.map(warm);
+        match (self.signal, self.bar) {
+            (Some(c), _) => keyboard::scene(|_, _| c, numbers),
+            (None, Some(b)) => keyboard::scene(keyboard::bar(b.percent, b.colour, b.style), numbers),
+            (None, None) => keyboard::scene(|_, _| [0; 3], numbers),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Order {
     Dark { on: bool, mouse: bool },
-    Bar(Option<Bar>),
+    Scene(Option<Scene>),
+    /// Each for a moment, and then as before.
+    Show(Vec<Scene>),
     Own(Light),
     /// Only a look at how everything is.
     See,
@@ -126,9 +163,9 @@ impl Work {
         Ok(())
     }
 
-    /// Lays the bar over the dark keyboard, or takes it away again. Not without the dark.
-    fn bar(&mut self, k: &mut impl Port, b: Option<Bar>) -> std::io::Result<()> {
-        let Some(b) = b else { return if self.kept.under.is_some() { self.keyboard(k, true) } else { Ok(()) } };
+    /// Lays the picture over the dark keyboard, or takes it away again. Not without the dark.
+    fn scene(&mut self, k: &mut impl Port, s: Option<(Vec<u8>, u8)>) -> std::io::Result<()> {
+        let Some((want, bright)) = s else { return if self.kept.under.is_some() { self.keyboard(k, true) } else { Ok(()) } };
         let mut now = effect(k)?;
         if self.kept.under.is_none() {
             self.held = None;
@@ -138,10 +175,9 @@ impl Work {
             self.kept.under = Some(l);
             self.save();
         }
-        self.colour(k, &keyboard::bar(b.percent, b.colour, b.style))?;
-        if now[WHICH] != CUSTOM || now[BRIGHT] == 0 {
-            now[WHICH] = CUSTOM;
-            now[BRIGHT] = now[BRIGHT].max(3);
+        self.colour(k, &want)?;
+        if (now[WHICH], now[BRIGHT]) != (CUSTOM, bright) {
+            (now[WHICH], now[BRIGHT]) = (CUSTOM, bright);
             set_effect(k, &now)?;
         }
         Ok(())
@@ -163,6 +199,14 @@ impl Work {
                 l[WHICH] = CUSTOM;
                 l[8..11].copy_from_slice(&hsv(*c));
                 want = Some(paint(|_, _| *c));
+            }
+            Light::Keys(places, c) => {
+                l[WHICH] = CUSTOM;
+                let mut w = now.clone();
+                for k in places.iter().map(|p| *p as usize * 3).filter(|k| k + 3 <= keyboard::BYTES) {
+                    w[k..k + 3].copy_from_slice(c);
+                }
+                want = Some(w);
             }
             Light::Theme(t) => {
                 l[WHICH] = CUSTOM;
@@ -219,6 +263,7 @@ impl Work {
                 (s.keyboard, s.mode, s.bright) = (true, l[WHICH], share(l[BRIGHT]));
                 let c = self.kept.under.clone().or_else(|| colours(&mut k).ok()).unwrap_or_default();
                 // One colour for all keys, or none in particular.
+                s.keys = c.iter().map(|b| format!("{b:02x}")).collect();
                 s.colour = c.get(..3).filter(|a| c.chunks(3).take(12).all(|b| b == *a)).map(|a| [a[0], a[1], a[2]]);
             }
         }
@@ -247,7 +292,9 @@ fn run(sys: PathBuf, file: PathBuf, orders: Receiver<Order>, went: Arc<AtomicU8>
     // What was left dark last time is lit first.
     let mut keys = w.kept.light.is_some().then_some(false);
     let mut mouse = w.kept.mouse.is_some().then_some(false);
-    let mut bar: Option<Option<Bar>> = None;
+    let mut bar: Option<Option<Scene>> = None;
+    let mut now: Option<Scene> = None;
+    let mut glows = false;
     let mut own = None;
     let mut tries = 0;
     loop {
@@ -263,8 +310,9 @@ fn run(sys: PathBuf, file: PathBuf, orders: Receiver<Order>, went: Arc<AtomicU8>
                     w.keyboard(&mut k, d)?;
                     keys = None;
                 }
-                if let Some(b) = bar {
-                    w.bar(&mut k, b)?;
+                if let Some(b) = &bar {
+                    w.scene(&mut k, b.as_ref().map(|b| (b.colours(), b.bright)))?;
+                    now = b.clone();
                     bar = None;
                 }
                 Ok(())
@@ -272,6 +320,16 @@ fn run(sys: PathBuf, file: PathBuf, orders: Receiver<Order>, went: Arc<AtomicU8>
             if let Err(e) = r {
                 w.held = None;
                 trouble("keyboard", e);
+            }
+        }
+        let glow = now.as_ref().is_some_and(|s| s.mouse && s.signal.is_some());
+        if mouse.is_none() && glow != glows {
+            glows = glow;
+            // Only a light that "lights out" has switched off.
+            if w.kept.mouse.is_some() {
+                if let Some(Err(e)) = keyboard::mouse(&sys).map(|f| f.and_then(|f| keyboard::set_mouse_light(&f, if glow { GLOW } else { 0 }))) {
+                    trouble("mouse", e);
+                }
             }
         }
         if let Some(d) = mouse {
@@ -306,8 +364,36 @@ fn run(sys: PathBuf, file: PathBuf, orders: Receiver<Order>, went: Arc<AtomicU8>
             orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match next {
-            Ok(Order::Dark { on, mouse: m }) => (keys, mouse, bar, tries) = (Some(on), Some(on && m), None, 0),
-            Ok(Order::Bar(b)) => (bar, tries) = (Some(b), 0),
+            Ok(Order::Dark { on, mouse: m }) => {
+                (keys, mouse, bar, tries) = (Some(on), Some(on && m), None, 0);
+                (now, glows) = (None, false);
+            }
+            Ok(Order::Scene(s)) => (bar, tries) = (Some(s), 0),
+            Ok(Order::Show(l)) => {
+                let lit = w.kept.light.is_none();
+                let r = keyboard::keyboard(&sys).unwrap_or(Err(std::io::ErrorKind::NotFound.into())).and_then(|mut k| {
+                    if lit {
+                        w.held = None;
+                        w.keyboard(&mut k, true)?;
+                    }
+                    for s in &l {
+                        w.scene(&mut k, Some((s.colours(), s.bright)))?;
+                        std::thread::sleep(SHOWN);
+                    }
+                    w.scene(&mut k, None)?;
+                    if lit { w.keyboard(&mut k, false) } else { Ok(()) }
+                });
+                if let Err(e) = r {
+                    eprintln!("keyboard lights: {e}");
+                    w.held = None;
+                }
+                if lit {
+                    keys = w.kept.light.is_some().then_some(false);
+                } else {
+                    bar = Some(now.clone());
+                }
+                tries = 0;
+            }
             Ok(Order::Own(o)) => (own, tries) = (Some(o), 0),
             Ok(Order::See) => {
                 *seen.lock().unwrap() = w.see(&sys);
@@ -329,11 +415,25 @@ pub struct Wish {
     pub style: BarStyle,
     /// The mouse keeps its light.
     pub mouse_lit: bool,
+    pub heat: bool,
+    pub limits: Limits,
+    pub signals: Vec<Tell>,
+    pub mouse_tells: bool,
+    /// Out of a hundred.
+    pub glow: u8,
+}
+
+impl Wish {
+    pub fn tell(&mut self, what: linkagent_core::chat::Signal, f: impl FnOnce(&mut Tell)) {
+        if let Some(t) = self.signals.iter_mut().find(|t| t.what == what) {
+            f(t);
+        }
+    }
 }
 
 impl Default for Wish {
     fn default() -> Wish {
-        Wish { bar: true, colour: Some([0, 255, 0]), style: BarStyle::Fill, mouse_lit: false }
+        Wish { bar: true, colour: Some([0, 255, 0]), style: BarStyle::Fill, mouse_lit: false, heat: true, limits: beacon::LIMITS, signals: Tell::all(), mouse_tells: false, glow: 75 }
     }
 }
 
@@ -349,7 +449,11 @@ pub struct Lights {
     sent: bool,
     went: Arc<AtomicU8>,
     seen: Arc<Mutex<Seen>>,
+    /// The bar as it is, and everything that is shown.
     shown: Option<Bar>,
+    scene: Option<Scene>,
+    pub gauge: beacon::Gauge,
+    pub signals: beacon::Signals,
     /// When the bar last moved, and since when there is something for it.
     moved: Option<Instant>,
     since: Option<Instant>,
@@ -381,12 +485,39 @@ impl Lights {
         let dark = self.out || self.dark;
         if std::mem::replace(&mut self.sent, dark) != dark {
             self.send(Order::Dark { on: dark, mouse: !(self.out && self.wish.mouse_lit) });
-            (self.shown, self.moved, self.since) = (None, None, None);
+            (self.shown, self.moved, self.since, self.scene) = (None, None, None, None);
+            self.gauge = Default::default();
+            self.signals.clear();
         }
     }
 
-    /// What runs, and how far it is. None if nothing does. Only "lights out" shows it.
-    pub fn progress(&mut self, runs: Option<Option<u8>>) {
+    /// Tells the dark keyboard what there is to show. Only "lights out" does.
+    pub fn tell(&mut self, runs: Option<Option<u8>>) {
+        self.progress(runs);
+        let s = if self.out {
+            let signal = self.signals.first(&self.wish.signals, Instant::now()).map(|t| t.colour);
+            Scene { bar: self.shown, signal, heat: self.gauge.shows().filter(|_| self.wish.heat), bright: level(self.wish.glow), mouse: self.wish.mouse_tells }
+        } else {
+            Scene::default()
+        };
+        let s = (!s.empty()).then_some(s);
+        if s != self.scene {
+            self.scene = s.clone();
+            self.send(Order::Scene(s));
+        }
+    }
+
+    /// Every signal for a moment.
+    pub fn show(&self) {
+        let one = Scene { bright: level(self.wish.glow), ..Default::default() };
+        let bar = Bar { percent: Some(50), colour: self.wish.colour, style: self.wish.style };
+        let mut l = vec![Scene { bar: Some(bar), heat: Some(0), ..one.clone() }, Scene { bar: Some(bar), heat: Some(beacon::STEPS), ..one.clone() }];
+        l.extend(self.wish.signals.iter().map(|t| Scene { signal: Some(t.colour), ..one.clone() }));
+        self.send(Order::Show(l));
+    }
+
+    /// What runs, and how far it is. None if nothing does.
+    fn progress(&mut self, runs: Option<Option<u8>>) {
         let now = Instant::now();
         let runs = runs.filter(|_| self.out && self.wish.bar);
         match runs {
@@ -404,7 +535,6 @@ impl Lights {
         if want != self.shown && (hurry || self.moved.is_none_or(|m| now - m >= REST)) {
             self.shown = want;
             self.moved = Some(now);
-            self.send(Order::Bar(want));
         }
     }
 
@@ -430,7 +560,7 @@ impl Lights {
     /// What the app shows.
     pub fn seen(&self) -> Seen {
         let s = self.seen.lock().unwrap().clone();
-        Seen { out: self.out, dark: self.dark, bar: self.wish.bar, bar_colour: self.wish.colour, bar_style: self.wish.style, mouse_stays: self.wish.mouse_lit, ..s }
+        Seen { out: self.out, dark: self.dark, bar: self.wish.bar, bar_colour: self.wish.colour, bar_style: self.wish.style, mouse_stays: self.wish.mouse_lit, heat: self.wish.heat, limits: self.wish.limits, signals: self.wish.signals.clone(), mouse_tells: self.wish.mouse_tells, glow: self.wish.glow, ..s }
     }
 
     /// Looks which of the two are plugged in, which costs next to nothing. A new one is asked how it is set.
@@ -445,6 +575,7 @@ impl Lights {
                 let mut s = self.seen.lock().unwrap();
                 if !now.0 {
                     (s.keyboard, s.colour) = (false, None);
+                    s.keys.clear();
                 }
                 if !now.1 {
                     (s.mouse, s.dpi, s.asks) = (None, None, false);
@@ -512,18 +643,18 @@ mod tests {
     fn a_bar_in_the_dark_leaves_nothing_behind() {
         let (mut k, mut w, mine) = work("bar");
         let was = k.colours.clone();
-        let b = |p| Some(Bar { percent: Some(p), colour: Some([0, 255, 0]), style: BarStyle::Rise });
+        let b = |p| Some((keyboard::scene(keyboard::bar(Some(p), Some([0, 255, 0]), BarStyle::Rise), Some([0, 0, 255])), 3));
         w.keyboard(&mut k, true).unwrap();
-        w.bar(&mut k, b(20)).unwrap();
-        assert_eq!((k.light[WHICH], &k.colours), (CUSTOM, &keyboard::bar(Some(20), Some([0, 255, 0]), BarStyle::Rise)));
+        w.scene(&mut k, b(20)).unwrap();
+        assert_eq!((k.light[WHICH], &k.colours), (CUSTOM, &b(20).unwrap().0));
         let n = k.writes;
-        w.bar(&mut k, b(20)).unwrap();
+        w.scene(&mut k, b(20)).unwrap();
         assert_eq!(k.writes, n, "the same bar is not written again");
-        w.bar(&mut k, b(45)).unwrap();
+        w.scene(&mut k, b(45)).unwrap();
         // Done: dark again, and the user's effect is still known.
-        w.bar(&mut k, None).unwrap();
+        w.scene(&mut k, None).unwrap();
         assert_eq!((k.light[WHICH], w.kept.light.as_ref()), (0, Some(&mine)));
-        w.bar(&mut k, b(5)).unwrap();
+        w.scene(&mut k, b(5)).unwrap();
         // The agent dies in the middle of a bar.
         let kept = serde_json::from_slice(&std::fs::read(&w.file).unwrap()).unwrap();
         let mut w = Work { file: w.file.clone(), kept, held: None };
@@ -538,6 +669,9 @@ mod tests {
         let was = k.colours.clone();
         w.own(&mut k, &Light::All([255, 0, 0])).unwrap();
         assert_eq!((k.light[WHICH], &k.colours[..3]), (CUSTOM, &[255, 0, 0][..]));
+        let n = k.writes;
+        w.own(&mut k, &Light::Keys(vec![0, 1, 200], [0, 9, 9])).unwrap();
+        assert_eq!((&k.colours[..9], k.writes - n), (&[0, 9, 9, 0, 9, 9, 255, 0, 0][..], 1));
         w.own(&mut k, &Light::Mode("rain".into())).unwrap();
         w.own(&mut k, &Light::Bright(50)).unwrap();
         assert_eq!((k.light[WHICH], k.light[BRIGHT]), (9, 2));
@@ -555,12 +689,13 @@ mod tests {
         let (_, mut w, _) = work("real");
         w.keyboard(&mut k, true).unwrap();
         for p in [20, 60] {
-            let b = Bar { percent: Some(p), colour: Some([0, 255, 0]), style: BarStyle::Fill };
-            w.bar(&mut k, Some(b)).unwrap();
-            assert_eq!((effect(&mut k).unwrap()[WHICH], colours(&mut k).unwrap() == keyboard::bar(b.percent, b.colour, b.style)), (CUSTOM, true));
+            let bar = Bar { percent: Some(p), colour: Some([0, 255, 0]), style: BarStyle::Fill };
+            let s = Scene { bar: Some(bar), heat: Some(p / 20), bright: 3, ..Default::default() }.colours();
+            w.scene(&mut k, Some((s.clone(), 3))).unwrap();
+            assert_eq!((effect(&mut k).unwrap()[WHICH], colours(&mut k).unwrap() == s), (CUSTOM, true));
             std::thread::sleep(Duration::from_millis(1200));
         }
-        w.bar(&mut k, None).unwrap();
+        w.scene(&mut k, None).unwrap();
         assert_eq!(effect(&mut k).unwrap()[WHICH], 0);
         w.keyboard(&mut k, false).unwrap();
         assert_eq!((effect(&mut k).unwrap(), colours(&mut k).unwrap()), was);
@@ -574,26 +709,38 @@ mod tests {
     #[test]
     fn the_bar_moves_rarely_and_only_in_the_dark() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut l = Lights { tx: Some(tx), ..Default::default() };
+        let mut l = Lights { tx: Some(tx), wish: Wish { heat: false, ..Default::default() }, ..Default::default() };
         let sent = |rx: &Receiver<Order>| rx.try_iter().collect::<Vec<_>>();
-        l.progress(Some(Some(40)));
+        l.tell(Some(Some(40)));
         assert!(sent(&rx).is_empty(), "the lights are on");
         l.out = true;
-        l.progress(Some(Some(40)));
+        l.tell(Some(Some(40)));
         assert!(sent(&rx).is_empty(), "it may be over at once");
         l.since = Instant::now().checked_sub(SETTLED);
-        l.progress(Some(Some(43)));
-        assert!(matches!(sent(&rx)[..], [Order::Bar(Some(Bar { percent: Some(40), .. }))]));
-        l.progress(Some(Some(60)));
+        l.tell(Some(Some(43)));
+        assert!(matches!(sent(&rx)[..], [Order::Scene(Some(Scene { bar: Some(Bar { percent: Some(40), .. }), .. }))]));
+        l.tell(Some(Some(60)));
         assert!(sent(&rx).is_empty(), "too soon");
         l.moved = Instant::now().checked_sub(REST);
-        l.progress(Some(Some(60)));
+        l.tell(Some(Some(60)));
         assert_eq!(sent(&rx).len(), 1);
-        l.progress(None);
-        assert_eq!(sent(&rx), [Order::Bar(None)]);
+        l.tell(None);
+        assert_eq!(sent(&rx), [Order::Scene(None)]);
         l.wish.bar = false;
         l.since = Instant::now().checked_sub(SETTLED);
-        l.progress(Some(None));
+        l.tell(Some(None));
         assert!(sent(&rx).is_empty(), "switched off");
+        // Somebody writes: nothing before it is wanted, and then all keys but the number pad.
+        use linkagent_core::chat::Signal;
+        l.signals.add(Signal::Message, Instant::now());
+        l.tell(None);
+        assert!(sent(&rx).is_empty(), "not asked for");
+        l.wish.tell(Signal::Message, |t| t.on = true);
+        l.wish.heat = true;
+        l.gauge.over = true;
+        l.tell(None);
+        let [Order::Scene(Some(s))] = &sent(&rx)[..] else { panic!() };
+        let c = s.colours();
+        assert_eq!((&c[..3], &c[(5 * 21 + 18) * 3..][..3]), (&[0, 0, 255][..], &[255, 0, 0][..]));
     }
 }

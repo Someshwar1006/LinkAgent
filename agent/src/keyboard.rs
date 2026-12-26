@@ -35,7 +35,6 @@ const ROWS: [&[(u8, f32)]; 6] = [
     &[(0, 0.6), (2, 2.25), (3, 3.25), (4, 4.25), (5, 5.25), (6, 6.25), (7, 7.25), (8, 8.25), (9, 9.25), (10, 10.25), (11, 11.25), (13, 13.1), (15, 16.25), (17, 18.5), (18, 19.5), (19, 20.5), (20, 21.5)],
     &[(0, 0.1), (1, 1.35), (2, 2.6), (6, 6.4), (10, 10.1), (11, 11.35), (12, 12.6), (13, 13.85), (14, 15.25), (15, 16.25), (16, 17.25), (18, 19.0), (19, 20.5)],
 ];
-const SPACE: usize = 5 * 21 + 6;
 
 fn keys() -> impl Iterator<Item = (usize, f32)> {
     ROWS.iter().enumerate().flat_map(|(r, l)| l.iter().map(move |(c, x)| (r * 21 + *c as usize, (x + 0.5) / WIDE)))
@@ -48,12 +47,28 @@ pub fn paint(f: impl Fn(usize, f32) -> Rgb) -> Vec<u8> {
     l
 }
 
-/// The keyboard filled up to `percent`. Without a colour it is a rainbow, and without a number the space bar says that something runs.
-pub fn bar(percent: Option<u8>, c: Option<Rgb>, style: BarStyle) -> Vec<u8> {
+/// The number pad stands apart, and can show something of its own.
+pub fn pad(k: usize) -> bool {
+    k >= 21 && k % 21 >= 17
+}
+/// Where the other keys end.
+const MAIN: f32 = 18.25 / WIDE;
+
+/// Everything the dark keyboard shows at once: what [main] says, and the number pad in a colour of its own if there is one.
+pub fn scene(main: impl Fn(usize, f32) -> Rgb, numbers: Option<Rgb>) -> Vec<u8> {
+    paint(|k, x| match numbers {
+        Some(c) if pad(k) => c,
+        Some(_) => main(k, (x / MAIN).min(1.0)),
+        None => main(k, x),
+    })
+}
+
+/// The keyboard filled up to `percent`. Without a colour it is a rainbow, and without a number the lowest row says that something runs.
+pub fn bar(percent: Option<u8>, c: Option<Rgb>, style: BarStyle) -> impl Fn(usize, f32) -> Rgb {
     let p = percent.map(|p| p.min(100) as f32 / 100.0);
-    paint(|k, x| {
+    move |k, x| {
         let lit = match (p, style) {
-            (None, _) => k == SPACE,
+            (None, _) => k >= 5 * 21,
             (Some(0.0), _) => false,
             (Some(p), BarStyle::Row) => (1..=12).contains(&k) && (k as f32 - 0.5) / 12.0 <= p,
             (Some(p), BarStyle::Fill) => x <= p,
@@ -62,7 +77,7 @@ pub fn bar(percent: Option<u8>, c: Option<Rgb>, style: BarStyle) -> Vec<u8> {
             (Some(p), BarStyle::Rise) => ((5 - k / 21) as f32 + x) / 6.0 <= p,
         };
         if lit { c.unwrap_or_else(|| rainbow(x)) } else { [0; 3] }
-    })
+    }
 }
 
 pub fn rainbow(x: f32) -> Rgb {
@@ -336,8 +351,12 @@ pub mod tests {
     fn a_bar_over_the_keys() {
         let lit = |l: &[u8]| l.chunks(3).filter(|c| c[1] == 255).count();
         let g = Some([0, 255, 0]);
+        let bar = |p, c, s| scene(super::bar(p, c, s), None);
+        // Next to the thermometer the bar still goes all the way.
+        let both = scene(super::bar(Some(100), g, BarStyle::Fill), Some([0, 0, 255]));
+        assert_eq!((lit(&both), both.chunks(3).filter(|c| *c == [0, 0, 255]).count()), (keys().count() - 17, 17));
         for style in [BarStyle::Fill, BarStyle::Middle, BarStyle::Rise] {
-            assert_eq!((lit(&bar(Some(0), g, style)), lit(&bar(Some(100), g, style)), lit(&bar(None, g, style))), (0, keys().count(), 1), "{style:?}");
+            assert_eq!((lit(&bar(Some(0), g, style)), lit(&bar(Some(100), g, style)), lit(&bar(None, g, style))), (0, keys().count(), 13), "{style:?}");
             let mut last = 0;
             for p in (0..=100).step_by(5) {
                 let n = lit(&bar(Some(p), g, style));

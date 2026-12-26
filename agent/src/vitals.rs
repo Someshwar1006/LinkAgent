@@ -150,6 +150,17 @@ pub async fn look(root: &Path) -> Vitals {
     }
 }
 
+/// Only what the dark keyboard shows, which is much less work than `look`.
+pub async fn heat(root: &Path) -> crate::beacon::Heat {
+    let (sys, proc) = (root.join("sys"), root.join("proc"));
+    let gpu = if awake(&sys) { tool(&["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"]).await.and_then(|s| s.parse().ok()) } else { chip(&sys, &["amdgpu", "nouveau"]) };
+    crate::beacon::Heat {
+        gpu,
+        drive: chip(&sys, &["nvme", "drivetemp"]),
+        memory: memory(&proc).map(|(used, all)| (used as u64 * 100 / all.max(1) as u64) as i16),
+    }
+}
+
 fn gb(mb: u32) -> String {
     format!("{:.1}", mb as f64 / 1024.0)
 }

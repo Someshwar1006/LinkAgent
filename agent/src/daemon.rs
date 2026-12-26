@@ -19,7 +19,7 @@ use crate::steps::{Did, Run};
 use crate::transfer::Transfers;
 use futures_util::StreamExt;
 use jiff::Zoned;
-use linkagent_core::chat::{Button, Card, Job as Task, JobAct, Laptop, Line, News, Order, Phase, Phone, State};
+use linkagent_core::chat::{Button, Card, Job as Task, JobAct, Laptop, Line, News, Order, Phase, Phone, Signal, State};
 use linkagent_core::intent::{self, Action, Goal, Intent, Look, Media, Power};
 use linkagent_core::mail::{self, Age, Letter};
 use linkagent_core::remind::{Change, Reminder, SNOOZE, SYNC_TTL};
@@ -846,6 +846,7 @@ impl Phones {
         };
         self.reports_rev = self.chat.touch();
         if over {
+            self.signal(if state == State::Failed { Signal::Failed } else { Signal::Done });
             self.agent.log("cli", "report", true, &from);
             let said = said.replacen(", just now", "", 1);
             let said = said.strip_prefix(&format!("{from}, ")).map(String::from).unwrap_or(said);
@@ -1224,6 +1225,9 @@ impl Phones {
             if r.is_ok() {
                 title = format!("{title}. Code {c} is copied");
             }
+        }
+        if reply && old.is_none() {
+            self.signal(Signal::Message);
         }
         let icon = self.apps.icon(&app);
         let number = self.agent.exec.phone_note(old.unwrap_or(0), &name, &title, &text, &buttons, icon.as_deref()).await?;
@@ -2233,6 +2237,7 @@ impl Phones {
         self.chat.change(&line, |l| l.ask = Some(ask));
         self.agent.log("cli", &format!("ask: {}", said(from, text)), true, "waiting for an answer");
         self.asked.push(Asked { id: id.clone(), line, from: from.into(), back });
+        self.signal(Signal::Claude);
         let tx = self.tx.clone();
         tokio::task::spawn_local(async move {
             tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -2253,6 +2258,9 @@ impl Phones {
     fn answered(&mut self, ask: &str, n: Option<usize>, otherwise: &str) -> Option<Reply> {
         let i = self.asked.iter().position(|a| a.id == ask)?;
         let a = self.asked.remove(i);
+        if self.asked.is_empty() {
+            self.lights.signals.end(Signal::Claude);
+        }
         let mut picked = None;
         self.chat.change(&a.line, |l| {
             picked = l.ask.take().and_then(|q| q.options.get(n?).cloned());
@@ -2409,6 +2417,7 @@ impl Phones {
             let text = describe(j);
             self.agent.log("jobs", &j.name, ok, &text);
             let state = if ok { State::Done } else { State::Failed };
+            self.signal(if ok { Signal::Done } else { Signal::Failed });
             let mut buttons = Vec::new();
             if ok && j.by != "Program" && j.total > 0 && !std::path::Path::new(&j.note).is_dir() {
                 buttons.push(button("Send to phone", &format!("send {} to my phone", j.name)));
@@ -2449,6 +2458,10 @@ impl Phones {
     /// Our own downloads, programs somebody waits for, and whether the desktop is still there.
     async fn look_at_jobs(&mut self) {
         let now = Zoned::now().timestamp().as_second();
+        if self.lights.out && self.lights.wish.heat && !self.agent.exec.dry {
+            let h = crate::vitals::heat(std::path::Path::new("/")).await;
+            self.lights.gauge.look(h, self.lights.wish.limits, std::time::Instant::now());
+        }
         if let Some(home) = &self.steam {
             if self.jobs.steam_scan(home) {
                 self.jobs_rev = self.chat.touch();
@@ -2475,6 +2488,7 @@ impl Phones {
                     }
                     if let Some((ok, what)) = over {
                         let (text, state) = if ok { (format!("Partition Manager is done: {what}."), State::Done) } else { (format!("Partition Manager stopped before the end: {what}. Look at the laptop."), State::Failed) };
+                        self.signal(if ok { Signal::Done } else { Signal::Failed });
                         self.announce(&text, state, None, Vec::new());
                     }
                 }
@@ -2502,7 +2516,7 @@ impl Phones {
             Duration::from_secs(1)
         } else if self.chores.busy() || self.disks.busy() {
             Duration::from_secs(5)
-        } else if self.jobs.desk_busy() || self.proc.is_some() {
+        } else if self.jobs.desk_busy() || self.proc.is_some() || self.lights.out {
             Duration::from_secs(10)
         } else if self.steam.is_some() {
             // Something may be started there. A look at an empty folder costs next to nothing.
@@ -2583,8 +2597,21 @@ impl Phones {
                 BarStyle::Middle => "The progress grows from the middle.",
                 BarStyle::Rise => "The progress rises from the space bar.",
             }),
+            Heat(on) => self.prefer(|w| w.heat = on, if on { "In lights out the number pad shows how hot the laptop is." } else { "The number pad stays dark in lights out." }),
+            Limit(i, n) => self.prefer(|w| w.limits[i] = n, "The number pad is red from there on."),
+            Tell(s, on) => self.prefer(|w| w.tell(s, |t| t.on = on), if on { "The keyboard shows that in lights out." } else { "The keyboard no longer shows that." }),
+            TellColour(s, c) => self.prefer(|w| w.tell(s, |t| (t.colour, t.on) = (c, true)), "That signal has a new colour."),
+            MouseTells(on) => self.prefer(|w| w.mouse_tells = on, if on { "The mouse glows while something waits." } else { "The mouse stays dark in lights out." }),
+            Glow(n) => self.prefer(|w| w.glow = n, "That is how bright the keyboard is in lights out."),
+            Show => {
+                if self.lights.dark {
+                    return Err("The lights are off. Say \"lights on\" first.".into());
+                }
+                self.lights.show();
+                Ok("Look at your keyboard: progress, cold and hot, then a call, a failure, Claude, a message and something finished.".into())
+            }
             MouseStays(lit) => self.prefer(|w| w.mouse_lit = lit, if lit { "The mouse keeps its light in lights out." } else { "The mouse goes dark in lights out." }),
-            Mine | All(_) | Theme(_) | Blend(_) | Wallpaper | Mode(_) | Bright(_) | MouseLight(_) | Dpi(_) => {
+            Mine | All(_) | Keys(..) | Theme(_) | Blend(_) | Wallpaper | Mode(_) | Bright(_) | MouseLight(_) | Dpi(_) => {
                 if let Dpi(n) = l {
                     let r = crate::keyboard::DPI;
                     if !r.contains(&n) {
@@ -2660,6 +2687,13 @@ impl Phones {
         }
     }
 
+    /// Something the dark keyboard may show.
+    fn signal(&mut self, s: Signal) {
+        if self.lights.out {
+            self.lights.signals.add(s, std::time::Instant::now());
+        }
+    }
+
     /// In "lights out" the keyboard shows how far it is, whatever runs: the one that needs longest.
     fn keys_tell(&mut self) {
         if !self.lights.out {
@@ -2672,7 +2706,13 @@ impl Phones {
             .chain(self.disks.list().into_iter().chain(self.chores.list()).filter(|r| r.phase == Phase::Running).map(|r| r.percent)).collect();
         drop(works);
         let far = runs.iter().flatten().min().copied();
-        self.lights.progress((!runs.is_empty()).then_some(far));
+        let now = std::time::Instant::now();
+        if self.rings.iter().any(|r| r.kind == Kind::Call) { self.lights.signals.add(Signal::Call, now) } else { self.lights.signals.end(Signal::Call) }
+        // Read on the phone meanwhile.
+        if self.inbox.fresh(Zoned::now().timestamp().as_second()).0 == 0 {
+            self.lights.signals.end(Signal::Message);
+        }
+        self.lights.tell((!runs.is_empty()).then_some(far));
     }
 
     /// Keeps the laptop from sleeping on its own while something runs.
@@ -3431,6 +3471,9 @@ impl Phones {
     }
 
     fn tell(&mut self, words: &str, from: &str, card: Option<Card>) -> Reply {
+        if !from.is_empty() {
+            self.signal(Signal::Claude);
+        }
         let text = &said(from, words);
         let list = self.agent.devices.borrow().list.clone();
         if list.is_empty() {

@@ -24,6 +24,8 @@ One thread sleeps until the local socket, a timer or D-Bus wakes it. Only the lo
 - `jobs.rs`: downloads and copies. KDE's list of them comes from the widget; own downloads are run by curl. Also what
   somebody waits for: a program by its pidfd, a session of Claude Code by the end of its log.
 - `mirror.rs`: the phone's notifications, its apps in the menu, and scrcpy windows.
+- `lights.rs`, `keyboard.rs`: the lights of keyboard and mouse. `beacon.rs` decides what the dark keyboard shows in "lights out": progress,
+  heat on the number pad, signals. Nothing blinks or moves often, because the keyboard stores every change in memory that wears out.
 - `exec.rs`: the only code that acts on the laptop. No shell.
 - `reminders.rs`: an append-only event log in `data/`, replayed at start. A reminder stays stored until its notification was accepted by the desktop.
 - `desktop.rs`: brightness, media, battery, clipboard, screenshots and power, through the desktop's D-Bus services.

@@ -33,6 +33,7 @@ mod inbox;
 mod jobs;
 mod keyboard;
 mod lan;
+mod beacon;
 mod lights;
 mod live;
 mod mcp;

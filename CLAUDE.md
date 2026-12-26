@@ -57,7 +57,8 @@ These come from the owner, some after bad experiences. Do not trade them for a f
    Gemini if there is a key. A new sentence starts as a line in `core/tests/said.txt`, not as a prompt.
 3. **Messages and mails stay on the two devices.** They are never sent to an AI service.
 4. **Ask before anything that costs something:** sending, closing, deleting, shutting down. A guess from a misspelt sentence asks too.
-5. **Nothing by itself that annoys.** Keyboard and mouse lights only change on request. The one exception is the progress bar in "lights out".
+5. **Nothing by itself that annoys.** Keyboard and mouse lights only change on request. The exceptions are the progress bar and the heat colours in "lights out".
+   They never blink: the keyboard stores every change in memory that wears out.
    Everything that happens by itself has a switch in `care.rs`.
 6. **The widget stays small.** It never covers other widgets, and shows no renders, agents or commands. Downloads are fine.
 7. **No shell.** `exec.rs` starts programs directly. AI answers have to pass through the same parser as typed text.

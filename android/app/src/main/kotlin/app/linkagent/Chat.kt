@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,9 +101,12 @@ fun ChatPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
     // At the end until a finger moves it away. New lines push the old ones up, however many come at once.
     var end by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(list.isScrollInProgress) { if (!list.isScrollInProgress) end = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 200 }
+    val finger by list.interactionSource.collectIsDraggedAsState()
+    var moved by remember { mutableStateOf(false) }
+    if (finger) moved = true
+    LaunchedEffect(list.isScrollInProgress) { if (moved && !list.isScrollInProgress) { moved = false; end = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 200 } }
     LaunchedEffect(v.back) { list.scrollToItem(0); end = true }
-    LaunchedEffect(last?.id, last?.text, last?.state, last?.steps, typing) { if (end || last?.me == true) list.animateScrollToItem(0) }
+    LaunchedEffect(last?.id, last?.text, last?.state, last?.steps, typing) { if (last?.me == true) end = true; if (end) list.animateScrollToItem(0) }
     Top(t, v, typing || lines.size > 4)
     Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(Modifier.fillMaxSize(), list, reverseLayout = true, contentPadding = PaddingValues(20.dp, 26.dp, 20.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.Bottom)) {

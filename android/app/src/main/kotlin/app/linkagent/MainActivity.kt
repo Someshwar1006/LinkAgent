@@ -451,9 +451,12 @@ class MainActivity : ComponentActivity(), Acts {
         if (!b.allowed) return blueAllowed.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
         if (b.adapter == null) return toast("This phone has no Bluetooth.")
         if (b.adapter?.isEnabled != true) return blueOn.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        // Before the laptop is asked, since it then forgets this phone.
+        if (b.paired && !anew) return tried()
+        if (b.pairing) return toast("The two are pairing. Confirm the number on both screens.")
         toast("Look at both screens. They show the same number to confirm.")
         later({ laptop.blue() }) { (ok, said) ->
-            if (!ok) return@later toast(said)
+            if (!ok) { anew = false; return@later toast(said) }
             store["blue"] = said
             if (b.paired) return@later if (anew) unpair(b) else tried()
             anew = false
@@ -464,7 +467,11 @@ class MainActivity : ComponentActivity(), Acts {
     /** The two are to be paired from the start, because one of them has forgotten the other. */
     private var anew = false
 
-    override fun pairBlue() { anew = Near.get(this).blue.paired; blue() }
+    override fun pairBlue() {
+        if (!Near.get(this).blue.paired) return blue()
+        ask(Ask("Pair again?", "The two are paired. Start over only if Bluetooth does not work: phone and laptop forget each other, and you confirm a new number on both.",
+            listOf("Start over" to { anew = Near.get(this).blue.paired; blue() })))
+    }
 
     private fun unpair(b: Blue) {
         // Android has no public way for this. Where it refuses, its own settings can do it.
@@ -477,7 +484,7 @@ class MainActivity : ComponentActivity(), Acts {
 
     /** Whether it works shows only by doing it. */
     private fun tried() = later({ val b = Near.get(this).blue; (0 until 3).any { b.again(); b.reach() || run { Thread.sleep(1500); false } } }) { ok ->
-        toast(if (ok) "Bluetooth works. The laptop stays reachable without Wi-Fi." else "Paired, but the laptop did not answer over Bluetooth. If that stays so, tap Pair again.")
+        toast(if (ok) "Bluetooth works. The laptop stays reachable without Wi-Fi." else "Paired, but the laptop did not answer over Bluetooth. If that stays so, tap \u201cHaving trouble?\u201d.")
         refresh()
     }
 

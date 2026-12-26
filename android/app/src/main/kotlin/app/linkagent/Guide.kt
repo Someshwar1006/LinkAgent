@@ -32,6 +32,9 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.15.1", "26 December 2026", "Paired is paired", listOf(
+        "Once paired over Bluetooth, the card says so and has no Pair button any more",
+        "Starting the pairing over asks first, and works even if only one of the two forgot the other")),
     Release("1.15", "26 December 2026", "Sound stays home", listOf(
         "A phone app's window on the laptop no longer takes the sound of the whole phone with it",
         "Being paired over Bluetooth no longer moves this phone's music or calls to the laptop. That happens only when you choose it",

@@ -314,7 +314,9 @@ async fn headset(name: &str) -> Result<(), String> {
 
 /// Lets a new phone reach the laptop over Bluetooth for three minutes, so that the two can pair. After that, only
 /// devices that are paired can, as before. Returns the laptop's address.
-pub async fn invite() -> Result<String, String> {
+/// A phone asks for this only when it does not know the laptop any more, so an old pairing here is worthless, and as long
+/// as it is there every new one fails.
+pub async fn invite(name: &str) -> Result<String, String> {
     let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
     let c = crate::exec::connect(true).await.map_err(bad)?;
     let (path, address) = adapter(&c).await.map_err(|_| "This laptop has no Bluetooth, or it is switched off.".to_string())?;
@@ -325,6 +327,10 @@ pub async fn invite() -> Result<String, String> {
     if !get("Powered").await.map_err(bad)? {
         return Err("Bluetooth is switched off on the laptop.".into());
     }
+    if let Some(old) = objects(&c).await.ok().and_then(|all| stale(&all, name)) {
+        eprintln!("bluetooth: the phone starts over, so its old pairing goes");
+        let _ = c.call_method(Some(BLUEZ), &path, Some(ADAPTER), "RemoveDevice", &(&old,)).await;
+    }
     if !get("Connectable").await.unwrap_or(true) {
         set(&c, &path, true).await.map_err(bad)?;
         let path = path.clone();
@@ -334,6 +340,16 @@ pub async fn invite() -> Result<String, String> {
         });
     }
     Ok(address)
+}
+
+/// The one paired phone with exactly this name. With two of them nobody knows which is meant.
+fn stale(all: &Objects, name: &str) -> Option<OwnedObjectPath> {
+    let is = |d: &HashMap<String, OwnedValue>| {
+        let text = |k: &str| d.get(k).and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
+        !name.is_empty() && text("Icon") == "phone" && (text("Alias") == name || text("Name") == name) && d.get("Paired").and_then(|v| v.downcast_ref::<bool>().ok()) == Some(true)
+    };
+    let mut l = all.iter().filter(|(_, i)| i.get(DEVICE).is_some_and(is)).map(|(p, _)| p.clone());
+    l.next().filter(|_| l.next().is_none())
 }
 
 async fn set(c: &Connection, path: &OwnedObjectPath, on: bool) -> zbus::Result<()> {
@@ -441,6 +457,12 @@ mod tests {
             l.into_iter().map(|(p, d)| (OwnedObjectPath::try_from(format!("/{p}")).unwrap(), d)).collect::<Objects>()
         };
         assert_eq!(phone(all(), "Note").unwrap().1, "Note");
+        // Only that phone's old pairing goes, and none if two have the name.
+        assert_eq!(stale(&all(), "Note").unwrap().as_str(), "/d");
+        assert!(["", "My buds", "Old laptop", "Stranger", "Nobody"].iter().all(|n| stale(&all(), n).is_none()));
+        let mut two = all();
+        two.insert(OwnedObjectPath::try_from("/f").unwrap(), dev("Note", "phone", true, &[SOURCE]));
+        assert!(stale(&two, "Note").is_none());
         // Only a phone of LinkAgent is told to keep its sound, never headphones or somebody else's phone.
         let mut l = all();
         let stream = |p: &str| (OwnedObjectPath::try_from(p).unwrap(), HashMap::from([(STREAM.to_string(), HashMap::new())]));

@@ -122,6 +122,7 @@ class ScreensTest {
     private fun link() {
         val acts = object : Acts { private var n = 0; override suspend fun ping(): Int { n++; return 14 + n * 7 % 11 } }
         shoot("link") { App(talk(), view().also { it.tab = Tab.LINK }, acts) }
+        shoot("blue") { androidx.compose.foundation.layout.Column { for (s in BlueState.entries) BlueCard(none, s) } }
         shoot("link2") { App(talk(Way.OFFLINE), view().also { it.tab = Tab.LINK }, none) }
     }
     private fun alarm() { shoot("alarm") { AlarmPage("Gym", {}, {}) } }

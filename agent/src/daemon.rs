@@ -3062,10 +3062,11 @@ impl Phones {
             ToLaptop::Blue { id } => {
                 let (tx, back, near, dry) = (self.tx.clone(), back(id.clone()), letter.is_none(), self.agent.exec.dry);
                 self.agent.log(&d.source(), "pair over Bluetooth", near, "");
+                let name = d.name.clone();
                 tokio::task::spawn_local(async move {
                     let r = match near {
                         true if dry => Ok("00:00:5E:00:53:01".into()),
-                        true => crate::blue::invite().await,
+                        true => crate::blue::invite(&name).await,
                         false => Err("That only works next to the laptop.".into()),
                     };
                     let (ok, msg) = r.map_or_else(|e| (false, e), |a| (true, a));

@@ -258,6 +258,8 @@ class Blue(private val c: Context) {
 
     val paired get() = allowed && runCatching { device()?.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
 
+    val pairing get() = allowed && runCatching { device()?.bondState == BluetoothDevice.BOND_BONDING }.getOrDefault(false)
+
     fun again() = synchronized(this) { next = 0; pause = FIRST }
 
     /** Connects, unless that failed a moment ago: out of reach, every try costs a little battery. */

@@ -2,6 +2,13 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.15.1: Paired is paired
+
+26 December 2026
+
+- Once paired over Bluetooth, the card says so and has no Pair button any more.
+- Starting the pairing over asks first, and works even if only one of the two forgot the other.
+
 ## 1.15: Sound stays home
 
 26 December 2026

@@ -83,8 +83,7 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
   while the phone itself is silent.
 - [ ] Music on the laptop pauses for a call and goes on afterwards.
 - [ ] `./linkagent webcam` in a video call, after the `modprobe` line in README.md.
-- [ ] New photos in the widget, the charger display, the living wallpaper, the home screen widget, the fingerprint lock.
-- [ ] A routine from the app and from the widget.
+- [ ] The charger display, the living wallpaper, the home screen widget, the fingerprint lock.
 
 ## App 1.3: the features picked on 25 December 2026
 - [x] The app shows its own landscape, because this PC's wallpaper is drawn by a program (25 December 2026).
@@ -95,14 +94,30 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [x] Phone app windows over Wi-Fi: phone shape, and tablet layout in full screen (25 December 2026).
 - [ ] A phone app that opens by itself after unlocking.
 - [ ] "Files": browse a folder and a drive, fetch something above 1 GB, break the Wi-Fi in the middle.
-- [ ] "Scan" with two pages of paper.
 - [ ] "text ... I'm late" as an answer in a chat app and as an SMS, "call ..." shows the number on the phone.
 - [ ] "continue on my phone" with a YouTube video, and "Go on there" from the phone.
 - [ ] Do Not Disturb on both, and quiet while a game runs.
 - [ ] "what did I miss", "how much did I spend this week" with the bank's own wording, the morning brief, a nudge.
-- [x] A list changed on one side is right on the other within about two seconds, both ways (25 December 2026).
-- [ ] A list changed on both sides while they were apart.
 - [ ] An automation with headphones and one with leaving home.
 - [ ] Pull the plug of the router: hotspot on within two minutes, and off again when the Wi-Fi is back.
 - [ ] The app offers its next version by itself.
 - [ ] Commands in KDE's search bar after a new login.
+
+## App 1.4: what was fixed and added on 26 December 2026
+- [x] Installs over 1.3.1, is still paired and connects by itself (26 December 2026, phone locked).
+- [ ] The "+" next to the text field, and the touchpad for some minutes: no crash.
+- [ ] After "Force stop" and a restart of the app: old notifications do not come again.
+- [ ] The conversation with the keyboard open: field, last message and top bar are all in view.
+- [ ] "play yt" on the phone starts it on the laptop, and the answer replaces "asking".
+- [ ] "mail" typed on the phone opens the mail app on the phone itself, and nothing on the laptop.
+- [ ] A phone app opened in the widget, phone unlocked: its window shows it and the phone's own screen stays usable. Maximised: it does
+  not turn.
+- [ ] The same with Smart Lock and the laptop as a trusted Bluetooth device.
+- [ ] "text ... im late": WhatsApp opens with the words, and with "LinkAgent sends" switched on it goes out by itself.
+- [ ] One new WhatsApp message gives one notification on the laptop, not all the old ones again.
+- [ ] "call ...", once on the phone and once at the laptop.
+- [ ] An alarm of Samsung Clock is stopped with "stop ringing" on the laptop, and the laptop's ringing from the phone.
+- [ ] Soundbridge both ways: from the page and with "laptop to phone" and "phone to laptop".
+- [ ] `./linkagent ping "hello"` pops up on the phone with the app closed.
+- [ ] Link page: signal, delay and way are right on Wi-Fi, over the cable and over Bluetooth; "Reconnect" works.
+- [ ] Memory of the app after an hour of use (it was high once: 357 MB while open; 33 MB in the background with 1.4).

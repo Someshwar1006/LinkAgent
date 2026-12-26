@@ -124,7 +124,13 @@ messages" empties it, and switching off "Notifications on the laptop" ends it.
 
 ## The AI
 
-Your messages, lists and notifications are never given to it. The small model for long chats runs on this laptop alone.
+Your messages, mails and notifications are never given to Gemini. The small models, for long chats and for sentences the rules do not
+know, run on this laptop alone.
+
+To answer a question Gemini may look something up: the state of the laptop, files by name, and what a few reading programs say (`ls`,
+`find`, `df`, `cat`, `grep`, `git log` and the like). They run without a shell and without internet, cannot change anything, see no hidden
+files and nothing of LinkAgent's keys, and lines that look like a password are left out. What they say goes to Google. After it has read
+something, no step runs without your yes, because a file could hold words meant for the AI.
 
 Its answer is treated like text from a stranger. It can only pick from what the agent can already do, plus sorting loose files into
 subfolders. What is easy to put right again, such as the volume, happens at once. For the rest you see the list first and

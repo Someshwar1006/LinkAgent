@@ -5,19 +5,20 @@ typos and all. LinkAgent shows at once that it has your message, does it, and an
 
 - **From the phone:** see how downloads are going, pause them, turn the laptop off when they are done, see its screen,
   control music, volume and brightness, open apps and games, send files.
-- **On the laptop:** read and answer the phone's notifications, copy one-time codes, open phone apps in windows of their
-  own, use the phone as a webcam, take calls and stop alarms.
-- **Together:** reminders ring on both, headphones on either one can play the sound of both, notes and lists are shared,
-  and a page or video goes on where you left it on the other one.
+- **On the laptop:** read and answer the phone's notifications, write to people in WhatsApp and call them, copy one-time
+  codes, open phone apps in windows of their own, use the phone as a webcam, and stop its alarms.
+- **Together:** reminders ring on both, headphones on either one can play the sound of both, `ping "dinner is ready"` pops
+  up on the other device, and a page or video goes on where you left it.
 - **By itself:** a morning brief, a nudge when somebody waits for your answer, the phone's hotspot in a power cut, and your
   own rules such as "when my headphones connect, play music".
+- **For other programs:** Claude and other AI agents can tell your phone how far they are, ping you, and ask you something.
 
 It works on the same Wi-Fi, or from anywhere through a small relay that you host for free.
 
 ## Status
 
-Pairing, volume and brightness have worked on the real phone (Galaxy Note10). Everything newer than that is only tested with
-a simulated phone: `docs/phone-checks.md` lists what to try, and `docs/scenarios.md` what is tested how.
+App 1.4 and the agent of 26 December 2026 run on the laptop and the Galaxy Note10. Every sentence and message is tested with a
+simulated phone; what still has to be seen on the real one is listed in `docs/phone-checks.md`.
 
 **The short version:** build the agent and start it (next section), build and install the app, allow the port in the firewall,
 and scan the code of `./linkagent pair`. The relay, the AI and starting at login are optional and can come later.
@@ -55,7 +56,12 @@ The first build downloads Rust (about 0.9 GB) into `.toolchain/`. Then:
 | `"shut down when the download is done"`, `"keep it on"` | plans it, or forgets it |
 | `"download https://..."`, `"tell me when ffmpeg is done"` | downloads a file, or waits for a program |
 | `"show my screen"` | a picture of the screen in the conversation |
-| `"movie mode"`, `"my routines"` | several things at once, see "Routines" |
+| `"find the camera logs I downloaded last Tuesday"` | finds a file by what you remember of it |
+| `"find the latest pdf on my phone, send it to the laptop and open it"` | does one step after the other and reports each |
+| `"text ravi I'm late"`, `"call mum"` | WhatsApp or SMS after a yes; asks where you want to speak |
+| `"ping \"dinner is ready\""` | a notification on the other device |
+| `"how hot is my laptop"`, `"why is my laptop slow"` | temperatures and fans, or what keeps it busy |
+| `"is the build done"`, `"what is claude doing"` | work that runs, and what other agents reported |
 | `"volume 40 and pause the music"` | several commands in one message |
 | `"lock"` | locks the screen |
 | `"sleep"`, `"shut down"`, `"restart"` | asks first |
@@ -75,44 +81,38 @@ because the agent does everything for real.
 tools/widget.sh
 ```
 
-Then right-click the desktop, choose "Add or Manage Widgets", and add "LinkAgent chat". It shows the conversation, running
-downloads, and a page of controls with your routines, newest phone photos and phone apps. It also tells the agent about
+Then right-click the desktop, choose "Add or Manage Widgets", and add "LinkAgent". The card shows the last messages, how phone
+and laptop are, running downloads, what your AI agents report, and the phone apps you use most. It opens to the whole
+conversation and a page of controls where there is room, and never over other widgets. It also tells the agent about
 downloads and copies, so **without the widget the agent only sees downloads that it started itself**. Chrome, Chromium and
 Firefox report theirs once their "Plasma Integration" add-on is installed. `tools/widget.sh remove` takes it away again.
 
-The widget folder also holds "Phone apps", a small card with the apps of the phone you use most, and an entry for KDE's
-search bar: type a command there as you would in the chat. The search bar finds it after the next login.
+It brings an entry for KDE's search bar, too: type a command there as you would in the chat. It is found after the next login.
 
 ## What you can say
 
-Everything here is understood by rules on the laptop, without AI, also with typos. Some examples:
+Everything here is understood by rules on the laptop, without AI, also with typos. `core/tests/said.txt` has more than 400
+sentences with what each has to do, and `tools/try-commands.sh` checks all of them without touching anything. Some examples:
 
 | About | For example |
 |---|---|
-| Sound and screen | "volume 30", "spotify volume 20", "its too bright", "next song", "skip 30 seconds" |
+| Sound and screen | "volume 130" (up to 150), "spotify volume 20", "its too bright", "next song", "skip 30 seconds" |
 | Laptop | "lock it", "sleep in 30 min", "turn off the pc at 11pm", "close chrome", "how hot is my laptop", "is the internet working" |
 | Finding | "find file resume", "google cheap flights", "play lofi beats", "open github.com", "translate good night to hindi" |
 | Time | "set a timer for 5 minutes", "wake me up at 7", "remind me every monday to take out trash", "how many days until new year" |
 | Sums | "15% of 2300", "20% off 1500", "5 miles in km" |
-| Phone | "find my phone", "how is my phone battery", "call mom", "text mom I'm late", "hotspot on", "play my phone's sound here" |
+| Phone | "find my phone", "stop ringing", "how is my phone battery", "call mom", "text mom I'm late", "hotspot on", "laptop to phone" |
 | Messages | "what did I miss", "did mom text", "who is waiting for a reply", "how much did I spend this week", "any parcels" |
-| Lists | "add milk to my shopping list", "what's on my list", "note buy a charger" |
-| Rules | "when I leave home, lock the laptop", "every day at 10pm run good night", "my automations" |
+| Files | "find my resume", "biggest download", "what files are in my downloads", "send the budget sheet to ravi" |
+| Rules | "when I leave home, lock the laptop", "every day at 10pm volume 20", "my automations" |
 
 Closing a window, sending a message, switching the laptop or its Wi-Fi off: those ask first.
 
-## Routines
+## Your own rules
 
-A routine is several commands under one name. Three are there to begin with: "movie mode", "focus mode" and "good night".
-Make your own by saying it: `when I say gym time, volume 80 and open spotify`. "my routines" lists them and "forget
-routine gym time" deletes one. They are buttons in the app and in the widget.
-
-### Automations
-
-A routine or a single command can start by itself: at a time, when the phone starts or stops charging or runs low, when
-headphones connect, when the phone comes home or leaves, in a power cut, or when a game starts. Say it as a sentence:
-`when my headphones connect, play music`. "my automations" lists them, "auto rule 2 off" pauses one and "delete automation 2"
-removes it. A time that passed while the laptop was off is skipped.
+A command can start by itself: at a time, when the phone starts or stops charging or runs low, when headphones connect, when
+the phone comes home or leaves, in a power cut, or when a game starts. Say it as a sentence: `when my headphones connect, play
+music`. "my automations" lists them, "auto rule 2 off" pauses one and "delete automation 2" removes it. A time that passed while the laptop was off is skipped.
 
 ## What happens by itself
 
@@ -226,7 +226,6 @@ Android then cancels the app's alarms until you open it again.
 - To the laptop: "Send a file to the laptop" in the app's menu, or "Share" in any app. They land in `data/received/`.
 - Files and folders of any size. A transfer that breaks off goes on where it stopped.
 - "Files" in the app shows your folders and drives, and fetches or opens what you tap. Hidden files stay hidden.
-- "Scan" photographs pages, straightens them and puts one PDF on the laptop.
 - What the other side sends asks first. Nothing is overwritten, and both devices must be on the same network: the free relay
   is made for short messages, so files never go through it.
 
@@ -234,17 +233,35 @@ Android then cancels the app's alarms until you open it again.
 
 - **Go on there:** "continue on my phone" sends the video that plays in the laptop's browser, at the same second, or the address you
   copied. In the app, sharing a link offers "Go on there".
+- **Ping:** `ping "back in 5"` shows the words as a real notification on the other device, also from the terminal with
+  `./linkagent ping "back in 5"`. "ping me when the render is done" works too.
 - **Copy and paste:** what you copy on the laptop is ready on the phone. The other way takes one tap, because Android lets no app
   read the clipboard in the background.
-- **Texting:** "text mum I'm late" asks, then answers her last message in the same app, or sends an SMS from the phone.
+- **Texting:** "text mum I'm late" asks, then answers her last message in the same app, or opens WhatsApp on the phone with the
+  words ready to send, or sends an SMS if she has no WhatsApp or you say "sms". "LinkAgent sends" in Android's accessibility
+  settings presses Send in WhatsApp for you, only for a message you just approved.
 - **Live screen:** the laptop's screen on the phone, with touch, keyboard, touchpad, slide remote and pen. KDE asks once at the
   laptop whether that is allowed. Same network only.
-- **Notes and lists** are on both and work without the other one. They meet again when both are near.
 
-## AI, only as a last resort (optional)
+## AI, for what the rules do not know (optional)
 
-Everything above works without AI. For other sentences, such as "organise my downloads folder by file type", the agent
-can ask Google's Gemini. Make a free key at https://aistudio.google.com/api-keys, then run this and paste it:
+Everything above works without AI. Other sentences go through two steps.
+
+**1. A tiny AI on this laptop.** FunctionGemma, with 270 million weights, trained on LinkAgent's own 41 tools. It names a tool, that
+becomes a plain sentence, and the rules have to understand it. So it can do nothing that you could not type, and nothing leaves
+the laptop. It runs on the processor with about 350 MB of memory, only while it is needed. If it is not sure it asks "Did you mean
+...?", or leaves the sentence to the second step. It is used as soon as `models/linkagent.gguf` is there:
+
+```bash
+tools/train/run.sh 50
+```
+
+That trains it for 50 minutes on a graphics card with 4 GB, from the base model in `models/functiongemma/base`, and then says how good
+it is. `tools/train/sentences.txt` has the tools and the ways to ask for them; all names in it are invented. `{"ai":
+{"near_on_card": true}}` in `data/config.json` runs it on the graphics card instead, where it takes 330 MB.
+
+**2. Google's Gemini**, for questions and for what needs a plan, such as "organise my downloads folder by file type". Make a free key
+at https://aistudio.google.com/api-keys, then run this and paste it:
 
 ```bash
 tools/ai-key.sh
@@ -252,15 +269,43 @@ tools/ai-key.sh
 
 It checks the key with Google and keeps it in `.env.local`, readable only by you.
 
-- The AI can only suggest steps the agent already knows, plus sorting the loose files of Downloads, Desktop, Documents,
-  Pictures, Music or Videos into subfolders. Volume, music, opening an app and reminders happen at once. For anything else you
-  see the list first, and nothing happens until you say yes.
-- `./linkagent undo` puts sorted files back. Files are only moved, never deleted or overwritten.
-- Only your sentence is sent, no file names or contents. On the free tier Google may use it to improve its products, so
-  do not put secrets in it.
-- `./linkagent ai-usage` shows how often it was asked. Repeated sentences are answered from memory.
+- It can only suggest steps the agent already knows, plus sorting the loose files of Downloads, Desktop, Documents, Pictures, Music
+  or Videos into subfolders. Volume, music, opening an app and reminders happen at once. For anything else you see the list first,
+  and nothing happens until you say yes. `./linkagent undo` puts sorted files back.
+- Before it answers it may look: at the state of the laptop, for files, and with reading programs such as `ls`, `df`, `grep` or `git
+  log`. They get no shell and no internet, and no hidden files or anything that looks like a password.
+- **Your sentence and what it looked up go to Google**, so file names and the text of a file you ask about can be among it. On the free
+  tier Google may use that to improve its products. Your messages, mails and notifications never go there.
+- `./linkagent ai-usage` shows how often it was asked. Repeated sentences are answered from memory. If one model is overloaded, two
+  others are tried.
 - Settings go in `data/config.json`, for example `{"ai": {"model": "gemini-3.5-flash-lite", "per_minute": 8, "per_day": 200}}`.
   `{"ai": {"enabled": false}}` turns it off. Google shows your real limits at https://aistudio.google.com/rate-limit.
+
+"Which AI are you" tells what is in use. To only chat with the local models in the terminal: `tools/ai-chat.sh`, or `tools/ai-chat.sh
+gemma` for the tiny one.
+
+## For Claude and other agents
+
+Any program on this laptop can use LinkAgent. `docs/for-agents.md` is written for them; these are the usual ones:
+
+```bash
+./linkagent ping "The render is done"
+```
+
+```bash
+./linkagent report --from "Claude" --task "Website" --progress 60 "Tests pass, now building"
+```
+
+```bash
+./linkagent ask "Deploy now?" "Yes" "No"
+```
+
+The first pops up on the phone, the second keeps a line with a bar in the app and the widget, and the third waits for your answer. Claude
+Code gets them as tools with one line:
+
+```bash
+claude mcp add --scope user linkagent -- "$PWD/linkagent" mcp
+```
 
 ## The phone's alarms, and finding the phone
 
@@ -321,20 +366,24 @@ Turn on "Calls on the laptop" in the app's settings once. The laptop then shows 
 2. **Without Bluetooth** the app tries to turn on the phone's speaker when you answer from the laptop. Some phones do not
    allow that, and it then says so.
 
+**To call somebody:** "call mum" looks the name up in the phone's contacts and asks whether you want to speak on the phone or on the
+laptop. "Call mum from the laptop" does not ask. The laptop needs the Bluetooth way for that.
+
 Neither has been tried with a real phone yet. Details are in `docs/calls.md`. Calls you make on the phone do not show.
 On the same Wi-Fi without the relay, also turn on "Alarms on the laptop": otherwise Android may freeze the app
 during a long call and "Hang up" arrives late.
 
-## One pair of headphones for both
+## Soundbridge: one pair of headphones for both
 
-"Headphones and sound" in the app shows where your headphones are and lets you hear both devices in them, with a volume
-for each. If they are on the phone, the laptop's sound comes to the phone; if they are on the laptop, the phone's sound goes there. Music
-on the laptop pauses during a call and carries on afterwards.
+"Soundbridge" in the app has two directions. **Laptop to phone** plays the laptop's sound in the headphones of the phone, over the
+Wi-Fi. **Phone to laptop** plays the phone's sound on the laptop, over Bluetooth. The page shows which way it flows and has a
+volume for each. In the chat: "laptop to phone", "phone to laptop", "stop the soundbridge". Music on the laptop pauses during
+a call and carries on afterwards.
 
 ## The phone's sound on the laptop
 
 **Over Bluetooth**, the usual way: pair the two once, and the laptop is a speaker for the phone. Android asks nothing. Switch it
-in "Headphones and sound", or say "play my phone's sound here" and "phone sound off".
+in "Soundbridge", or say "phone to laptop" and "phone sound off".
 
 **Over the Wi-Fi**, without Bluetooth: in the app's menu choose "Play this phone's sound on the laptop", then the microphone, or
 music and videos. The app asks every time, and Android asks again before it hands over the sound of apps, with the same words
@@ -366,8 +415,9 @@ It shows the one file it writes outside the folder, asks first, and `./linkagent
 - With no phone paired, the laptop does not listen on the network at all. It ignores addresses outside the local network.
 - The relay sees which devices talk, when, and how much. It cannot read, change or invent a message, and a message it
   sends twice runs once.
-- There is no way to run shell commands, and no setting that adds one. Shutting down, restarting, sleeping, sending files
-  and whatever else cannot easily be put right again need a yes first, also when the AI suggests them.
+- Nobody can run shell commands through it, and no setting adds that. Shutting down, restarting, sleeping, sending files and
+  whatever else cannot easily be put right again need a yes first, also when the AI suggests them. To answer a question the
+  AI may look around with a few reading programs such as `ls`, `df` and `git status`, see "AI".
 - **Lost phone:** run `./linkagent revoke` on the laptop, or use "Remove a lost phone" in the app on another paired phone.
   The lost phone could do the same to your other phones, so be quick. Until then, whoever can unlock the phone can use the app.
 - **A copy of this folder is like a password.** It holds the laptop's keys, and whoever has them can send your laptop

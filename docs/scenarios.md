@@ -1,7 +1,7 @@
 # The scenarios from the brief
 
 "Simulated phone" means the tests in `agent/tests/`: a real agent in pretend mode, and the same network and encryption code
-the app uses. Only pairing, volume and brightness have run on the Note10 yet, so the last column says what is still open there. The steps
+the app uses. The last column says what is still open on the Note10. The steps
 are in `phone-checks.md`. Tests are run with `tools/build.sh test`, and those marked (relay) with `tools/test-relay.sh`,
 against a relay on this machine.
 
@@ -37,10 +37,15 @@ against a relay on this machine.
 | Phone apps in the menu | `apps_in_the_menu` | scrcpy with the Note10 |
 | Phone apps over the Wi-Fi | only that the phone is found among others | all of it |
 | Shared headphones, music and calls | `hears_the_laptop`, `music_waits_for_calls` | real sound |
-| Routines and alerts | `routines`, `each_trouble_is_told_once` | |
+| Alerts | `each_trouble_is_told_once` | |
+| 415 sentences and the right tool for each | `core/tests/said.rs`, `tools/try-commands.sh` | |
+| Steps one after the other, files on both devices | `steps` in `agent/tests/ecosystem.rs` | the Note10's own files |
+| The small AI | `small_ai_is_asked_first` with a pretend one; `tools/train/check.py` measures the real one | its training |
+| The large AI looks first, and another model steps in | `ai_looks_first` | |
+| Claude and other agents: reports, pings, questions | `pings`, `a_question_from_another_program`, `a_message_waits_for_the_phone`, and the tests in `mcp.rs` and `works.rs` | |
 | Everyday sentences | about 60 in `daily.rs`, and `everyday_sentences` | |
 | Messages, money, parcels, nudges | `what_messages_say`, and the rules in `insight.rs` | your bank's own wording |
-| Automations and shared lists | `rules_and_lists`, `both_sides_end_up_the_same` | headphones and places for real |
+| Automations | `rules` in `agent/tests/ecosystem.rs` | headphones and places for real |
 | Power cut and hotspot | every step in `spot.rs` and `care.rs`, and `agent/tests/drive.rs` for a lost drive | a real power cut with the Note10 |
 | Files of any size, folders | `large_files_and_folders` | speed on the real Wi-Fi |
 | Live screen, touchpad, pen | `agent/tests/live.rs` with pretend pictures | KDE's permission, and how it feels |

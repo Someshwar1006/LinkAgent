@@ -7,7 +7,13 @@ One thread sleeps until the local socket, a timer or D-Bus wakes it. Only the lo
 - `messy.rs`: only for sentences that `intent.rs` does not know. Each word is put right towards the words that commands are made
   of; a swapped letter or a slip to the next key counts less than a wrong letter. About 700 ordinary words are never changed,
   so "clock" does not become "lock". The result must again be a whole command. If it cannot be put right again, the agent asks.
-- `routines.rs`: several commands under a name, and several commands in one message.
+- `daily.rs`, `asks.rs`, `looks.rs`, `programs.rs`, `plan.rs`, `seek.rs` (all in `core/`): more sentences, about questions and calls,
+  messages, single programs, requests with several steps, and files by what one remembers of them.
+- `pieces.rs`, `steps.rs`: several commands in one message, and running steps one after the other with a report of each.
+- `tools.rs` (in `core/`): the 41 tools of the small AI, each turned into a sentence for the parser. `ear.rs` runs that AI.
+- `hands.rs`: the reading programs that the large AI may use. `hunt.rs` finds files on both devices.
+- `works.rs`, `mcp.rs`: what other programs report about their work, and LinkAgent as tools for AI agents.
+- `vitals.rs`: temperatures, fans, memory, and which programs keep the laptop busy.
 - `alerts.rs`: looks at battery, disk and heat every two minutes, and says each trouble once.
 - `chat.rs`: the conversation in `data/chat.jsonl`. `bus.rs` is the widget's way to it, on the user's own session bus.
 - `jobs.rs`: downloads and copies. KDE's list of them comes from the widget; own downloads are run by curl.
@@ -16,8 +22,8 @@ One thread sleeps until the local socket, a timer or D-Bus wakes it. Only the lo
 - `reminders.rs`: an append-only event log in `data/`, replayed at start. A reminder stays stored until its notification was accepted by the desktop.
 - `desktop.rs`: brightness, media, battery, clipboard, screenshots and power, through the desktop's D-Bus services.
 - `games.rs`: reads the lists that Steam, Heroic and Lutris keep, and starts games through them. Never writes there.
-- `ai.rs`: one HTTPS request to Gemini for a sentence nobody else understood. A step of its answer is either a sentence
-  that goes back through `intent.rs`, or a folder sort. Anything else throws the whole plan away.
+- `ai.rs`: Gemini, for a sentence nobody else understood. It may look something up first, a few times at most. A step of its answer is
+  either a sentence that goes back through `intent.rs`, or a folder sort. Anything else throws the whole plan away.
 - `files.rs`: the folder sort. Which files move where is fixed before the question is asked, so what runs is what was shown.
 - `transfer.rs`: files to and from phones, in parts, local network only.
 - `daemon.rs`: a wall-clock `timerfd` that also wakes on clock changes and after resume.
@@ -50,7 +56,8 @@ The socket is readable by the owner only. Apps are started with the user's own e
 
 ## The app
 Kotlin with Jetpack Compose. `Look.kt` has the colours, the dots and the landscape, `Screens.kt` the pages. `ScreensTest.kt` draws
-every page on the computer, into `android/app/build/screens`. All network and crypto code is the Rust library in `phone/`, reached through one
+every page on the computer, into `android/app/build/screens`. `Motion.kt` has the animations, `Talk.kt` the conversation, `Link.kt` the
+connection page and `Sound.kt` the Soundbridge. All network and crypto code is the Rust library in `phone/`, reached through one
 JSON-in, JSON-out function, so the simulated-phone tests in `agent/tests/` exercise what the app really runs.
 While it is open it keeps one connection for news. In the background it only runs while something is going on, such as a
 download you watch or shared sound.

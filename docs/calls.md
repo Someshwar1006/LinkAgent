@@ -34,5 +34,7 @@ busctl --user call org.pipewire.Telephony /org/pipewire/Telephony org.freedeskto
 - One user of another distribution reported that WirePlumber crashed when a phone connected this way
   (https://forums.gentoo.org/viewtopic.php?p=8867103). If that happens, switch off "Calls" for the laptop on the phone.
 
-## Not built
-Dialling from the laptop. PipeWire offers it for a phone connected by Bluetooth, so it can be added once that works.
+## Calling somebody
+"call mum" finds the number in the phone's contacts and asks where to speak. The phone dials, which needs its permission for calls. To
+speak at the laptop, the phone must be connected to it over Bluetooth as described above; if it is not, LinkAgent says so and the call
+stays on the phone. Not tried with a real call yet.

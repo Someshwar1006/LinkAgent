@@ -115,7 +115,7 @@ fun ChatPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
         // What scrolls up fades away below the head.
         Box(Modifier.fillMaxWidth().height(26.dp).background(Brush.verticalGradient(0f to Ink.back, 1f to Ink.back.copy(alpha = 0f))))
         if (lines.isEmpty()) Column(Modifier.align(Alignment.Center).padding(horizontal = 32.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-            if (!typing) Field(31, 9, Modifier.padding(horizontal = 34.dp).padding(bottom = 10.dp)) { x, y, now -> Pics.sparks(x, y, now, 31, 9) }
+            if (!typing) Core(Modifier.size(230.dp), if (t.here) Mood.IDLE else Mood.AWAY, dots = 340)
             T("Just say it your way", size = 22f, weight = 650, align = TextAlign.Center)
             T("Typos are fine. It also shows on the laptop.", color = Ink.dim, align = TextAlign.Center)
         }
@@ -159,6 +159,10 @@ private fun Top(t: Talk, v: View, tight: Boolean) {
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Ink.back.copy(alpha = 0.7f), 0.4f to Ink.back.copy(alpha = 0.4f), 1f to Ink.back)))
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(0f to Ink.back.copy(alpha = 0.7f), 0.5f to Ink.back.copy(alpha = 0.4f), 0.8f to Color.Transparent)))
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(20.dp, 6.dp, 10.dp, 6.dp + 58.dp * more), verticalAlignment = Alignment.CenterVertically) {
+            // It thinks along, is glad about what is done, and falls apart while the laptop is away.
+            val last = t.lines.lastOrNull()
+            val busy = last != null && (last.state == "working" || last.me && last.state == "sending")
+            Core(Modifier.padding(end = 10.dp).size(44.dp + 16.dp * more), if (!t.here) Mood.AWAY else if (busy) Mood.THINK else Mood.IDLE, t.lines.lastOrNull { !it.me && it.state == "done" }?.id, 130)
             Column(Modifier.weight(1f).press("Connection", RoundedCornerShape(12.dp)) { v.tab = Tab.LINK }.padding(vertical = 2.dp)) {
                 T(m.name.ifEmpty { v.name.ifEmpty { "My laptop" } }, Modifier.semantics { heading() }, size = 18f + 5f * more, weight = 650, lines = 1)
                 Row(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -217,7 +221,7 @@ private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifi
     }
 } else Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
     if (l.steps.isNotEmpty()) StepsCard(l.steps)
-    if (l.state == "working" && l.steps.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { Working(); T(l.text, color = Ink.soft) }
+    if (l.state == "working" && l.steps.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { Core(Modifier.size(38.dp), Mood.THINK, dots = 90); T(l.text, color = Ink.soft) }
     else if (l.text.isNotEmpty() && l.state != "working") Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         val live = remember(l.id) { fresh(l) }
         SelectionContainer(Modifier.weight(1f)) { Words(l.text, when (l.state) { "failed" -> Ink.bad; "sending" -> Ink.dim; else -> Ink.text }, live) }
@@ -338,10 +342,11 @@ private fun Chips(t: Talk, a: Acts) = Row(Modifier.fillMaxWidth().horizontalScro
 private fun Writer(v: View, a: Acts) {
     val focus = remember { FocusRequester() }
     val touch = LocalHapticFeedback.current
+    var sent by remember { mutableStateOf(0) }
     LaunchedEffect(v.type) { if (v.type) { runCatching { focus.requestFocus() }; v.type = false } }
     val send = {
         val text = v.draft.text.trim()
-        if (text.isNotEmpty()) { touch.performHapticFeedback(HapticFeedbackType.Confirm); v.draft = TextFieldValue(); a.say(text) }
+        if (text.isNotEmpty()) { sent++; touch.performHapticFeedback(HapticFeedbackType.Confirm); v.draft = TextFieldValue(); a.say(text) }
     }
     Row(Modifier.fillMaxWidth().imePadding().padding(16.dp, 0.dp, 16.dp, 10.dp).background(Ink.field, RoundedCornerShape(28.dp)).padding(4.dp), verticalAlignment = Alignment.Bottom) {
         Round(Draw.PLUS, "Add", back = Color.Transparent, ink = Ink.soft) { a.add() }
@@ -352,7 +357,7 @@ private fun Writer(v: View, a: Acts) {
         )
         val full = v.draft.text.isNotBlank()
         AnimatedContent(full, transitionSpec = { (scaleIn(androidx.compose.animation.core.spring(0.5f, 600f), 0.4f) + fadeIn(tween(90))) togetherWith (scaleOut(tween(90), 0.4f) + fadeOut(tween(90))) }, label = "send") { f ->
-            Round(if (f) Draw.SEND else Draw.MIC, if (f) "Send" else "Speak", back = Ink.accent, ink = Ink.ink) { if (f) send() else a.speak() }
+            Round(if (f) Draw.SEND else Draw.MIC, if (f) "Send" else "Speak", Modifier.burst(sent), back = Ink.accent, ink = Ink.ink) { if (f) send() else a.speak() }
         }
     }
 }

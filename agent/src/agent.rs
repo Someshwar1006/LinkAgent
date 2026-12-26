@@ -282,9 +282,17 @@ what do you do by yourself";
 /// How the source of a command from the conversation begins.
 pub const CHAT: &str = "chat, ";
 
-/// Whether a phone has said it, not the widget or the command line.
-pub fn from_phone(source: &str) -> bool {
-    source.contains("phone:")
+const TUBE: &str = "https://www.youtube.com/results?search_query=";
+
+/// The first video in YouTube's list of results: its id and title. Advertisements are another kind of entry.
+fn first_video(page: &str) -> Option<(String, String)> {
+    let at = page.find("\"videoRenderer\":{\"videoId\":\"")?;
+    let rest = &page[at..];
+    let id: String = rest.split('"').nth(5)?.to_string();
+    let good = id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let title = rest.split_once("\"title\":{\"runs\":[{\"text\":")?.1;
+    let title: String = serde_json::Deserializer::from_str(title).into_iter::<String>().next()?.ok()?;
+    good.then(|| (id, title.chars().take(120).collect()))
 }
 
 /// How long a question stays open.
@@ -519,7 +527,7 @@ impl Agent {
             }
             Intent::Unknown if small_talk(&input).is_some() => Ok(Outcome::Done(small_talk(&input).unwrap_or_default().into())),
             Intent::Unknown => match self.app_called(&input).await {
-                Some(app) => self.start(&app, source),
+                Some(app) => self.start(&app, false),
                 None => self.think(&input, source, &now).await,
             },
         };
@@ -802,7 +810,7 @@ impl Agent {
                 (Some(name), Then::Open(query)) => match apps::named(name).await {
                     None => Err(format!("{name} is no longer installed.")),
                     Some(app) => {
-                        let r = self.start(&app, source);
+                        let r = self.start(&app, false);
                         if r.is_ok() {
                             if let Err(e) = self.remember(&query, Some(name)) {
                                 eprintln!("choices: {e}");
@@ -835,10 +843,10 @@ impl Agent {
         Ok(before.is_some())
     }
 
-    /// An app of the phone opens where the wish came from: on the phone itself, or in a window here.
-    fn start(&self, app: &apps::App, source: &str) -> Result<Outcome, String> {
+    /// What is asked for happens on the laptop, wherever it was written. Only "on my phone" opens an app there.
+    fn start(&self, app: &apps::App, there: bool) -> Result<Outcome, String> {
         match app.argv.last() {
-            Some(package) if app.phone && from_phone(source) => Ok(Outcome::Next(Next::Launch(package.clone(), app.name.clone()), String::new())),
+            Some(package) if app.phone && there => Ok(Outcome::Next(Next::Launch(package.clone(), app.name.clone()), String::new())),
             _ => {
                 *self.last.borrow_mut() = app.name.clone();
                 self.exec.open(app).map(Outcome::Done)
@@ -846,7 +854,11 @@ impl Agent {
         }
     }
 
-    async fn open(&self, name: String, source: &str) -> Result<Outcome, String> {
+    async fn open(&self, name: String) -> Result<Outcome, String> {
+        let low = name.to_lowercase();
+        let short = [" on my phone", " on the phone", " on phone"].iter().find_map(|e| low.ends_with(e).then(|| name[..name.len() - e.len()].to_string()));
+        let there = short.is_some();
+        let name = short.unwrap_or(name);
         // Works before the phone's apps are in the menu, where it has an entry too.
         if ["phone camera", "webcam"].contains(&name.to_lowercase().as_str()) {
             let bin = self.paths.root.join("linkagent").display().to_string();
@@ -862,15 +874,15 @@ impl Agent {
         }
         if let Some(chosen) = self.choices().get(&name.to_lowercase()) {
             if let Some(app) = apps::named(chosen).await {
-                return self.start(&app, source);
+                return self.start(&app, there);
             }
         }
         match apps::look_up(&name).await {
             // Pages made for a large screen are better here than an app made for a small one.
-            Found::One(app) if app.phone && !from_phone(source) && linkagent_core::daily::known(&name).is_some() => {
+            Found::One(app) if app.phone && !there && linkagent_core::daily::known(&name).is_some() => {
                 self.exec.visit(&name, linkagent_core::daily::known(&name).unwrap_or_default()).map(Outcome::Done)
             }
-            Found::One(app) => self.start(&app, source),
+            Found::One(app) => self.start(&app, there),
             Found::Many(l) => Ok(Outcome::Ask(format!("Which one do you mean by \"{name}\"?"), l, Then::Open(name))),
             Found::None => match linkagent_core::daily::site(&name) {
                 Some(url) => self.exec.visit(&name, &url).map(Outcome::Done),
@@ -957,7 +969,7 @@ impl Agent {
 
     pub async fn run(&self, a: Action, source: &str, now: &Zoned) -> Result<Outcome, String> {
         if let Action::Open(name) = a {
-            return self.open(name, source).await;
+            return self.open(name).await;
         }
         if let Action::SendFile(words) = a {
             return self.find_file(&words);
@@ -1056,6 +1068,9 @@ impl Agent {
             return self.exec.spotify(what).await.map(Outcome::Done);
         }
         if let Some((place, url)) = linkagent_core::daily::stage(&name) {
+            if let (Some(what), true) = (url.strip_prefix(TUBE), place == "YouTube") {
+                return self.film(what, name.rsplit_once(" on ").map_or(name.as_str(), |n| n.0)).await;
+            }
             self.exec.visit(place, &url)?;
             return Ok(Outcome::Done(format!("Here is what {place} has for it.")));
         }
@@ -1066,8 +1081,20 @@ impl Agent {
             }
             _ => {}
         }
-        let url = format!("https://www.youtube.com/results?search_query={}", linkagent_core::daily::escape(&name));
-        self.exec.visit("YouTube", &url)?;
+        self.film(&linkagent_core::daily::escape(&name), &name).await
+    }
+
+    /// Plays the first video YouTube finds. If that cannot be told, its list of results is shown.
+    async fn film(&self, what: &str, name: &str) -> Result<Outcome, String> {
+        let list = format!("{TUBE}{what}");
+        if !self.exec.dry {
+            let page = tokio::process::Command::new("curl").args(["-fsSL", "-m", "6", "--proto", "=https", "-H", "Accept-Language: en", &list]).kill_on_drop(true).output().await;
+            if let Some((id, title)) = page.ok().and_then(|o| first_video(&String::from_utf8_lossy(&o.stdout))) {
+                self.exec.visit("YouTube", &format!("https://www.youtube.com/watch?v={id}"))?;
+                return Ok(Outcome::Done(format!("Playing \"{title}\" on YouTube.")));
+            }
+        }
+        self.exec.visit("YouTube", &list)?;
         Ok(Outcome::Done(format!("Here is \"{name}\" on YouTube.")))
     }
 
@@ -1326,5 +1353,18 @@ impl Agent {
                 false => Err(format!("I had no remembered choice for \"{name}\".")),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_video() {
+        let page = r#"x"adSlotRenderer":{"videoId":"advert"},{"videoRenderer":{"videoId":"a-B_c1D2e3F","thumbnail":{},"title":{"runs":[{"text":"Lofi \"rain\" mix"}]}}}"#;
+        assert_eq!(first_video(page), Some(("a-B_c1D2e3F".into(), "Lofi \"rain\" mix".into())));
+        assert_eq!(first_video(r#"{"videoRenderer":{"videoId":"x&y","title":{"runs":[{"text":"a"}]}}"#), None);
+        assert_eq!(first_video("nothing"), None);
     }
 }

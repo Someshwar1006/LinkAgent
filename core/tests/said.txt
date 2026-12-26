@@ -17,7 +17,7 @@ Program("Spotify": play spotify | pause spotify | spotify volume 30 | set the sp
 Program("YouTube": play yt | pause youtube | youtube volume 20 | mute youtube | pause the yt video
 Media(Now): what is playing | whats playing | what song is this
 Running: whats running | which apps are running | what is open
-Web("https://www.youtube.com/results?search_query=the+latest: play the latest video by mkbhd on youtube
+Play("the latest video by mkbhd on youtube"): play the latest video by mkbhd on youtube
 Play("the : play the weeknd on vlc | play the weeknd on youtube music | play the beatles on yt | play the new album by adele | play the latest video by mkbhd | play the best songs of queen
 Play(: play despacito | play some lofi | play blinding lights on spotify | put on some jazz
 Open("spotify"): open spotify | launch spotify | opn spotify | start spotify | can you open spotify

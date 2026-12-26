@@ -1,7 +1,9 @@
 //! One native function for the app: JSON in, JSON out. The network and crypto code is linkagent-core's,
 //! the same code the simulated-phone tests use.
 use jiff::{tz::TimeZone, Zoned};
-use jni::objects::{JClass, JString};
+use jni::objects::{JClass, JObject, JString};
+use jni::signature::RuntimeMethodSignature;
+use jni::strings::JNIString;
 use jni::EnvUnowned;
 use linkagent_core::client::{dial, pair};
 use reach::To;
@@ -12,6 +14,7 @@ use linkagent_core::{device_id, generate, hex, public, unhex, Error, PairCode, T
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -407,6 +410,38 @@ pub extern "system" fn Java_app_linkagent_Native_call<'a>(
     env.with_env(|env| -> Result<_, jni::errors::Error> {
         let answer = call(&request.to_string());
         JString::from_str(env, answer)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// Finds a method of Android's own classes that apps are not shown, such as the hotspot's switch. Android looks at who asks:
+/// a thread that no Java code started is none of its business. Whether the app may use it is still decided by its permissions.
+#[no_mangle]
+pub extern "system" fn Java_app_linkagent_Native_method<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    class: JString<'a>,
+    name: JString<'a>,
+    sig: JString<'a>,
+) -> JObject<'a> {
+    env.with_env(|env| -> Result<_, jni::errors::Error> {
+        let (vm, class, name, sig) = (env.get_java_vm()?, class.to_string(), name.to_string(), sig.to_string());
+        let found = std::thread::spawn(move || {
+            vm.attach_current_thread(|env| -> Result<_, jni::errors::Error> {
+                let sig = RuntimeMethodSignature::from_str(&sig)?;
+                let class = env.find_class(JNIString::from(class))?;
+                let id = env.get_method_id(&class, JNIString::from(name), sig.method_signature());
+                // Android's "no such method" would otherwise hang on to the thread.
+                if id.is_err() { env.exception_clear(); }
+                let method = env.to_reflected_method(&class, id?)?;
+                env.new_global_ref(method)
+            })
+        })
+        .join();
+        match found {
+            Ok(Ok(m)) => env.new_local_ref(&m),
+            _ => Ok(JObject::null()),
+        }
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }

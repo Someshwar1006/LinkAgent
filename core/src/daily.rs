@@ -337,7 +337,10 @@ fn web(raw: &[&str], t: &[&str]) -> Option<Intent> {
         }
         ["search" | "look", .., "on" | "in", "youtube"] if n > 3 => look(TUBE, 1 + usize::from(t[1] == "for") + usize::from(t[1] == "up"), n - 2),
         ["search" | "look", .., "on" | "in", "google"] if n > 3 => look(GOOGLE, 1 + usize::from(t[1] == "for") + usize::from(t[1] == "up"), n - 2),
-        ["play", .., "on", "youtube"] if n > 3 => look(TUBE, 1, n - 2),
+        ["play", .., "on", "youtube" | "yt"] if n > 3 => {
+            let some = matches!(t[1..n - 2], ["something" | "anything"] | ["a" | "some" | "any", "video" | "videos"]);
+            Some(Intent::Do(Action::Play(format!("{} on youtube", if some { "music mix".into() } else { raw[1..n - 2].join(" ") }))))
+        }
         ["search", "youtube", "for", _, ..] => look(TUBE, 3, n),
         ["youtube", _, ..] if !matches!(t[1], "volume" | "vol" | "mute" | "pause" | "play" | "louder" | "quieter" | "up" | "down" | "to" | "at" | "on" | "off") && t[1].parse::<u8>().is_err() => look(TUBE, 1, n),
         ["google", w, ..] if !matches!(*w, "chrome" | "drive" | "docs" | "maps" | "photos" | "calendar" | "meet" | "earth") => look(GOOGLE, 1, n),

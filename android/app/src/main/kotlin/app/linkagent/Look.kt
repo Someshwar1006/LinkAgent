@@ -305,10 +305,21 @@ fun digits(text: String, dot: (Int, Int) -> Unit): Int {
 
 @Composable
 fun Digits(text: String, cell: Dp, m: Modifier = Modifier, color: Color = Ink.text) {
+    // From one number to the next each dot goes out or lights up by itself.
+    val pair = remember { arrayOf(text, text) }
+    if (pair[1] != text) { pair[0] = pair[1]; pair[1] = text }
+    val x = remember { androidx.compose.animation.core.Animatable(1f) }
+    androidx.compose.runtime.LaunchedEffect(text) { if (pair[0] != text) { x.snapTo(0f); x.animateTo(1f, tween(420)) } }
     val wide = remember(text) { digits(text) { _, _ -> } }
+    val was = remember(text) { HashSet<Int>().also { s -> digits(pair[0]) { cx, cy -> s += cx * 8 + cy } } }
+    val now = remember(text) { HashSet<Int>().also { s -> digits(text) { cx, cy -> s += cx * 8 + cy } } }
     Canvas(m.size(cell * wide, cell * 7).semantics { contentDescription = text }) {
         val c = cell.toPx()
-        digits(text) { x, y -> drawCircle(color, c * 0.44f, Offset((x + 0.5f) * c, (y + 0.5f) * c)) }
+        for (d in now + was) {
+            val k = ((x.value * 1.6f - (d % 8) * 0.085f).coerceIn(0f, 1f))
+            val on = if (d in now && d in was) 1f else if (d in now) k else 1f - k
+            if (on > 0.02f) drawCircle(color, c * 0.44f * on, Offset((d / 8 + 0.5f) * c, (d % 8 + 0.5f) * c))
+        }
     }
 }
 
@@ -488,13 +499,16 @@ fun Landscape(which: Int, m: Modifier = Modifier, hour: Float? = null, clear: Bo
             delay(10 * 60_000)
         }
     }
+    // It lies deeper than the glass: tilting the phone looks around it a little.
+    val lean by tilt()
+    val deep = Modifier.graphicsLayer { scaleX = 1.07f; scaleY = 1.07f; translationX = lean.x * 11.dp.toPx(); translationY = -lean.y * 9.dp.toPx() }
     if (hour == null) Wall.pic?.let { p ->
-        Image(p, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Image(p, null, Modifier.fillMaxSize().then(deep), contentScale = ContentScale.Crop)
         return@BoxWithConstraints
     }
     // It takes a moment to draw, so it dawns instead of jumping in.
     val light by animateFloatAsState(if (pic == null) 0f else 1f, tween(600), label = "dawn")
-    pic?.let { Image(it.asImageBitmap(), null, Modifier.size(maxWidth, maxHeight).graphicsLayer { alpha = light }, contentScale = ContentScale.Crop) }
+    pic?.let { Image(it.asImageBitmap(), null, Modifier.size(maxWidth, maxHeight).then(if (hour == null) deep else Modifier).graphicsLayer { alpha = light }, contentScale = ContentScale.Crop) }
 }
 
 /** The picture on the laptop's desktop. The app wears it, and takes its colour from it. */

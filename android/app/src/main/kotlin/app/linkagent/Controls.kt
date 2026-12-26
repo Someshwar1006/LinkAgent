@@ -63,13 +63,13 @@ fun heat(c: Int?): Color = when {
 fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(20.dp, 0.dp, 20.dp, 24.dp), Arrangement.spacedBy(22.dp)) {
     val m = t.laptop
     Head(m.name.ifEmpty { "Laptop" }, if (t.here) "Changes show there right away." else wayText(t).first)
-    m.vitals?.let { Body(m, it, t.here) }
-    if (m.players.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    m.vitals?.let { Box(Modifier.rise(0)) { Body(m, it, t.here) } }
+    if (m.players.isNotEmpty()) Column(Modifier.rise(1), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Playing(m.players[0], a)
         for (p in m.players.drop(1)) Beside(p, a)
     }
     val loud = m.players.filter { it.volume != null }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.rise(2), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         DotSlider("Volume", Draw.VOLUME, m.volume, if (m.muted) "muted" else if ((m.volume ?: 0) > 100) "boosted" else "", off = m.muted, most = 150) { n, last -> if (!last) a.quietly("volume $n") }
         for (p in loud) SmallSlider(p.name, p.volume!!, p.muted, { a.quietly(if (p.muted) "unmute ${p.name}" else "mute ${p.name}") }) { n, last -> if (!last) a.quietly("${p.name} volume $n") }
     }
@@ -78,13 +78,11 @@ fun ControlsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().vert
     Quick(t, v, a)
 }
 
-/** The laptop's own state, over a glow that rises with its temperature. */
+/** The laptop's own state, and a sea that is as rough as it is busy and as warm as it is hot. */
 @Composable
 private fun Body(m: Machine, x: Vitals, live: Boolean) {
-    val hot by animateFloatAsState(((x.hot ?: 45) - 30) / 65f, tween(900), label = "hot")
     val glow by animateColorAsState(heat(x.hot), tween(900), label = "glow")
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Ink.card).border(1.dp, Ink.hair, RoundedCornerShape(26.dp))) {
-        Field(46, 21, Modifier.align(Alignment.BottomCenter).alpha(0.2f), live, glow, Ink.card) { cx, cy, now -> Pics.heat(cx, cy, now, 46, 21, hot.coerceIn(0.05f, 0.85f) * 0.8f) }
         Column(Modifier.fillMaxWidth().padding(20.dp, 18.dp), Arrangement.spacedBy(18.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f), Arrangement.spacedBy(10.dp)) {
@@ -98,6 +96,7 @@ private fun Body(m: Machine, x: Vitals, live: Boolean) {
                     Percent(m.battery.toFloat(), 6.dp, color = if (m.battery <= 15 && !m.charging) HOT else Ink.text)
                 }
             }
+            Sea(Modifier.fillMaxWidth().height(118.dp), (x.load ?: 0) / 100f, glow, live)
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Gauge("Busy", x.load?.toFloat() ?: 0f, x.load?.let { "$it%" } ?: "", Ink.accent)
                 if (x.of > 0) Gauge("Memory", x.memory * 100f / x.of, "%.1f of %.0f GB".format(x.memory / 1024f, x.of / 1024f), Ink.accent)
@@ -143,7 +142,7 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
         Tile("By itself", if (t.auto.isEmpty()) "What it does unasked" else "$some of ${t.auto.size} on", Draw.SPARK, color = Color(0xFFF2D27E), act = { v.page = Page.AUTO }) { x, y, now -> Pics.sparks(x, y, now, COLS, ROWS) },
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        for (r in l.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (x in r) Big(x, Modifier.weight(1f)) }
+        l.chunked(2).forEachIndexed { i, r -> Row(Modifier.rise(3 + i), horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (x in r) Big(x, Modifier.weight(1f)) } }
     }
 }
 
@@ -175,10 +174,10 @@ private fun Quick(t: Talk, v: View, a: Acts) {
     )
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         for (r in l.chunked(4)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((name, icon, act) in r) Column(Modifier.weight(1f).press(name, RoundedCornerShape(18.dp), act = act).padding(vertical = 4.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) {
-                Box(Modifier.size(54.dp).background(Ink.field, CircleShape), Alignment.Center) { Icon(icon, color = Ink.accent) }
+            for ((name, icon, act) in r) androidx.compose.runtime.key(icon) { var hit by remember { mutableIntStateOf(0) }; Column(Modifier.weight(1f).press(name, RoundedCornerShape(18.dp)) { hit++; act() }.padding(vertical = 4.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) {
+                Box(Modifier.size(54.dp).burst(hit).background(Ink.field, CircleShape), Alignment.Center) { Icon(icon, color = Ink.accent) }
                 T(name, size = 12.5f, weight = 500, color = Ink.soft, lines = 1)
-            }
+            } }
         }
     }
 }

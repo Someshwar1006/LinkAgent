@@ -345,6 +345,95 @@ fn told(input: &str) -> Option<&str> {
 
 /// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
 pub fn understand(input: &str, now: &Zoned) -> Intent {
+    let plain = place(input);
+    match gist(plain.as_deref().unwrap_or(input), now) {
+        // "text mom asking when she comes" is the question itself.
+        Intent::Do(Action::Text(who, text)) => Intent::Do(Action::Text(who, asked(text))),
+        Intent::Do(Action::Sms(who, text)) => Intent::Do(Action::Sms(who, asked(text))),
+        i => i,
+    }
+}
+
+fn asked(text: String) -> String {
+    match text.split_once(' ') {
+        Some((a, rest)) if a.eq_ignore_ascii_case("asking") && !rest.trim().is_empty() => {
+            let rest = rest.trim().trim_end_matches(['?', '.']);
+            let rest = rest.strip_prefix("him ").or(rest.strip_prefix("her ")).or(rest.strip_prefix("them ")).unwrap_or(rest);
+            format!("{rest}?")
+        }
+        _ => text,
+    }
+}
+
+/// "open youtube on my laptop and then play lofi" is "play lofi on youtube": things happen on the laptop anyway.
+fn place(input: &str) -> Option<String> {
+    const STAGES: &[&str] = &["youtube", "yt", "spotify", "youtube music", "yt music", "netflix", "prime video", "prime", "twitch", "soundcloud", "apple music"];
+    let all: Vec<&str> = input.split_whitespace().collect();
+    let low: Vec<String> = all.iter().map(|w| w.trim_matches([',', '.', '!', '?']).to_lowercase()).collect();
+    if !matches!(low.first()?.as_str(), "open" | "launch" | "start" | "play") {
+        return None;
+    }
+    // Without "on my laptop", wherever that stands.
+    let (mut keep, mut i) = (Vec::new(), 0);
+    while i < low.len() {
+        let next = |k: usize| low.get(i + k).map_or("", String::as_str);
+        let device = |w: &str| matches!(w, "laptop" | "pc" | "computer");
+        // "on the laptop speakers" is another thing.
+        let ends = |k: usize| matches!(next(k), "" | "and" | "then" | "&" | "play" | "please");
+        if i > 1 && matches!(low[i].as_str(), "on" | "in") && device(next(1)) && ends(2) {
+            i += 2;
+        } else if i > 1 && matches!(low[i].as_str(), "on" | "in") && matches!(next(1), "my" | "the" | "this") && device(next(2)) && ends(3) {
+            i += 3;
+        } else {
+            keep.push(i);
+            i += 1;
+        }
+    }
+    let word = |k: usize| low[keep[k]].as_str();
+    let text = |a: usize, b: usize| keep[a..b].iter().map(|i| all[*i]).collect::<Vec<_>>().join(" ");
+    let n = keep.len();
+    if word(0) != "play" {
+        if let Some(p) = (1..n).find(|k| word(*k) == "play").filter(|p| p + 1 < n) {
+            let mut end = p;
+            while end > 1 && matches!(word(end - 1), "and" | "then" | "&") {
+                end -= 1;
+            }
+            // "open and play something on youtube"
+            if end == 1 && matches!(word(1), "and" | "then" | "&" | "play") {
+                return Some(text(p, n));
+            }
+            let stage = keep[1..end].iter().map(|i| low[*i].as_str()).collect::<Vec<_>>().join(" ");
+            if STAGES.contains(&stage.as_str()) {
+                return Some(format!("{} on {stage}", text(p, n)));
+            }
+        }
+    }
+    (n < all.len() && n > 1).then(|| text(0, n))
+}
+
+#[cfg(test)]
+mod place_tests {
+    #[test]
+    fn things_happen_on_the_laptop() {
+        let now = "2026-12-26T13:00[Asia/Kolkata]".parse().unwrap();
+        for (say, want) in [
+            ("Open and play something on YouTube", r#"Do(Play("music mix on youtube"))"#),
+            ("open youtube on laptop and then play something", r#"Do(Play("music mix on youtube"))"#),
+            ("open youtube and play lofi beats", r#"Do(Play("lofi beats on youtube"))"#),
+            ("Open YouTube on the laptop, then play Coldplay", r#"Do(Play("Coldplay on youtube"))"#),
+            ("open youtube on laptop", r#"Do(Open("youtube"))"#),
+            ("open spotify on my pc", r#"Do(Open("spotify"))"#),
+            ("open youtube on my phone", r#"Do(Open("youtube on my phone"))"#),
+            ("play lofi on youtube on my laptop", r#"Do(Play("lofi on youtube"))"#),
+            ("open vlc", r#"Do(Open("vlc"))"#),
+            ("text nikhil asking what the plan is today on whatsapp", r#"Do(Text("nikhil", "what the plan is today?"))"#),
+        ] {
+            assert_eq!(format!("{:?}", super::understand(say, &now)), want, "{say}");
+        }
+    }
+}
+
+fn gist(input: &str, now: &Zoned) -> Intent {
     use crate::ways::{read, When};
     if let Some(i) = read(input, now, When::Before) {
         return i;
@@ -362,7 +451,7 @@ pub fn understand(input: &str, now: &Zoned) -> Intent {
     };
     // "tell me the battery" is "battery".
     if let (Intent::Unknown, Some(rest)) = (&strict, told(input)) {
-        let i = understand(rest, now);
+        let i = gist(rest, now);
         if matches!(&i, Intent::Do(a) if a.harmless()) {
             return i;
         }

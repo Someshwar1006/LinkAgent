@@ -37,17 +37,24 @@ object Hotspot {
     /** What the laptop is told: null while it may not ask for it. */
     fun state(c: Context): Boolean? = if (allowed(c)) on(c) else null
 
-    private val manager by lazy { Class.forName("android.net.TetheringManager") }
+    private fun find(name: String, signature: String) =
+        Native.method("android/net/TetheringManager", name, signature) ?: throw NoSuchMethodException(name)
+
+    /** Android said no: one tap in its own settings does it as well. */
+    private fun ask(c: Context): String {
+        Handoff.show(c, "Hotspot", "Tap to switch it on in Android's settings", Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"))
+        return c.getString(R.string.spot_failed)
+    }
 
     /** Null if it worked, otherwise what went wrong. */
     fun set(c: Context, on: Boolean): String? {
         if (!allowed(c)) return c.getString(R.string.spot_allow)
         if (on == on(c)) { if (!on) mine(c, false); return null }
         return try {
-            val m = c.getSystemService("tethering") ?: return c.getString(R.string.spot_failed)
+            val m = c.getSystemService("tethering") ?: return ask(c)
             if (!on) {
                 mine(c, false)
-                manager.getMethod("stopTethering", Int::class.java).invoke(m, WIFI)
+                find("stopTethering", "(I)V").invoke(m, WIFI)
                 return null
             }
             val back = Class.forName("android.net.TetheringManager\$StartTetheringCallback")
@@ -63,15 +70,15 @@ object Hotspot {
                 }
                 null
             }
-            manager.getMethod("startTethering", Int::class.java, java.util.concurrent.Executor::class.java, back)
+            find("startTethering", "(ILjava/util/concurrent/Executor;Landroid/net/TetheringManager\$StartTetheringCallback;)V")
                 .invoke(m, WIFI, Laptop.pool, heard)
-            if (!done.await(20, TimeUnit.SECONDS) && !on(c)) return c.getString(R.string.spot_failed)
-            error?.let { Log.w("LinkAgent", "hotspot: error $it"); return c.getString(R.string.spot_failed) }
+            if (!done.await(20, TimeUnit.SECONDS) && !on(c)) return ask(c)
+            error?.let { Log.w("LinkAgent", "hotspot: error $it"); return ask(c) }
             mine(c, true)
             null
         } catch (e: ReflectiveOperationException) {
             Log.w("LinkAgent", "hotspot: ${e.cause ?: e}")
-            c.getString(R.string.spot_failed)
+            if (on) ask(c) else c.getString(R.string.spot_failed)
         }
     }
 

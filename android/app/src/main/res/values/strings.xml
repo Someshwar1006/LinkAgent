@@ -48,7 +48,7 @@
     <string name="muted">The phone only vibrates now</string>
     <string name="unmuted">The phone rings again</string>
     <string name="spot_allow">Allow LinkAgent to switch the hotspot first: More, \"Hotspot when the Wi-Fi goes\".</string>
-    <string name="spot_failed">Android did not switch the hotspot. Is mobile data on?</string>
+    <string name="spot_failed">Android did not let me switch the hotspot. The switch is in Android\'s settings: Connections, Mobile Hotspot.</string>
     <string name="spot_empty">This phone\'s battery is almost empty, so its hotspot is off again.</string>
     <string name="dnd">Do Not Disturb is on, so Android does not let LinkAgent change this.</string>
     <string name="no_alarm">No alarm that LinkAgent can control is ringing on the phone.</string>

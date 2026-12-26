@@ -15,6 +15,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -149,16 +152,24 @@ class View {
     /** What the user still has to allow, and whether that was put off. */
     var steps by mutableStateOf<List<Step>>(emptyList())
     var later by mutableStateOf(false)
+    /** Where the finger was, and where the open page came from. */
+    var spot = androidx.compose.ui.graphics.TransformOrigin.Center
+    var from = androidx.compose.ui.graphics.TransformOrigin.Center
 }
 
 @Composable
-fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.back)) {
+fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.back).pointerInput(Unit) {
+    // Where the last finger came down: what it opens grows from there.
+    awaitEachGesture { val d = awaitFirstDown(false, androidx.compose.ui.input.pointer.PointerEventPass.Initial); v.spot = androidx.compose.ui.graphics.TransformOrigin(d.position.x / size.width, d.position.y / size.height) }
+}) {
     val main = rememberSaveableStateHolder()
     AnimatedContent(if (v.locked) null else if (!v.paired) Page.PAIR else v.page, transitionSpec = {
-        // Pages come from the right and go back there.
+        // Pages grow out of what was touched, and go back into it.
         val back = targetState == Page.MAIN
-        val move = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(0.9f, 420f)
-        (fadeIn(tween(220)) + slideInHorizontally(move) { if (back) -it / 7 else it / 5 }) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(move) { if (back) it / 5 else -it / 7 })
+        val move = androidx.compose.animation.core.spring<Float>(0.86f, 300f)
+        if (!back) v.from = v.spot
+        if (back) (fadeIn(tween(240)) + scaleIn(move, 1.08f, v.from)) togetherWith (fadeOut(tween(200)) + scaleOut(tween(280), 0.3f, v.from))
+        else (fadeIn(tween(200)) + scaleIn(move, 0.3f, v.from)) togetherWith (fadeOut(tween(260)) + scaleOut(tween(300), 1.08f, v.from))
     }, label = "page") { p ->
         when (p) {
             null -> Locked(a)
@@ -214,8 +225,14 @@ private fun Main(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
 @Composable
 private fun Dock(t: Talk, v: View) = BoxWithConstraints(Modifier.fillMaxWidth().background(Ink.back).navigationBarsPadding().padding(16.dp, 4.dp, 16.dp, 8.dp).height(62.dp).background(Ink.card, RoundedCornerShape(31.dp)).border(1.dp, Ink.hair, RoundedCornerShape(31.dp))) {
     val one = maxWidth / Tab.entries.size
-    val at by animateDpAsState(one * v.tab.ordinal, androidx.compose.animation.core.spring(0.72f, 380f), label = "dock")
-    Box(Modifier.offset(at + 5.dp, 5.dp).size(one - 10.dp, 52.dp).background(Ink.button, RoundedCornerShape(26.dp)))
+    // Its front runs ahead and its back follows, like a drop.
+    val last = remember { intArrayOf(v.tab.ordinal, 1) }
+    if (last[0] != v.tab.ordinal) { last[1] = if (v.tab.ordinal > last[0]) 1 else -1; last[0] = v.tab.ordinal }
+    val fast = androidx.compose.animation.core.spring<androidx.compose.ui.unit.Dp>(0.74f, 620f)
+    val slow = androidx.compose.animation.core.spring<androidx.compose.ui.unit.Dp>(0.8f, 210f)
+    val left by animateDpAsState(one * v.tab.ordinal, if (last[1] > 0) slow else fast, label = "left")
+    val right by animateDpAsState(one * (v.tab.ordinal + 1), if (last[1] > 0) fast else slow, label = "right")
+    Box(Modifier.offset(left + 5.dp, 5.dp).size((right - left - 10.dp).coerceAtLeast(20.dp), 52.dp).background(Brush.horizontalGradient(listOf(Ink.button, androidx.compose.ui.graphics.lerp(Ink.button, Ink.accent, 0.22f))), RoundedCornerShape(26.dp)))
     Row(Modifier.fillMaxSize()) {
         for (x in Tab.entries) {
             val on = x == v.tab
@@ -241,7 +258,7 @@ fun wayText(t: Talk): Pair<String, Color> = when (t.way) {
     Way.LOCAL -> when (t.via) { Via.CABLE -> "Connected by cable"; Via.BLUE -> "Connected over Bluetooth"; else -> "Connected, same Wi-Fi" } to Ink.good
     Way.RELAY -> "Connected over the internet" to Ink.good
     Way.ASLEEP -> "The laptop is asleep" to Ink.dim
-    Way.OFFLINE -> "The laptop is off or has no network" to Ink.bad
+    Way.OFFLINE -> "Laptop off or offline" to Ink.bad
     Way.NO_RELAY -> "The laptop is not near" to Ink.bad
     Way.NO_NETWORK -> "This phone has no connection" to Ink.bad
     Way.REFUSED -> "The laptop no longer knows this phone" to Ink.bad
@@ -276,7 +293,7 @@ private fun NoticesPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize
         if (list.isNotEmpty()) Btn("Clear", kind = Kind.OUTLINE, height = 40.dp) { t.clearNotices(); a.quietly("clear laptop notifications") }
     }
     if (list.isEmpty()) Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        Icon(Draw.BELL, color = Ink.accent, size = 34.dp)
+        Core(Modifier.size(150.dp), if (t.here) Mood.IDLE else Mood.AWAY)
         T("Nothing new", size = 22f, weight = 650, align = TextAlign.Center)
         T("When a program on the laptop announces something, you can read it here.", color = Ink.dim, align = TextAlign.Center)
     } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp, 10.dp, 20.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -320,7 +337,7 @@ private fun AutoPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().
             val flip = { a.quietly("auto ${p.name} ${if (p.on) "off" else "on"}") }
             val (icon, title, text) = part(p)
             val ink by animateColorAsState(if (p.on) Ink.accent else Ink.dim, label = "part")
-            Row(Modifier.fillMaxWidth().background(Ink.card, RoundedCornerShape(20.dp)).padding(14.dp, 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Row(Modifier.rise(1 + t.auto.indexOf(p)).fillMaxWidth().background(Ink.card, RoundedCornerShape(20.dp)).padding(14.dp, 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 Box(Modifier.size(42.dp).background(Ink.button, RoundedCornerShape(14.dp)), Alignment.Center) { Icon(icon, color = ink) }
                 Column(Modifier.weight(1f)) { T(title, size = 16f, weight = 600, color = if (p.on) Ink.text else Ink.dim); if (text.isNotEmpty()) T(text, size = 13f, color = Ink.dim) }
                 Switch(p.on, title) { flip() }
@@ -333,7 +350,7 @@ private fun AutoPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().
 @Composable
 fun Playing(p: Player, a: Acts) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(112.dp).clip(RoundedCornerShape(20.dp))) { Landscape(R.drawable.scene_tall, Modifier.fillMaxSize(), hour = 17.2f) }
+        Vinyl(Modifier.size(116.dp), p.playing)
         Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
             val (title, who) = song(p.title)
             Column {
@@ -520,7 +537,7 @@ private fun Sheet(v: View) {
         Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(remember { MutableInteractionSource() }, null) { v.asks.removeLastOrNull()?.gone?.invoke() })
     }
     Box(Modifier.fillMaxSize(), Alignment.BottomCenter) {
-        AnimatedVisibility(q != null, enter = slideInVertically(tween(260)) { it }, exit = slideOutVertically(tween(180)) { it }) {
+        AnimatedVisibility(q != null, enter = slideInVertically(androidx.compose.animation.core.spring(0.82f, 320f)) { it }, exit = slideOutVertically(tween(180)) { it }) {
             val s = shown ?: return@AnimatedVisibility
             Column(
                 Modifier.fillMaxWidth().widthIn(max = 560.dp).background(Color(0xFF14172A), RoundedCornerShape(28.dp, 28.dp, 0.dp, 0.dp)).clickable(remember { MutableInteractionSource() }, null) {}

@@ -286,7 +286,7 @@ impl Spot {
                 self.go(Stage::Joining, now);
                 self.step(phone, near, answers, now)
             }
-            Stage::Asked if now - self.since > START => self.give_up("Your phone did not switch its hotspot on. Is mobile data on?".into(), now),
+            Stage::Asked if now - self.since > START => self.give_up("Your phone did not switch its hotspot on. LinkAgent on the phone shows the switch in Android's settings.".into(), now),
             Stage::Asked => {
                 self.next = now + 3;
                 Vec::new()
@@ -609,7 +609,7 @@ mod tests {
         let mut s = spot("nothing", true);
         s.network(net(""), false, 100);
         s.step(OFF, false, None, 121);
-        assert!(said(&s.step(OFF, false, None, 170)).contains("mobile data"));
+        assert!(said(&s.step(OFF, false, None, 170)).contains("Android's settings"));
         assert_eq!(s.due(), None);
         s.network(net("home"), false, 400);
         s.network(net(""), false, 500);

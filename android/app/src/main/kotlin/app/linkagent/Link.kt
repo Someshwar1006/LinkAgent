@@ -59,7 +59,7 @@ fun LinkPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().vertical
     val (text, color) = wayText(t)
     Head("Link", null)
     val shape = RoundedCornerShape(28.dp)
-    Column(Modifier.fillMaxWidth().background(Ink.card, shape).border(1.dp, Ink.hair, shape).padding(16.dp, 22.dp, 16.dp, 18.dp), Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.rise(0).fillMaxWidth().background(Ink.card, shape).border(1.dp, Ink.hair, shape).padding(16.dp, 22.dp, 16.dp, 18.dp), Arrangement.spacedBy(16.dp)) {
         val flow by animateFloatAsState(if (t.here) 1f else 0f, tween(600), label = "flow")
         // The faster the answer, the faster the messages run.
         Bridge(Modifier, 0, flow, false, tempo = if (t.way == Way.RELAY) 0.7f else if ((ms ?: 0) > 120) 0.8f else 1.3f)
@@ -72,17 +72,17 @@ fun LinkPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().vertical
             if (trying) Ring(Modifier.size(28.dp), true)
         }
     }
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.rise(1).fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         Fact("Answers in", if (t.way == Way.RELAY) "Internet" else ms?.let { "$it ms" } ?: "No answer", Modifier.weight(1f)) { Trace(beats, Modifier.height(26.dp), if ((ms ?: 0) > 150) Color(0xFFFFB87A) else Ink.accent, 26, 5) }
         Fact("Wi-Fi here", mine?.let { "$it%" } ?: "Off", Modifier.weight(1f)) { Bars(mine ?: 0) }
     }
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.rise(2).fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         Fact("Last sync", if (t.heard == 0L) "Never" else ago(now - t.heard), Modifier.weight(1f)) { T(if (t.heard == 0L) "Nothing has come yet" else clock(t.heard), size = 13f, color = Ink.dim, lines = 1) }
         val there = t.laptop.vitals?.signal
         Fact("Wi-Fi there", there?.let { "$it%" } ?: if (t.here) "Cable or off" else "Unknown", Modifier.weight(1f)) { Bars(there ?: 0) }
     }
-    Btn(if (trying) "Trying every way" else "Reconnect", Modifier.fillMaxWidth(), Kind.STRONG, Draw.AGAIN, 52.dp, !trying) { scope.launch { trying = true; val t0 = System.currentTimeMillis(); a.reconnect(); delay((900 - (System.currentTimeMillis() - t0)).coerceAtLeast(0)); trying = false } }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Btn(if (trying) "Trying every way" else "Reconnect", Modifier.rise(3).fillMaxWidth(), Kind.STRONG, Draw.AGAIN, 52.dp, !trying) { scope.launch { trying = true; val t0 = System.currentTimeMillis(); a.reconnect(); delay((900 - (System.currentTimeMillis() - t0)).coerceAtLeast(0)); trying = false } }
+    Column(Modifier.rise(4), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         T("Ways to the laptop", Modifier.semantics { heading() }, size = 14f, weight = 600, color = Ink.dim)
         Column(Modifier.fillMaxWidth().background(Ink.card, RoundedCornerShape(22.dp)).padding(16.dp, 4.dp)) {
             val roads = remember(now / 4) { Roads.look(c) }

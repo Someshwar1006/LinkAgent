@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 import "."
 
@@ -31,6 +32,9 @@ Item {
         big.item?.focusInput()
     }
     onSmallChanged: open = false
+    // KDE hands the keyboard to a widget that says it is being written in.
+    readonly property bool typing: card?.typing ?? false
+    onTypingChanged: Plasmoid.status = typing ? PlasmaCore.Types.AcceptingInputStatus : PlasmaCore.Types.ActiveStatus
 
     // The other widgets on this desktop. Each is in a frame of KDE's, which knows its "applet".
     function others() {

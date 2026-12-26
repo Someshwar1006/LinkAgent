@@ -1,7 +1,7 @@
 import QtQuick
 import "."
 
-// The small form: who is there, what runs or was said last, and a line to write on. Any click opens the whole conversation.
+// The small form: who is there, what runs or was said last, and a line to write on. A click beside that line opens the whole conversation.
 Rectangle {
     id: card
     property Link link
@@ -15,8 +15,8 @@ Rectangle {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: "LinkAgent. Press to open the conversation."
-    Keys.onReturnPressed: opened()
-    Keys.onSpacePressed: opened()
+    Keys.onReturnPressed: e => { if (activeFocus) opened(); else e.accepted = false }
+    Keys.onSpacePressed: e => { if (activeFocus) opened(); else e.accepted = false }
 
     readonly property var phone: link?.main ?? null
     readonly property var job: link?.running[0] ?? null
@@ -34,6 +34,16 @@ Rectangle {
         }
         last = a
         asked = q
+    }
+    readonly property bool typing: input.activeFocus
+    property string trouble: ""
+    function send() {
+        const text = input.text.trim()
+        if (!text) return
+        if (!link?.up) { trouble = "LinkAgent is not running. Click here to start it."; return }
+        input.text = ""
+        trouble = ""
+        link.say(text, why => { if (!input.text) input.text = text; trouble = "That did not reach LinkAgent. Try again in a moment." })
     }
     onLinkChanged: look()
     Component.onCompleted: { look(); link.wantsApps = true }
@@ -90,9 +100,9 @@ Rectangle {
         }
         Say {
             width: parent.width
-            text: !card.link?.up ? "LinkAgent is not running. Click to start it."
+            text: card.trouble ? card.trouble : !card.link?.up ? "LinkAgent is not running. Click to start it."
                 : card.last ? (card.last.text || "Here you go.") : "Write what you want done, the way you would say it."
-            color: card.last?.state === "failed" ? Style.bad : Style.text
+            color: card.trouble || card.last?.state === "failed" ? Style.bad : Style.text
             font.pixelSize: 15
             lineHeight: 1.25
             maximumLineCount: Math.max(1, Math.floor((body.height - y - (hint.visible ? 26 : 0)) / 20))
@@ -136,18 +146,39 @@ Rectangle {
         height: 46
         radius: 23
         color: Style.field
-        Say { x: 18; anchors.verticalCenter: parent.verticalCenter; text: "Message, or drop a file here"; color: Style.dim; font.pixelSize: 15; wrapMode: Text.NoWrap }
+        border { width: input.activeFocus ? 1 : 0; color: Style.accent }
+        Say { x: 18; anchors.verticalCenter: parent.verticalCenter; visible: input.text === "" && input.preeditText === ""; text: input.activeFocus ? "Write to LinkAgent" : "Message, or drop a file here"; color: Style.dim; font.pixelSize: 15; wrapMode: Text.NoWrap }
+        HoverHandler { cursorShape: Qt.IBeamCursor }
+        TapHandler { onTapped: input.forceActiveFocus() }
+        TextInput {
+            id: input
+            anchors { left: parent.left; leftMargin: 18; right: arrow.left; rightMargin: 10; top: parent.top; bottom: parent.bottom }
+            verticalAlignment: TextInput.AlignVCenter
+            clip: true
+            color: Style.text
+            selectionColor: Style.accent
+            selectedTextColor: Style.ink
+            selectByMouse: true
+            font { family: Style.font; pixelSize: 15 }
+            maximumLength: 4000
+            Accessible.name: "Message to LinkAgent"
+            onAccepted: card.send()
+            Keys.onEscapePressed: { if (text) text = ""; else card.forceActiveFocus() }
+        }
         Rectangle {
+            id: arrow
             anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
             width: 38; height: 38; radius: 19
             color: Style.accent
+            scale: push.pressed ? 0.88 : 1
+            Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+            TapHandler { id: push; onTapped: input.text.trim() ? card.send() : input.forceActiveFocus() }
             Icon { anchors.centerIn: parent; path: "M11 18V4M5 10l6-6 6 6"; color: Style.ink; width: 20; height: 20 }
         }
     }
     HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
     // The apps have clicks of their own.
     Item { anchors { top: parent.top; left: parent.left; right: parent.right; bottom: shelf.top } TapHandler { onTapped: card.opened() } }
-    Item { anchors.fill: foot; TapHandler { onTapped: card.opened() } }
     DropArea {
         id: drop
         anchors.fill: parent

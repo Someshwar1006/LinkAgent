@@ -178,7 +178,9 @@ pub enum Next {
     Job(JobAct, String),
     After(Option<Power>),
     Fetch(String),
-    Watch(String),
+    /// Say when that is done, and then perhaps turn off.
+    Watch(String, Option<Power>),
+    Level(String, u8),
 }
 
 const COPIED: &str = "clipboard sent";
@@ -1007,7 +1009,9 @@ impl Agent {
             Action::Job(what, words) => Next::Job(what, words),
             Action::After(p) => Next::After(p),
             Action::Fetch(url) => Next::Fetch(url),
-            Action::Watch(name) => Next::Watch(name),
+            Action::Watch(name) => Next::Watch(name, None),
+            Action::Once(name, p) => Next::Watch(name, Some(p)),
+            Action::Level(who, n) => Next::Level(who, n),
             Action::Screen => {
                 let name = now.strftime("%Y-%m-%d_%H-%M-%S").to_string();
                 let (name, size, screens) = self.exec.picture(&self.paths.root, &name).await?;
@@ -1084,7 +1088,8 @@ impl Agent {
     /// A file that is wanted here or on the phone.
     async fn look_for(&self, q: &Query, now: &Zoned) -> Result<Outcome, String> {
         let mut l = self.hunt(q).await?;
-        let nothing = format!("I find no {} on the {}.", q.describe(), if q.phone { "phone" } else { "laptop" });
+        // "I find no PDF", not "no latest PDF".
+        let nothing = format!("I find no {} on the {}.", Query { newest: false, biggest: false, phone: false, ..q.clone() }.describe(), if q.phone { "phone" } else { "laptop" });
         // It may be on the other device.
         if l.is_empty() && !q.phone && !self.exec.dry && !self.devices.borrow().list.is_empty() {
             l = self.hunt(&Query { phone: true, ..q.clone() }).await.map_err(|_| nothing.clone())?;
@@ -1280,6 +1285,8 @@ impl Agent {
             | Action::After(_)
             | Action::Fetch(_)
             | Action::Watch(_)
+            | Action::Once(..)
+            | Action::Level(..)
             | Action::Screen => unreachable!("handled in run"),
             Action::Help => Ok(HELP.into()),
             Action::Say(s) => Ok(s),

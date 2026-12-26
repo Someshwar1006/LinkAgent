@@ -16,11 +16,13 @@ One thread sleeps until the local socket, a timer or D-Bus wakes it. Only the lo
 - `pieces.rs`, `steps.rs`: several commands in one message, and running steps one after the other with a report of each.
 - `tools.rs` (in `core/`): the 41 tools of the small AI, each turned into a sentence for the parser. `ear.rs` runs that AI.
 - `hands.rs`: the reading programs that the large AI may use. `hunt.rs` finds files on both devices.
-- `works.rs`, `mcp.rs`: what other programs report about their work, and LinkAgent as tools for AI agents.
+- `works.rs`, `mcp.rs`: what other programs report about their work, builds and scripts that are at work, where Claude Code is
+  (from its logs), and LinkAgent as tools for AI agents.
 - `vitals.rs`: temperatures, fans, memory, and which programs keep the laptop busy.
 - `alerts.rs`: looks at battery, disk and heat every two minutes, and says each trouble once.
 - `chat.rs`: the conversation in `data/chat.jsonl`. `bus.rs` is the widget's way to it, on the user's own session bus.
-- `jobs.rs`: downloads and copies. KDE's list of them comes from the widget; own downloads are run by curl.
+- `jobs.rs`: downloads and copies. KDE's list of them comes from the widget; own downloads are run by curl. Also what
+  somebody waits for: a program by its pidfd, a session of Claude Code by the end of its log.
 - `mirror.rs`: the phone's notifications, its apps in the menu, and scrcpy windows.
 - `exec.rs`: the only code that acts on the laptop. No shell.
 - `reminders.rs`: an append-only event log in `data/`, replayed at start. A reminder stays stored until its notification was accepted by the desktop.

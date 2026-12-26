@@ -28,6 +28,24 @@ Power(: shut down | shutdown the laptop | restart my laptop | reboot | turn off 
 Later(: shut down in 30 minutes | sleep in 1 hour | turn off my laptop at 11 pm | restart in 10 min
 After(Some(|asks "sleep when the download is done|asks "shut down when the download is done: shut down when the download is done | turn off the laptop after the downloads finish | sleep when its done downloading
 After(Some(Restart)|asks "restart when the download is done: restart when the download is done
+Level("phone", 100): ping me when my phone is charged | tell me when the phone is fully charged | remind me when my phone is full | let me know when my phone is done charging | ping me as soon as my phone is at 100%
+Level("laptop", 80): tell me when the laptop reaches 80% | ping me when my laptop is at 80 percent | notify me when the laptop battery hits 80%
+Level("", 100): ping me when its charged | remind me when the battery is full | tell me when it is fully charged
+Level("phone", 20): warn me when my phone battery is low | tell me when my phone is at 20%
+Level("laptop", 10): tell me when my laptop is almost dead
+Work("render"): is the render still going | how long has the render been running
+Job(Cancel, "render"): stop the render | cancel the rendering
+Phone(Reject): hang up | decline | reject the call | decline it | reject | dont pick up | i cant talk right now
+Watch("render"): ping me when the render is done | tell me when the render is done | let me know when the rendering finishes | notify me once my render is finished | when the render is done ping me | after the render finishes let me know | text me when the render is over
+Watch("build"): tell me when the build is done | ping me when the phone app build is finished | once the build is done tell me
+Watch("claude"): ping me when claude is done | tell me when claude finishes | let me know when the agent is done | when claude is finished ping me | notify me when claude code is done
+Watch(""): notify me when its done | tell me when it is done | ping me when it finishes | let me know once everything is done
+Watch("download"): ping me when the download is done | tell me when the downloads finish
+Watch("ffmpeg"): tell me when ffmpeg is done | ping me when ffmpeg finishes
+Once("render", Shutdown): shut down when the render is done | when the render is done shut down | turn off the laptop once the render finishes | when the render is finished then turn off the laptop
+Once("render", Sleep): when the render is done, sleep | sleep after the render is done | go to sleep once the render is over
+Once("claude", Sleep): sleep when claude is done
+Once("build", Restart): restart once the build is done
 After(None): keep it on | dont shut down | cancel the shutdown
 Battery: battery | how much battery | whats my laptop battery | battery level | tell me the battery | is it charging
 PhoneBattery: phone battery | how much battery does my phone have | is my phone charged

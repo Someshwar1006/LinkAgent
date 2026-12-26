@@ -54,7 +54,10 @@ The first build downloads Rust (about 0.9 GB) into `.toolchain/`. Then:
 | `"send trip plan to my phone"` | finds the file in your folders and asks before sending |
 | `"how's my download"`, `"pause the download"` | shows and controls downloads and file copies |
 | `"shut down when the download is done"`, `"keep it on"` | plans it, or forgets it |
-| `"download https://..."`, `"tell me when ffmpeg is done"` | downloads a file, or waits for a program |
+| `"download https://..."` | downloads a file |
+| `"ping me when the render is done"`, `"tell me when claude is done"` | waits for a render, a build, a script, a program or Claude, then pings you |
+| `"sleep when the render is done"` | the same, and then sleeps, restarts or shuts down, with a minute to stop it |
+| `"ping me when my phone is charged"`, `"tell me when the laptop is at 80%"` | waits for the battery |
 | `"show my screen"` | a picture of the screen in the conversation |
 | `"find the camera logs I downloaded last Tuesday"` | finds a file by what you remember of it |
 | `"find the latest pdf on my phone, send it to the laptop and open it"` | does one step after the other and reports each |
@@ -234,7 +237,7 @@ Android then cancels the app's alarms until you open it again.
 - **Go on there:** "continue on my phone" sends the video that plays in the laptop's browser, at the same second, or the address you
   copied. In the app, sharing a link offers "Go on there".
 - **Ping:** `ping "back in 5"` shows the words as a real notification on the other device, also from the terminal with
-  `./linkagent ping "back in 5"`. "ping me when the render is done" works too.
+  `./linkagent ping "back in 5"`. "ping me when the render is done" waits for the end of whatever is at work, also for Claude ("tell me when claude is done").
 - **Copy and paste:** what you copy on the laptop is ready on the phone. The other way takes one tap, because Android lets no app
   read the clipboard in the background.
 - **Texting:** "text mum I'm late" asks, then answers her last message in the same app, or opens WhatsApp on the phone with the

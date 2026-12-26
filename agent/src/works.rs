@@ -2,6 +2,7 @@
 //! done" and "what is Claude doing". All of it is read here and none of it leaves this laptop.
 use linkagent_core::chat::{Phase, Report};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -65,7 +66,6 @@ const BUILDS: &[(&str, &str)] = &[
     ("webpack", "webpack"), ("ffmpeg", "ffmpeg"), ("blender", "blender"), ("makepkg", "makepkg"), ("docker", "docker"), ("pytest", "pytest"), ("rsync", "rsync"), ("hashcat", "hashcat"), ("go", "go"), ("dotnet", "dotnet"),
 ];
 
-/// The name of a script that is some work with an end: it has such a word in it, or the one that was asked about.
 /// Where the script stands in "python -W ignore render.py", or the module after "-m". Not for "-c", where a whole program stands in
 /// place of a name.
 pub fn script_at(args: &[String]) -> Option<usize> {
@@ -81,8 +81,8 @@ pub fn script_at(args: &[String]) -> Option<usize> {
     }
 }
 
-fn script(args: &[String], asked: &str) -> Option<String> {
-    const WORK: [&str; 12] = ["build", "compile", "render", "train", "test", "deploy", "export", "convert", "encode", "backup", "finetune", "benchmark"];
+/// The name of a script or module that runs, and where it stands.
+fn script_of(args: &[String]) -> Option<(String, usize)> {
     let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
     let runs = base(args.first()?);
     if !["bash", "sh", "zsh", "python", "node", "bun", "deno", "perl", "ruby"].contains(&runs.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')) {
@@ -90,46 +90,113 @@ fn script(args: &[String], asked: &str) -> Option<String> {
     }
     let at = script_at(args)?;
     let name = base(&args[at]);
-    let (low, module) = (name.to_lowercase(), args[at - 1] == "-m");
-    let file = module || [".sh", ".py", ".js", ".ts", ".mjs", ".pl", ".rb"].iter().any(|e| low.ends_with(e));
-    (file && name.len() < 60 && low.split(|c: char| !c.is_alphanumeric()).any(|w| WORK.iter().any(|x| w.starts_with(x)) || asked.len() > 3 && w.starts_with(asked))).then_some(name)
+    let low = name.to_lowercase();
+    let file = args[at - 1] == "-m" || [".sh", ".py", ".js", ".ts", ".mjs", ".pl", ".rb"].iter().any(|e| low.ends_with(e));
+    (file && name.len() < 60).then_some((name, at))
 }
 
-/// A command that runs: its name with the word that says what it does, its folder, and for how many seconds.
-fn running(proc: &Path, asked: &str) -> Vec<(String, String, u64)> {
+/// The name of a script that is some work with an end: it has such a word in it, or the one that was asked about.
+fn script(args: &[String], asked: &str) -> Option<String> {
+    const WORK: [&str; 12] = ["build", "compile", "render", "train", "test", "deploy", "export", "convert", "encode", "backup", "finetune", "benchmark"];
+    let (name, _) = script_of(args)?;
+    let low = name.to_lowercase();
+    (low.split(|c: char| !c.is_alphanumeric()).any(|w| WORK.iter().any(|x| w.starts_with(x)) || asked.len() > 3 && w.starts_with(asked))).then_some(name)
+}
+
+/// A program of the user's that runs.
+struct Proc {
+    args: Vec<String>,
+    parent: u32,
+    dir: String,
+    /// For how long it runs, and how long it has worked, in seconds.
+    age: f64,
+    cpu: f64,
+}
+
+fn procs(proc: &Path) -> HashMap<u32, Proc> {
+    use std::os::unix::fs::MetadataExt;
     let up: f64 = std::fs::read_to_string(proc.join("uptime")).ok().and_then(|s| s.split(' ').next()?.parse().ok()).unwrap_or(0.0);
-    let me = format!("Uid:\t{}\t", unsafe { libc::getuid() });
-    let mut l: Vec<(String, String, u64)> = Vec::new();
-    for p in std::fs::read_dir(proc).into_iter().flatten().flatten().map(|d| d.path()) {
-        if !p.file_name().is_some_and(|n| n.to_string_lossy().bytes().all(|b| b.is_ascii_digit())) {
-            continue;
+    // SAFETY: it only reads a number of this process.
+    let me = unsafe { libc::getuid() };
+    let one = |p: PathBuf| {
+        let pid: u32 = p.file_name()?.to_str()?.parse().ok()?;
+        if p.metadata().ok()?.uid() != me {
+            return None;
         }
-        let Ok(all) = std::fs::read(p.join("cmdline")) else { continue };
-        let args: Vec<String> = all.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-        let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
-        // Scripts are run by another program: "node /usr/bin/npm run build".
-        let known = args.iter().take(2).enumerate().find_map(|(i, a)| BUILDS.iter().find(|b| b.0 == base(a)).map(|b| (i, b.1.to_string())));
-        // Gradle is a Java program, and "tools/build-app.sh" or "python render.py" say by their names what they are for.
-        let known = known.or_else(|| args.iter().position(|a| a.starts_with("org.gradle.launcher.GradleMain") || a.starts_with("org.gradle.wrapper")).map(|i| (i, "gradle".into())));
-        let Some((i, name)) = known.or_else(|| script(&args, asked).map(|n| (args.len(), n))) else { continue };
-        if !std::fs::read_to_string(p.join("status")).is_ok_and(|s| s.contains(&me)) {
-            continue;
-        }
-        let what = args.iter().skip(i + 1).find(|a| !a.starts_with(['-', '+']) && a.len() < 24 && !a.contains('/')).cloned().unwrap_or_default();
+        let args: Vec<String> = std::fs::read(p.join("cmdline")).ok()?.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        let stat = std::fs::read_to_string(p.join("stat")).ok()?;
+        let l: Vec<f64> = stat.rsplit(')').next()?.split_whitespace().skip(1).map(|n| n.parse().unwrap_or(0.0)).collect();
         let dir = std::fs::read_link(p.join("cwd")).ok().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
-        let stat = std::fs::read_to_string(p.join("stat")).unwrap_or_default();
-        let start: f64 = stat.rsplit(')').next().and_then(|s| s.split_whitespace().nth(19)?.parse().ok()).unwrap_or(0.0);
-        let secs = (up - start / 100.0).max(0.0) as u64;
-        let name = if what.is_empty() { name } else { format!("{name} {what}") };
+        let at = |i: usize| l.get(i).copied().unwrap_or(0.0);
+        Some((pid, Proc { args, parent: at(0) as u32, dir, age: (up - at(18) / 100.0).max(0.0), cpu: (at(10) + at(11)) / 100.0 }))
+    };
+    std::fs::read_dir(proc).into_iter().flatten().flatten().filter_map(|d| one(d.path())).collect()
+}
+
+/// The first word after the name that says what it does: "npm run", "factory stock".
+fn verb(args: &[String], at: usize) -> Option<&String> {
+    args.iter().skip(at + 1).find(|a| !a.starts_with(['-', '+']) && a.len() < 24 && !a.contains('/'))
+}
+
+/// A command that runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    /// Its name with the word that says what it does.
+    pub name: String,
+    pub pid: u32,
+    /// The part of it that is at work right now.
+    step: String,
+    dir: String,
+    secs: u64,
+    /// One of the well-known ones, which mostly build something.
+    known: bool,
+}
+
+/// What runs and has an end, the newest first.
+fn running(proc: &Path, asked: &str) -> Vec<Run> {
+    let all = procs(proc);
+    let mut l: Vec<Run> = Vec::new();
+    let mut add = |r: Run| {
         // Many start copies of themselves. The one that runs longest is the one somebody started.
-        match l.iter_mut().find(|x| x.0 == name && x.1 == dir) {
-            Some(x) => x.2 = x.2.max(secs),
-            None => l.push((name, dir, secs)),
+        match l.iter_mut().find(|x| x.name == r.name && x.dir == r.dir) {
+            Some(x) if x.secs >= r.secs => {}
+            Some(x) => *x = r,
+            None => l.push(r),
         }
+    };
+    let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
+    let named = |name: String, args: &[String], at: usize| verb(args, at).map_or(name.clone(), |w| format!("{name} {w}"));
+    for (pid, p) in &all {
+        // Scripts are run by another program: "node /usr/bin/npm run build".
+        let known = p.args.iter().take(2).enumerate().find_map(|(i, a)| BUILDS.iter().find(|b| b.0 == base(a)).map(|b| (i, b.1.to_string())));
+        // Gradle is a Java program, and "tools/build-app.sh" or "python render.py" say by their names what they are for.
+        let known = known.or_else(|| p.args.iter().position(|a| a.starts_with("org.gradle.launcher.GradleMain") || a.starts_with("org.gradle.wrapper")).map(|i| (i, "gradle".into())));
+        let tool = known.is_some();
+        if let Some((i, name)) = known.or_else(|| script(&p.args, asked).map(|n| (p.args.len(), n))) {
+            add(Run { name: named(name, &p.args, i), pid: *pid, step: String::new(), dir: p.dir.clone(), secs: p.age as u64, known: tool });
+            continue;
+        }
+        // Any other script that has been hard at work for a while. It goes by the name of the one that started it.
+        let Some((step, _)) = script_of(&p.args).filter(|_| p.age > 60.0 && p.cpu > p.age * 0.1) else { continue };
+        let (mut top, mut id, mut deep) = (p, *pid, 0);
+        while let Some(up) = all.get(&top.parent).filter(|u| deep < 6 && script_of(&u.args).is_some()) {
+            (id, top, deep) = (top.parent, up, deep + 1);
+        }
+        let Some((name, at)) = script_of(&top.args) else { continue };
+        add(Run { name: named(name, &top.args, at), pid: id, step: if deep > 0 { step } else { String::new() }, dir: top.dir.clone(), secs: top.age as u64, known: false });
     }
-    l.sort_by_key(|x| x.2);
+    l.sort_by_key(|x| x.secs);
     l.truncate(5);
     l
+}
+
+/// What somebody means who waits for "the render", "the build" or just "it": what has that word in its name, else the
+/// likeliest of what runs.
+pub fn find(proc: &Path, asked: &str) -> Option<Run> {
+    const ANY: [&str; 16] = ["", "render", "rendering", "build", "compile", "compiling", "compilation", "test", "script", "job", "task", "process", "project", "training", "encoding", "work"];
+    let named = |r: &Run| !asked.is_empty() && r.name.to_lowercase().contains(asked);
+    let builds = ["build", "compil", "test"].iter().any(|w| asked.starts_with(w));
+    running(proc, asked).into_iter().filter(|r| named(r) || ANY.contains(&asked)).max_by_key(|r| (named(r), r.known == builds, r.secs))
 }
 
 /// Where a session of Claude Code is: its folder, when it last wrote, and what it said last.
@@ -151,18 +218,21 @@ fn session(p: &Path) -> Option<Session> {
     let mut b = Vec::new();
     f.take(400_000).read_to_end(&mut b).ok()?;
     let text = String::from_utf8_lossy(&b);
-    let (mut folder, mut said, mut over) = (String::new(), String::new(), false);
+    let (mut folder, mut said, mut over, mut asked) = (String::new(), String::new(), false, false);
     for v in text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         if v["isSidechain"] == true {
             continue;
         }
+        // Something was said to it since, and it has not answered yet.
+        let c = &v["message"]["content"];
+        asked |= said.is_empty() && v["type"] == "user" && v["isMeta"] != true && (c.is_string() || c.as_array().is_some_and(|l| l.iter().any(|x| x["type"] == "text")));
         if folder.is_empty() {
             folder = v["cwd"].as_str().map(|d| d.rsplit('/').next().unwrap_or(d).to_string()).unwrap_or_default();
         }
         if said.is_empty() && v["type"] == "assistant" {
             let words = v["message"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join(" ");
             if !words.trim().is_empty() {
-                over = v["message"]["stop_reason"] == "end_turn";
+                over = v["message"]["stop_reason"] == "end_turn" && !asked;
                 said = cut(&words.replace(['*', '`', '#'], ""), 260);
             }
         }
@@ -173,8 +243,8 @@ fn session(p: &Path) -> Option<Session> {
     (!said.is_empty()).then_some(Session { folder, at: m.mtime(), said, over })
 }
 
-/// The sessions of the last twelve hours, the newest first.
-fn sessions(home: &Path, now: i64) -> Vec<Session> {
+/// The logs of the last twelve hours, the newest first.
+fn logs(home: &Path, now: i64) -> Vec<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let mut l: Vec<(i64, PathBuf)> = Vec::new();
     for d in std::fs::read_dir(home.join(".claude/projects")).into_iter().flatten().flatten() {
@@ -187,7 +257,26 @@ fn sessions(home: &Path, now: i64) -> Vec<Session> {
     }
     l.retain(|(at, _)| now - at < 12 * 3600);
     l.sort();
-    l.iter().rev().take(4).filter_map(|(_, p)| session(p)).collect()
+    l.into_iter().rev().take(4).map(|x| x.1).collect()
+}
+
+fn sessions(home: &Path, now: i64) -> Vec<Session> {
+    logs(home, now).iter().filter_map(|p| session(p)).collect()
+}
+
+fn title(s: &Session) -> String {
+    format!("Claude in {}", if s.folder.is_empty() { "a chat" } else { &s.folder })
+}
+
+/// The sessions of Claude Code that are at work: where they write, and what to call them.
+pub fn at_work(home: &Path, now: i64) -> Vec<(PathBuf, String)> {
+    let l = logs(home, now).into_iter().filter_map(|p| session(&p).map(|s| (p, s)));
+    l.filter(|(_, s)| !s.over && now - s.at < 600).map(|(p, s)| (p, title(&s))).collect()
+}
+
+/// What it said last, once it has answered.
+pub fn answered(log: &Path) -> Option<String> {
+    session(log).filter(|s| s.over).map(|s| s.said)
 }
 
 /// The answer to a question about work. `what` is "claude", "build" and so on.
@@ -195,9 +284,10 @@ pub fn say(reports: &Works, what: &str, home: &Path, now: i64) -> String {
     let agent = what == "claude" || what == "agent";
     let mut out: Vec<String> = reports.0.iter().take(6).map(|r| format!("\u{2022} {}", line(r, now))).collect();
     let runs = running(Path::new("/proc"), what);
-    for (name, dir, secs) in &runs {
-        let dir = if dir.is_empty() { String::new() } else { format!(" in {dir}") };
-        out.push(format!("\u{2022} {name}{dir}, for {} now", crate::care::long(*secs as i64)));
+    for r in &runs {
+        let dir = if r.dir.is_empty() { String::new() } else { format!(" in {}", r.dir) };
+        let step = if r.step.is_empty() { String::new() } else { format!(". It is at {}", r.step) };
+        out.push(format!("\u{2022} {}{dir}, for {} now{step}", r.name, crate::care::long(r.secs as i64)));
     }
     if !agent && !runs.is_empty() {
         out.insert(reports.0.len().min(6), "Still running:".into());
@@ -208,7 +298,7 @@ pub fn say(reports: &Works, what: &str, home: &Path, now: i64) -> String {
     if agent || runs.is_empty() {
         for s in sessions(home, now).into_iter().take(if agent { 4 } else { 1 }) {
             let how = if now - s.at < 90 && !s.over { "is at work".into() } else if s.over { format!("finished its answer {}", ago(now - s.at)) } else { format!("last did something {}", ago(now - s.at)) };
-            out.push(format!("\u{2022} Claude in {} {how}. It said: \u{201c}{}\u{201d}", if s.folder.is_empty() { "a chat" } else { &s.folder }, s.said));
+            out.push(format!("\u{2022} {} {how}. It said: \u{201c}{}\u{201d}", title(&s), s.said));
         }
     }
     if out.is_empty() { "No agent is at work, and none has reported anything.".into() } else { out.join("\n") }
@@ -228,6 +318,31 @@ mod tests {
         assert_eq!(s("python -W ignore /x/films/render.py", "render").as_deref(), Some("render.py"));
         assert_eq!(s("python3 /x/voice/dubbing.py", "dubbing").as_deref(), Some("dubbing.py"));
         assert!(s("bash -c build_it", "build").is_none() && s("/usr/bin/chrome build.sh", "build").is_none() && s("bash", "").is_none() && s("zsh -l", "").is_none());
+    }
+
+    #[test]
+    fn work_that_runs() {
+        let d = std::env::temp_dir().join(format!("la-procs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let one = |pid: u32, parent: u32, line: &str, cpu: u32, start: u32| {
+            let p = d.join(pid.to_string());
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("cmdline"), line.replace(' ', "\0")).unwrap();
+            std::fs::write(p.join("stat"), format!("{pid} (a b) S {parent} 1 1 0 -1 4 0 0 0 0 {cpu} 0 0 0 20 0 1 0 {start} 0 0")).unwrap();
+            std::os::unix::fs::symlink("/home/a/Films", p.join("cwd")).unwrap();
+        };
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("uptime"), "10000.0 1.0").unwrap();
+        // A pipeline that sleeps while its step works, a server that does next to nothing, and one that is asked for by name.
+        one(10, 1, "env/bin/python -W ignore -m factory stock run", 100, 100_000);
+        one(11, 10, "env/bin/python factory/voice/pick.py --all", 50_000, 900_000);
+        one(12, 1, "python -m films.ui", 100, 100_000);
+        one(13, 1, "/usr/bin/cargo build --release", 10, 998_000);
+        let l: Vec<(String, u32, String, u64)> = running(&d, "render").into_iter().map(|r| (r.name, r.pid, r.step, r.secs)).collect();
+        assert_eq!(l, [("cargo build".to_string(), 13, String::new(), 20), ("factory stock".into(), 10, "pick.py".into(), 9000)]);
+        let find = |w: &str| find(&d, w).map(|r| r.pid);
+        assert_eq!(["render", "build", "", "films", "factory", "blender"].map(find), [Some(10), Some(13), Some(10), Some(12), Some(10), None]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -251,7 +366,7 @@ mod tests {
         let l = [
             r#"cut off {"#,
             r#"{"type":"assistant","cwd":"/home/a/Website","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"The **site** is ready."}]}}"#,
-            r#"{"type":"user","cwd":"/home/a/Website","message":{"content":"thanks"}}"#,
+            r#"{"type":"user","isMeta":true,"cwd":"/home/a/Website","message":{"content":"a note"}}"#,
         ];
         std::fs::write(p.join("s.jsonl"), l.join("\n")).unwrap();
         let now = jiff::Timestamp::now().as_second();
@@ -259,6 +374,11 @@ mod tests {
         assert_eq!((s[0].folder.as_str(), s[0].said.as_str(), s[0].over), ("Website", "The site is ready.", true));
         let said = say(&Works::default(), "claude", &d, now);
         assert!(said.contains("Claude in Website finished its answer just now. It said: \u{201c}The site is ready.\u{201d}"), "{said}");
+        assert!(at_work(&d, now).is_empty() && answered(&p.join("s.jsonl")).is_some());
+        let more = r#"{"type":"user","cwd":"/home/a/Website","message":{"content":[{"type":"text","text":"and now the blog"}]}}"#;
+        std::fs::write(p.join("s.jsonl"), format!("{}\n{more}", l.join("\n"))).unwrap();
+        assert_eq!(at_work(&d, now).iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Claude in Website"]);
+        assert!(answered(&p.join("s.jsonl")).is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

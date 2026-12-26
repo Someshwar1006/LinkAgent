@@ -259,6 +259,14 @@ struct Shown {
 /// The first app that knows how to call, to use WhatsApp and to share.
 const NEW: u32 = 25;
 
+fn turns(p: Power) -> &'static str {
+    match p {
+        Power::Sleep => "It goes to sleep",
+        Power::Restart => "It restarts",
+        _ => "It shuts down",
+    }
+}
+
 /// Ends a ringing sound. It puts the volume back when it is asked to end.
 fn silence(child: Option<tokio::process::Child>) {
     let Some(mut c) = child else { return };
@@ -522,6 +530,8 @@ struct Phones {
     /// A game runs.
     gaming: Option<bool>,
     plugged: Option<bool>,
+    /// Batteries somebody waits for: the phone's or the laptop's, at how many percent, and whether it has to rise to that.
+    levels: Vec<(bool, u8, Option<bool>)>,
     /// The app for phones that is ready here.
     app: u64,
     care: Care,
@@ -1019,6 +1029,57 @@ impl Phones {
         let p = crate::care::Power { plugged, percent, left, net: self.spot.net.up, drive_gone: self.away };
         self.plugged = Some(plugged);
         self.todo.extend(self.care.power(p, Zoned::now().timestamp().as_second()));
+        self.reached(false, percent, plugged);
+    }
+
+    /// The battery that charges, or the one that was named: whether it is the phone's, its level, and whether it charges.
+    fn cell(&self, who: &str) -> Option<(bool, Option<u8>, bool)> {
+        let phone = self.agent.devices.borrow().list.iter().find_map(|d| self.heard.get(&d.id).map(|h| (h.phone.battery, h.phone.charging)));
+        let laptop = crate::desktop::charge(std::path::Path::new("/sys/class/power_supply")).filter(|_| !self.agent.exec.dry);
+        let phone = phone.map(|(n, on)| (true, n, on));
+        let laptop = laptop.map(|(n, on)| (false, Some(n), on));
+        let busy = |x: &(bool, Option<u8>, bool)| x.2 && x.1.is_none_or(|n| n < 100);
+        match who {
+            "phone" => phone.or(Some((true, None, false))),
+            "laptop" => laptop,
+            _ => phone.filter(busy).or(laptop.filter(busy)).or(laptop.filter(|x| !x.2)).or(phone).or(laptop),
+        }
+    }
+
+    fn wait_level(&mut self, who: &str, n: u8) -> Result<String, String> {
+        let (phone, now, charging) = self.cell(who).ok_or("I cannot see a battery in this laptop.")?;
+        let name = if phone { "your phone" } else { "the laptop" };
+        if now.is_some_and(|x| x == n || n == 100 && x >= 99 && !charging) {
+            return Err(format!("{} is at {}% already.", if phone { "Your phone" } else { "The laptop" }, now.unwrap_or(n)));
+        }
+        self.levels.retain(|l| l.0 != phone || l.1 != n);
+        self.levels.push((phone, n, now.map(|x| x < n)));
+        let what = if n == 100 { "full".into() } else { format!("at {n}%") };
+        let note = match now {
+            Some(x) if x < n && !charging => format!(" It is at {x}% and not charging right now."),
+            Some(x) => format!(" It is at {x}%."),
+            None => String::new(),
+        };
+        Ok(format!("I will tell you when {name} is {what}.{note}"))
+    }
+
+    /// A battery is at so many percent now. Tells whoever waits for that.
+    fn reached(&mut self, phone: bool, now: u8, charging: bool) {
+        let mut hit = Vec::new();
+        self.levels.retain_mut(|l| {
+            if l.0 != phone {
+                return true;
+            }
+            let up = *l.2.get_or_insert(now < l.1);
+            let there = if up { now >= l.1 } else { now <= l.1 };
+            hit.extend(there.then_some(up));
+            !there
+        });
+        for up in hit {
+            let who = if phone { "Your phone" } else { "The laptop" };
+            let then = if up && charging { " You can unplug it." } else if !up && !charging { " It is not charging." } else { "" };
+            self.todo.push(Deed::Ping(format!("{who} is at {now}%.{then}")));
+        }
     }
 
     async fn deed(&mut self, d: Deed) {
@@ -1028,6 +1089,10 @@ impl Phones {
                 self.announce(&text, State::Done, None, b.iter().map(|(l, s)| button(l, s)).collect());
                 let r = self.agent.exec.notify("LinkAgent", &text, &[], false).await;
                 r.map(|_| ())
+            }
+            Deed::Ping(text) => {
+                self.alert(&text, State::Done, Vec::new());
+                self.agent.exec.notify("LinkAgent", &text, &[], false).await.map(|_| ())
             }
             Deed::Show(title, text) => self.agent.exec.notify(&title, &text, &[], false).await.map(|_| ()),
             Deed::Dim => match self.laptop.brightness {
@@ -1944,6 +2009,10 @@ impl Phones {
                 };
                 let r = match l.as_slice() {
                     [] if words.is_empty() => Err("Nothing is running that I could do that to.".to_string()),
+                    [] if words == "render" => Err(match crate::works::find(std::path::Path::new("/proc"), "render") {
+                        Some(r) => format!("I only stop downloads and copies. \"{}\" is running, but only you can end that.", r.name),
+                        None => "No render is running that I know of.".into(),
+                    }),
                     [] => Err(format!("No download matches \"{words}\".")),
                     l => {
                         let mut r = Ok(());
@@ -1966,9 +2035,18 @@ impl Phones {
                 set(&mut a, Ok(r.into()));
             }
             Next::After(Some(p)) => {
-                let what = if p == Power::Sleep { "It goes to sleep" } else { "It shuts down" };
-                let r = match self.jobs.list().iter().filter(|j| j.active()).count() {
-                    0 => Err("Nothing is downloading right now, so there is nothing to wait for.".into()),
+                let what = turns(p);
+                let n = self.jobs.list().iter().filter(|j| j.active()).count();
+                // No download, but perhaps a render or a build.
+                let other = if n == 0 { self.wait_for("", Some(p)).ok() } else { None };
+                let r = match n {
+                    0 => match other {
+                        Some(said) => {
+                            a.buttons = vec![button("Undo", "keep it on")];
+                            Ok(said)
+                        }
+                        None => Err("Nothing is downloading right now, so there is nothing to wait for.".into()),
+                    },
                     n => {
                         self.jobs.after = Some(p);
                         self.jobs_rev = self.chat.touch();
@@ -1986,10 +2064,16 @@ impl Phones {
                 });
                 return None;
             }
-            Next::Watch(name) => {
-                let r = self.jobs.watch(&name);
-                self.jobs_rev = self.chat.touch();
-                set(&mut a, r.map(|j| format!("I will tell you when {} is done.", j.name)));
+            Next::Level(who, n) => {
+                let r = self.wait_level(&who, n);
+                set(&mut a, r);
+            }
+            Next::Watch(name, p) => {
+                let r = self.wait_for(&name, p);
+                if r.is_ok() && p.is_some() {
+                    a.buttons = vec![button("Undo", "keep it on")];
+                }
+                set(&mut a, r);
             }
         }
         Some((w, a))
@@ -2157,6 +2241,31 @@ impl Phones {
         Ok(())
     }
 
+    /// Waits for a download, a render, a build, a program or Claude, and says so. Then the laptop may turn itself off.
+    fn wait_for(&mut self, name: &str, then: Option<Power>) -> Result<String, String> {
+        let names = |l: &[linkagent_core::chat::Job]| l.iter().map(|j| j.name.clone()).collect::<Vec<_>>().join(" and ");
+        let busy: Vec<_> = self.jobs.list().into_iter().filter(|j| j.active() && j.by != "Program" && j.by != "Claude").collect();
+        let l = match name {
+            "download" if busy.is_empty() => return Err("Nothing is downloading right now, so there is nothing to wait for.".into()),
+            "download" => busy,
+            // "when it's done": the download, if there is one.
+            "" if !busy.is_empty() => busy,
+            _ => {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                self.jobs.watch(name, &home, Zoned::now().timestamp().as_second())?
+            }
+        };
+        self.jobs_rev = self.chat.touch();
+        let are = if l.len() == 1 { "is" } else { "are" };
+        Ok(match then {
+            Some(p) => {
+                self.jobs.after = Some(p);
+                format!("Okay. {} once {} {are} done.", turns(p), names(&l))
+            }
+            None => format!("I will tell you when {} {are} done.", names(&l)),
+        })
+    }
+
     /// Tells about finished jobs, and turns the laptop off after the last one if that was asked for.
     async fn events(&mut self, l: Vec<Event>) {
         for e in &l {
@@ -2175,7 +2284,7 @@ impl Phones {
                 buttons.push(button("Try again", &format!("resume the download {}", j.name)));
             }
             self.alert(&text, state, buttons);
-            if j.by == "LinkAgent" || j.by == "Program" {
+            if matches!(j.by.as_str(), "LinkAgent" | "Program" | "Claude") {
                 // KDE tells about its own.
                 if let Err(e) = self.agent.exec.notify(&text, &j.note, &[], false).await {
                     eprintln!("{e}");
@@ -2191,7 +2300,11 @@ impl Phones {
             return self.announce("The laptop stays on, because that did not finish.", State::Failed, None, Vec::new());
         }
         self.going = Some((tokio::time::Instant::now() + COUNTDOWN, p));
-        let what = if p == Power::Sleep { "going to sleep" } else { "shutting down" };
+        let what = match p {
+            Power::Sleep => "going to sleep",
+            Power::Restart => "restarting",
+            _ => "shutting down",
+        };
         self.announce(
             &format!("Everything is done. I am {what} in one minute."),
             State::Done,
@@ -2645,6 +2758,7 @@ impl Phones {
                 return;
             }
             ToLaptop::Chat { id, since, wait, calm, phone, .. } => {
+                let mut level = None;
                 if let (Ok(p), Some(h)) = (from, self.heard.get_mut(&d.id)) {
                     if let (std::net::IpAddr::V4(ip), Some(door)) = (p.ip, phone.door) {
                         self.doors.heard(&d.id, ip, door);
@@ -2652,10 +2766,14 @@ impl Phones {
                     self.agent.clock.set(phone.alarm);
                     if h.phone != phone {
                         self.todo.extend(self.care.phone(&d.id, &d.name, phone.battery, phone.charging));
+                        level = phone.battery.map(|n| (n, phone.charging));
                         h.phone = phone;
                         // The widget shows it.
                         self.chat.touch();
                     }
+                }
+                if let Some((n, charging)) = level {
+                    self.reached(true, n, charging);
                 }
                 match back(id.clone()) {
                     // The next turn of the loop answers if there is news already.
@@ -3054,6 +3172,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         senses: Senses::default(),
         gaming: None,
         plugged: None,
+        levels: Vec::new(),
         app: crate::files::app(&agent.paths.root),
         care,
         todo: Vec::new(),

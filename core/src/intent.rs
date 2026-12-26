@@ -93,8 +93,12 @@ pub enum Action {
     After(Option<Power>),
     /// Download this address.
     Fetch(String),
-    /// Say when this program ends.
+    /// Say when this is done: a program, "render", "build", "claude", or empty for whatever runs.
     Watch(String),
+    /// The same, and then turn the laptop off or let it sleep.
+    Once(String, Power),
+    /// Say when the battery of the phone or the laptop is at so many percent. Empty for the one that is charging.
+    Level(String, u8),
     /// Show a picture of the screen in the conversation.
     Screen,
     Help,
@@ -220,6 +224,7 @@ impl Action {
                 | Running
                 | Jobs
                 | Watch(_)
+                | Level(..)
                 | Screen
                 | Help
                 | Say(_)
@@ -272,7 +277,7 @@ impl Action {
             BrightnessGet | BrightnessSet(_) | BrightnessStep(_) => "Setting the brightness",
             Media(_) | Program(_, Knob::Media(_)) => "Asking the music player",
             Program(..) => "Setting its volume",
-            Battery => "Looking at the battery",
+            Battery | Level(..) => "Looking at the battery",
             Disk => "Looking at the disk",
             Running => "Looking at running programs",
             Screenshot | Screen => "Taking a picture of the screen",
@@ -285,6 +290,7 @@ impl Action {
             Tune(_) => "Calling the phone over Bluetooth",
             Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
+            Watch(_) | Once(..) => "Looking at what is running",
             Fetch(_) => "Starting the download",
             Web(_) => "Opening the page",
             Net(_) => "Looking at the network",
@@ -434,6 +440,7 @@ pub(crate) fn strict(input: &str, now: &Zoned) -> Intent {
     match t.as_slice() {
         [] => Intent::Unknown,
         t if crate::looks::handoff(t) => Intent::Do(Action::Handoff),
+        t if let Some((who, n)) = crate::asks::level(t, input.contains('%')) => Intent::Do(Action::Level(who, n)),
         ["remind", "me", ..] => remind(&raw[2..], &t[2..], now),
         // "ping me at 6 to call mum": a time is what makes it a reminder.
         ["ping", "me", "in" | "at" | "tomorrow" | "tonight" | "every" | "on", ..] if !raw[2].starts_with('"') && timeparse::parse(&t[2..], now, true).is_some_and(|r| r.is_ok()) => remind(&raw[2..], &t[2..], now),
@@ -552,6 +559,27 @@ fn corrected<'a>(t: &[&'a str]) -> Option<Vec<&'a str>> {
     changed.then_some(out)
 }
 
+/// What is waited for in "the phone app build is done" or "claude finishes". Empty for "it" and "everything".
+fn waited(l: &[&str], ends: impl Fn(&str) -> bool) -> Option<String> {
+    let filler = |w: &str| matches!(w, "they" | "they're" | "theyre" | "it's" | "its" | "everything" | "has" | "have" | "gets" | "got" | "been" | "completely" | "fully" | "finally" | "with" | "its'");
+    let name: Vec<&str> = l.iter().copied().filter(|w| !ends(w) && !filler(w)).collect();
+    if !l.iter().any(|w| ends(w)) {
+        // "sleep after the downloads"
+        return matches!(name[..], ["download" | "downloads"]).then(|| "download".into());
+    }
+    let has = |k: &[&str]| name.iter().any(|w| k.contains(w));
+    if has(crate::asks::AGENT) {
+        return Some("claude".into());
+    }
+    if has(&["download", "downloads", "downloading", "copy", "copying"]) {
+        return Some("download".into());
+    }
+    if let Some(w) = name.iter().find(|w| crate::asks::BUILD.contains(w)) {
+        return Some(if *w == "rendering" { "render".into() } else { w.trim_end_matches('s').into() });
+    }
+    (name.len() < 2).then(|| name.first().map_or_else(String::new, |w| w.to_string()))
+}
+
 /// Downloads and other jobs that take a while.
 fn jobs(t: &[&str]) -> Option<Action> {
     // "cancel the reminder to check the download"
@@ -581,31 +609,34 @@ fn jobs(t: &[&str]) -> Option<Action> {
     };
     let more = t.len() > 1;
     let t: Vec<&str> = t.iter().copied().filter(|w| !small(w)).collect();
-    let rest = |l: &[&str]| l.iter().copied().filter(|w| !job(w)).collect::<Vec<_>>().join(" ");
+    let told = |l: &[&str]| matches!(l, ["tell" | "notify" | "ping" | "alert" | "text" | "message" | "buzz" | "inform", "me"] | ["ping" | "notify"] | ["let", "me", "know"] | ["give", "me", "ping"] | ["send", "me", "ping" | "message" | "notification"]);
+    let power = |l: &[&str]| match l {
+        ["shutdown"] | ["shut", "down"] | ["turn" | "switch" | "power", "off"] => Some(Power::Shutdown),
+        ["sleep" | "suspend"] | ["go", "sleep"] => Some(Power::Sleep),
+        ["restart" | "reboot"] => Some(Power::Restart),
+        _ => None,
+    };
+    // "sleep once the render is done", "after claude finishes ping me". The downloads tell by themselves.
+    let then = |order: &[&str], name: String| match power(order) {
+        Some(p) if name == "download" || name.is_empty() => Some(Action::After(Some(p))),
+        Some(p) => Some(Action::Once(name, p)),
+        None => told(order).then_some(Action::Watch(name)),
+    };
+    // "stop the render" is not about the downloads.
+    let rest = |l: &[&str]| match l.iter().copied().filter(|w| !job(w)).collect::<Vec<_>>().join(" ") {
+        r if r.is_empty() && l.iter().any(|w| matches!(*w, "render" | "rendering")) => "render".into(),
+        r => r,
+    };
     // "shut down when it's done", "sleep after the downloads"
     if let Some(i) = t.iter().position(|w| matches!(*w, "when" | "once" | "after")) {
-        let ends = |w: &str| matches!(w, "done" | "finished" | "finishes" | "complete" | "completed" | "over" | "ready" | "ends");
-        let filler = |w: &str| matches!(w, "they" | "they're" | "theyre" | "it's" | "its" | "everything" | "has" | "have");
+        let ends = |w: &str| matches!(w, "done" | "finished" | "finishes" | "finish" | "complete" | "completed" | "completes" | "over" | "ready" | "ends" | "end" | "through");
         let tail = &t[i + 1..];
-        if !tail.is_empty() && tail.iter().all(|w| ends(w) || job(w) || filler(w)) {
-            match &t[..i] {
-                ["shutdown"] | ["shut", "down"] | ["turn" | "switch" | "power", "off"] => {
-                    return Some(Action::After(Some(Power::Shutdown)))
-                }
-                ["sleep" | "suspend"] | ["go", "sleep"] => return Some(Action::After(Some(Power::Sleep))),
-                ["restart" | "reboot"] => return Some(Action::After(Some(Power::Restart))),
-                _ => {}
-            }
+        if i > 0 {
+            return then(&t[..i], waited(tail, ends)?);
         }
-        if let ["tell" | "notify" | "ping", "me"] | ["ping"] | ["let", "me", "know"] = &t[..i] {
-            let name: Vec<&str> = tail.iter().copied().filter(|w| !ends(w) && !filler(w)).collect();
-            if name.len() == 1 && !job(name[0]) && tail.len() > 1 {
-                return Some(Action::Watch(name[0].into()));
-            }
-            // Every job says so by itself.
-            return tail.iter().any(|w| job(w)).then_some(Action::Jobs);
-        }
-        return None;
+        let cut = tail.iter().rposition(|w| ends(w))? + 1;
+        let order = tail[cut..].strip_prefix(&["then"]).unwrap_or(&tail[cut..]);
+        return then(order, waited(&tail[..cut], ends)?);
     }
     match t.as_slice() {
         ["don't" | "dont", "shut", "down"]
@@ -623,7 +654,7 @@ fn jobs(t: &[&str]) -> Option<Action> {
         {
             return Some(Action::Jobs);
         }
-        ["how", "long" | "much" | "far", rest @ ..] if rest.iter().any(|w| job(w)) => return Some(Action::Jobs),
+        ["how", "long" | "much" | "far", rest @ ..] if rest.iter().any(|w| job(w)) && !rest.iter().any(|w| matches!(*w, "render" | "rendering")) => return Some(Action::Jobs),
         _ => {}
     }
     let has = t.iter().any(|w| job(w));

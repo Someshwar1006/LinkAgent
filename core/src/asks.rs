@@ -100,6 +100,37 @@ fn glass(t: &[&str]) -> Option<Action> {
     })
 }
 
+/// "ping me when my phone is charged", "tell me when the laptop reaches 80%": which one, empty for the one that charges, and at
+/// how many percent. `sign`: there is a "%" in it.
+pub(crate) fn level(t: &[&str], sign: bool) -> Option<(String, u8)> {
+    const TELL: &[&str] = &["tell", "ping", "notify", "alert", "text", "let", "know", "remind", "warn", "inform", "message", "buzz", "give", "send", "ring", "as", "soon", "ding"];
+    const POWER: &[&str] = &["battery", "batteries", "charged", "charging", "charge", "percent", "low", "empty", "dead", "dying", "full"];
+    const REST: &[&str] = &["phone", "mobile", "note", "laptop", "laptop's", "phone's", "pc", "computer", "its", "it's", "fully", "completely", "done", "gets", "get", "hits", "reaches", "reached", "goes", "drops", "falls", "below", "under", "above", "over", "almost", "nearly", "been", "has", "finished", "finishes", "stops", "down", "up", "left", "than", "less", "more", "about", "until", "level"];
+    let at = t.iter().position(|w| matches!(*w, "when" | "once" | "if" | "as"))?;
+    let l = t[at + 1..].iter().copied().skip_while(|w| matches!(*w, "soon" | "as")).collect::<Vec<_>>();
+    if at == 0 || !any(&t[..at], TELL) || !only(&t[..at], &[TELL, SMALL]) {
+        return None;
+    }
+    let number = |w: &str| w.trim_end_matches(['%', '.']).parse::<u8>().ok().filter(|n| (1..=100).contains(n));
+    let n = l.iter().find_map(|w| number(w));
+    let words: Vec<&str> = l.iter().copied().filter(|w| number(w).is_none()).collect();
+    let phone = any(&words, &["phone", "mobile", "phone's", "note"]);
+    let laptop = any(&words, &["laptop", "pc", "computer", "laptop's"]);
+    if phone && laptop || !(sign && n.is_some() || any(&words, POWER)) || !only(&words, &[POWER, REST, SMALL]) {
+        return None;
+    }
+    let n = n.or_else(|| {
+        if any(&words, &["full", "charged"]) || any(&words, &["charging", "charge"]) && any(&words, &["done", "finished", "finishes", "stops"]) {
+            Some(100)
+        } else if any(&words, &["empty", "dead", "dying"]) {
+            Some(10)
+        } else {
+            words.contains(&"low").then_some(20)
+        }
+    })?;
+    Some((if phone { "phone" } else if laptop { "laptop" } else { "" }.into(), n))
+}
+
 /// "laptop temps", "how hot is it", "how much ram is free", "uptime"
 fn vital(t: &[&str]) -> Option<Vital> {
     const HEAT: &[&str] = &["temperature", "temperatures", "temp", "temps", "hot", "heat", "overheating", "heating", "cool", "warm", "thermals", "fan", "fans", "speed"];
@@ -134,13 +165,14 @@ fn vital(t: &[&str]) -> Option<Vital> {
     }
 }
 
-/// How far a build or another program's work is: "whats the status of the build", "is claude done", "my agents"
 /// What people wait for.
 pub(crate) const BUILD: &[&str] = &["build", "builds", "compile", "compiling", "compilation", "tests", "test", "render", "rendering", "training", "script", "job", "jobs", "gradle", "cargo", "task", "tasks", "project", "process", "backup", "backups", "export", "upload", "encoding", "conversion"];
 
+/// How far a build or another program's work is: "whats the status of the build", "is claude done", "my agents"
+pub(crate) const AGENT: &[&str] = &["claude", "claude's", "claudes", "agent", "agents", "agent's", "codex"];
+
 fn work(t: &[&str]) -> Option<String> {
-    const AGENT: &[&str] = &["claude", "claude's", "claudes", "agent", "agents", "agent's", "codex"];
-    const ASK: &[&str] = &["status", "doing", "done", "finished", "ready", "going", "progress", "far", "working", "running", "complete", "completed", "up", "happening", "update", "updates", "still", "over", "long", "passed", "failed", "fail", "pass", "did", "has", "when", "will", "be", "finish", "building", "coming", "along", "stuck", "waiting", "need", "needs", "which", "code", "cli", "other", "sessions", "session", "background", "or", "not", "yet", "app"];
+    const ASK: &[&str] = &["status", "doing", "done", "finished", "ready", "going", "progress", "far", "working", "running", "complete", "completed", "up", "been", "since", "happening", "update", "updates", "still", "over", "long", "passed", "failed", "fail", "pass", "did", "has", "when", "will", "be", "finish", "building", "coming", "along", "stuck", "waiting", "need", "needs", "which", "code", "cli", "other", "sessions", "session", "background", "or", "not", "yet", "app"];
     let (agent, build) = (any(t, AGENT), any(t, BUILD));
     if !agent && !build || !only(t, &[SMALL, AGENT, BUILD, ASK, &["laptop", "pc"]]) {
         return None;

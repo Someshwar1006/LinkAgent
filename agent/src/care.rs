@@ -31,6 +31,8 @@ const SLEEP: u8 = 7;
 pub enum Deed {
     /// In the conversation, so that the phone knows it, too.
     Say(String, Vec<(&'static str, &'static str)>),
+    /// Somebody waits for this, so it is a notification on the phone as well.
+    Ping(String),
     /// Only a notification on this desktop.
     Show(String, String),
     Dim,

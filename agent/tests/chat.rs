@@ -266,3 +266,51 @@ fn the_widget() {
     call(&["Job", "ss", id, "pause"]);
     drop(l);
 }
+
+/// "Ping me when it's done", for a script, for Claude and for a battery.
+#[test]
+fn waits_for_things() {
+    let home = std::env::temp_dir().join(format!("la-waits-{}", std::process::id()));
+    let logs = home.join(".claude/projects/x");
+    std::fs::create_dir_all(&logs).unwrap();
+    let l = Laptop::with_env("waits", &[("config.json", r#"{"lan_port":0}"#)], &[("HOME", home.to_str().unwrap())]);
+    let (key, code) = l.paired("Note");
+    let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
+    let mut told = |battery: u8, charging: bool| {
+        let phone = linkagent_core::chat::Phone { battery: Some(battery), charging, ..Default::default() };
+        let ToPhone::Chat { news, .. } = c.ask(&ToLaptop::Chat { id: "q".into(), since: 0, wait: false, hold: 0, calm: true, phone }).unwrap() else { panic!() };
+        news.lines.into_iter().filter(|l| !l.me).map(|l| l.text).collect::<Vec<_>>()
+    };
+    let say = |s: &str| l.cli(&["do", s]);
+
+    let script = home.join("render_zorbix.sh");
+    std::fs::write(&script, "read x\n").unwrap();
+    let mut work = std::process::Command::new("bash").arg(&script).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    until("the script", || say("ping me when the zorbix is done").contains("I will tell you when render_zorbix.sh is done."));
+    assert!(!told(50, false).iter().any(|t| t.contains("is finished")));
+    drop(work.stdin.take());
+    work.wait().unwrap();
+    until("its end", || told(50, false).iter().any(|t| t == "render_zorbix.sh is finished."));
+
+    assert!(say("tell me when claude is done").contains("Claude is not at work right now"));
+    let line = |end: &str, text: &str| format!(r#"{{"type":"assistant","cwd":"/x/Website","message":{{"stop_reason":"{end}","content":[{{"type":"text","text":"{text}"}}]}}}}"#);
+    std::fs::write(logs.join("s.jsonl"), line("tool_use", "I read the files.")).unwrap();
+    assert!(say("tell me when claude is done").contains("I will tell you when Claude in Website is done."));
+    std::fs::write(logs.join("s.jsonl"), line("end_turn", "The site is ready.")).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while !told(50, false).iter().any(|t| t == "Claude in Website is finished. It said: \u{201c}The site is ready.\u{201d}") {
+        assert!(std::time::Instant::now() < end, "Claude's end was not told");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    assert!(say("ping me when my phone is charged").contains("I will tell you when your phone is full. It is at 50% and not charging right now."));
+    assert!(say("tell me when my phone is at 20%").contains("I will tell you when your phone is at 20%. It is at 50%."));
+    let full = |l: Vec<String>| l.iter().filter(|t| t.starts_with("Your phone is at ")).cloned().collect::<Vec<_>>();
+    assert!(full(told(99, true)).is_empty());
+    told(100, true);
+    until("full", || full(told(100, true)) == ["Your phone is at 100%. You can unplug it."]);
+    told(19, false);
+    until("low", || full(told(19, false)).last().is_some_and(|t| t == "Your phone is at 19%. It is not charging."));
+    assert!(say("stop the render").contains("No render is running that I know of") || say("stop the render").contains("only you can end that"));
+    std::fs::remove_dir_all(home).unwrap();
+}

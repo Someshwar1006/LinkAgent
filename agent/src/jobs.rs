@@ -28,6 +28,8 @@ enum Kind {
     Fetch(Box<Fetch>),
     /// A program, by a descriptor that becomes readable when it ends.
     Watch(OwnedFd),
+    /// A session of Claude Code, by its log and when that was last looked at.
+    Talk(PathBuf, Option<std::time::SystemTime>),
 }
 
 struct Entry {
@@ -45,6 +47,9 @@ pub struct Jobs {
     pub awake: Option<OwnedFd>,
     next: u32,
 }
+
+/// Claude writes all the time while it works. After so many seconds without a word it needs somebody.
+const SILENT: u64 = 20 * 60;
 
 const LOST: &str = "The desktop restarted, so I can't tell whether it finished.";
 
@@ -77,7 +82,9 @@ pub fn describe(j: &Job) -> String {
             None => format!("{} is {n}.", j.name),
         },
         Phase::Paused => format!("{} is paused{}.", j.name, j.percent.map(|p| format!(" at {p}%")).unwrap_or_default()),
+        Phase::Done if j.by == "Claude" && !j.note.is_empty() => format!("{} is finished. It said: \u{201c}{}\u{201d}", j.name, j.note),
         Phase::Done => format!("{} is finished.", j.name),
+        Phase::Failed if j.by == "Claude" => format!("{} {}", j.name, j.note),
         Phase::Failed if j.note == LOST => format!("I lost sight of {}. {LOST}", j.name),
         Phase::Failed if j.note.is_empty() => format!("{} did not finish.", j.name),
         Phase::Failed => format!("{} did not finish: {}", j.name, j.note),
@@ -227,35 +234,58 @@ impl Jobs {
         Ok(job)
     }
 
-    /// Waits for the user's newest program of this name.
-    pub fn watch(&mut self, name: &str) -> Res<Job> {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: cannot fail.
-        let me = unsafe { libc::getuid() };
-        let mut found: Vec<(i32, String)> = Vec::new();
-        for p in std::fs::read_dir("/proc").map_err(|e| e.to_string())?.flatten() {
-            let Ok(pid) = p.file_name().to_string_lossy().parse::<i32>() else { continue };
-            if p.metadata().map_or(true, |m| m.uid() != me) || pid == std::process::id() as i32 {
-                continue;
+    /// Waits for whatever that means: Claude, a program of this name, or a build or a script that is at work.
+    pub fn watch(&mut self, name: &str, home: &Path, now: i64) -> Res<Vec<Job>> {
+        if name == "claude" {
+            let l = crate::works::at_work(home, now);
+            if l.is_empty() {
+                return Err("Claude is not at work right now, so there is nothing to wait for.".into());
             }
-            let comm = std::fs::read_to_string(p.path().join("comm")).unwrap_or_default().trim().to_string();
-            if comm.to_lowercase() == name.to_lowercase() {
-                found.push((pid, comm));
-            }
+            return Ok(l.into_iter().map(|(log, name)| self.follow(name, "Claude", Kind::Talk(log, None))).collect());
         }
-        let (pid, comm) = found.into_iter().max().ok_or(format!("No program called \"{name}\" is running."))?;
+        let run = || crate::works::find(Path::new("/proc"), name).map(|r| (r.pid as i32, r.name));
+        let none = || if name.is_empty() { "Nothing is running that I could wait for.".to_string() } else { format!("No \"{name}\" is running right now.") };
+        let (pid, title) = program(name)?.or_else(run).ok_or_else(none)?;
         // SAFETY: a plain system call; the descriptor is ours from here on.
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
         if fd < 0 {
-            return Err(format!("{comm} just ended."));
+            return Err(format!("{title} just ended."));
         }
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let id = self.id();
-        let job = Job { id, name: comm, by: "Program".into(), ..Default::default() };
-        self.add(job.clone(), Kind::Watch(fd));
-        Ok(job)
+        Ok(vec![self.follow(title, "Program", Kind::Watch(fd))])
     }
 
+    /// One that somebody waits for, once.
+    fn follow(&mut self, name: String, by: &str, kind: Kind) -> Job {
+        if let Some(e) = self.list.iter().find(|e| e.job.active() && e.job.by == by && e.job.name == name) {
+            return e.job.clone();
+        }
+        let job = Job { id: self.id(), name, by: by.into(), ..Default::default() };
+        self.add(job.clone(), kind);
+        job
+    }
+}
+
+/// The user's newest program of this name.
+fn program(name: &str) -> Res<Option<(i32, String)>> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: cannot fail.
+    let me = unsafe { libc::getuid() };
+    let mut found: Vec<(i32, String)> = Vec::new();
+    for p in std::fs::read_dir("/proc").map_err(|e| e.to_string())?.flatten() {
+        let Ok(pid) = p.file_name().to_string_lossy().parse::<i32>() else { continue };
+        if p.metadata().map_or(true, |m| m.uid() != me) || pid == std::process::id() as i32 {
+            continue;
+        }
+        let comm = std::fs::read_to_string(p.path().join("comm")).unwrap_or_default().trim().to_string();
+        if comm.to_lowercase() == name.to_lowercase() {
+            found.push((pid, comm));
+        }
+    }
+    Ok(found.into_iter().max())
+}
+
+impl Jobs {
     /// KDE's list, as the widget sees it. What is missing from it has been cleared away there.
     pub fn desk(&mut self, all: Vec<(u32, Job)>, now: i64) -> Vec<Event> {
         let mut events = Vec::new();
@@ -313,6 +343,22 @@ impl Jobs {
                     if unsafe { libc::poll(&mut p, 1, 0) } == 1 {
                         (j.phase, j.percent, e.ended) = (Phase::Done, Some(100), Some(now));
                         out.push(Event::Done(j.clone()));
+                    }
+                }
+                Kind::Talk(log, seen) => {
+                    let at = std::fs::metadata(&*log).and_then(|m| m.modified()).ok();
+                    let quiet = at.and_then(|t| t.elapsed().ok()).map_or(0, |d| d.as_secs());
+                    if at.is_some() && (*seen == at && quiet < SILENT || quiet < 3) {
+                        continue;
+                    }
+                    *seen = at;
+                    if let Some(said) = crate::works::answered(log) {
+                        (j.phase, j.percent, j.note, e.ended) = (Phase::Done, Some(100), said, Some(now));
+                        out.push(Event::Done(j.clone()));
+                    } else if at.is_none() || quiet >= SILENT {
+                        (j.phase, e.ended) = (Phase::Failed, Some(now));
+                        j.note = "has said nothing for 20 minutes. It may be waiting for you.".into();
+                        out.push(Event::Failed(j.clone()));
                     }
                 }
                 Kind::Fetch(f) => {
@@ -380,7 +426,7 @@ impl Jobs {
         let e = self.list.iter_mut().find(|e| e.job.id == id).ok_or("That one is gone.")?;
         match &mut e.kind {
             Kind::Desk(n) => return Ok(Some(*n)),
-            Kind::Watch(_) => self.list.retain(|e| e.job.id != id),
+            Kind::Watch(_) | Kind::Talk(..) => self.list.retain(|e| e.job.id != id),
             Kind::Fetch(f) => {
                 // Ends curl. What it saved stays.
                 f.child = None;

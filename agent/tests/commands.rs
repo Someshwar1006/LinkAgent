@@ -228,6 +228,62 @@ fn ai_harmless_plan_runs_at_once() {
     assert!(ask.is_some() || !msg.contains("[dry run]"), "nothing runs without a yes: {msg}");
 }
 
+/// Pretends to be the program that runs the small AI. What it says to a sentence is in a file next to it.
+const LLAMA: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+here = os.path.dirname(os.path.abspath(__file__))
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def say(self, code, v):
+        self.send_response(code); self.end_headers(); self.wfile.write(json.dumps(v).encode())
+    def do_GET(self): self.say(200, {})
+    def do_POST(self):
+        b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers["Authorization"] != "Bearer " + os.environ["LLAMA_API_KEY"]: return self.say(401, {})
+        text = b["prompt"].split("user\n")[1].split("<end_of_turn>")[0]
+        calls, sure = json.load(open(here + "/said.json")).get(text, ["ask{}", -0.01])
+        self.say(200, {"content": "".join("<start_function_call>call:" + c + "<end_function_call>" for c in calls.split(" + ")), "completion_probabilities": [{"logprob": sure}]})
+HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+"#;
+
+/// What the rules do not know goes to the small AI on the laptop first. It can only do what could be typed.
+#[test]
+fn small_ai_is_asked_first() {
+    let bin = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("small-ai-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("llama-server"), LLAMA).unwrap();
+    std::fs::set_permissions(bin.join("llama-server"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let said = serde_json::json!({
+        "my ears hurt from all this": ["volume{level:10}", -0.02],
+        "my ears hurt somewhat": ["volume{level:10}", -0.5],
+        "my ears itch or something": ["volume{level:10}", -3.0],
+        "this place is a cave and a disco": ["brightness{level:70} + volume{level:20}", -0.05],
+        "enough for the day dear machine": ["power{action:<escape>shutdown<escape>}", -0.01],
+        "make some room on that disk of mine": ["rm{path:<escape>/<escape>}", -0.01],
+    });
+    std::fs::write(bin.join("said.json"), said.to_string()).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let l = Laptop::with_env("cmd-small-ai", &[("config.json", r#"{"lan_port":0}"#)], &[("PATH", &path)]);
+    let mut p = Phone::new(&l, "Phone");
+    assert!(p.say("my ears hurt from all this").1.contains("there is no key"), "no small AI here yet");
+    std::fs::create_dir_all(l.home.join("models")).unwrap();
+    std::fs::write(l.home.join("models/linkagent.gguf"), "").unwrap();
+    assert_eq!(p.say("My ears hurt from all  this").1, "[dry run] volume 0.10");
+    let (_, msg, ask) = p.say("my ears hurt somewhat");
+    assert_eq!(msg, "Did you mean \"volume 10\"?");
+    assert_eq!(p.pick(&ask.unwrap(), Some(0)).1, "[dry run] volume 0.10");
+    // Not sure at all, but the large one cannot be reached.
+    assert_eq!(p.say("my ears itch or something").1, "Did you mean \"volume 10\"?");
+    let (ok, msg, ask) = p.say("this place is a cave and a disco");
+    assert!(ok && ask.is_none() && msg.contains("brightness") && msg.contains("volume 0.20"), "{msg}");
+    assert!(p.say("enough for the day dear machine").1.starts_with("Shut down the laptop?"));
+    assert!(p.say("make some room on that disk of mine").1.contains("there is no key"), "a tool that does not exist");
+    assert!(p.say("why is the sky blue at noon").1.contains("there is no key"), "left to the large one");
+    assert!(p.say("which ai are you").1.contains("trained for LinkAgent"));
+    assert!(l.log().contains("small ai") && l.log().contains("volume 10 (98 % sure)"), "{}", l.log());
+}
+
 /// The AI looks before it answers, and another model steps in when one is overloaded.
 #[test]
 fn ai_looks_first() {

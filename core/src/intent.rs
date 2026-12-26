@@ -804,8 +804,8 @@ fn bridge(t: &[&str]) -> Option<Action> {
     if t.contains(&"soundbridge") && !t.iter().any(|w| laptop(w) || phone(w)) {
         return ends.then_some(Action::Tune(false));
     }
-    let (l, p) = (t.iter().position(|w| laptop(&w))?, t.iter().rposition(|w| phone(&w))?);
-    let about = t.iter().any(|w| sound(&w) || matches!(*w, "hear" | "listen")) || matches!(t, ["laptop", "to", "phone"] | ["phone", "to", "laptop"]);
+    let (l, p) = (t.iter().position(|w| laptop(w))?, t.iter().rposition(|w| phone(w))?);
+    let about = t.iter().any(|w| sound(w) || matches!(*w, "hear" | "listen")) || matches!(t, ["laptop", "to", "phone"] | ["phone", "to", "laptop"]);
     if !about {
         return None;
     }

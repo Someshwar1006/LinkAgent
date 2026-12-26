@@ -20,6 +20,7 @@ mod daemon;
 mod daily;
 mod desktop;
 mod devices;
+mod ear;
 mod exec;
 mod files;
 mod games;

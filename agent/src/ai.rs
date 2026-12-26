@@ -39,6 +39,9 @@ pub struct Settings {
     pub per_minute: usize,
     pub per_day: u64,
     pub url: String,
+    /// The small AI that understands sentences runs on the graphics card, where it takes about 330 MB. The processor is fast
+    /// enough for it, and leaves the card to renders and games.
+    pub near_on_card: bool,
 }
 
 impl Default for Settings {
@@ -46,7 +49,7 @@ impl Default for Settings {
         // Below what free accounts are reported to get, so the limit met first is this one, with a clear message.
         let (model, url) = ("gemini-3.5-flash-lite".into(), "https://generativelanguage.googleapis.com".into());
         let spare = vec!["gemini-3.1-flash-lite".into(), "gemini-flash-lite-latest".into()];
-        Settings { enabled: true, model, spare, per_minute: 12, per_day: 200, url }
+        Settings { enabled: true, model, spare, per_minute: 12, per_day: 200, url, near_on_card: false }
     }
 }
 
@@ -296,7 +299,7 @@ impl Ai {
     }
 
     /// Which AI does what, for the one who asks.
-    pub fn who(&self, root: &std::path::Path) -> String {
+    pub fn who(&self, root: &std::path::Path, ear: bool) -> String {
         let far = match (self.settings.enabled, self.key()) {
             (true, Some(_)) => {
                 let days: BTreeMap<String, Day> = self.load("ai-usage.json");
@@ -309,6 +312,7 @@ impl Ai {
             Some(m) => format!("A small AI on this laptop ({}) sums up long chats, so they never leave it.", m.name()),
             None => "No AI runs on this laptop itself.".to_string(),
         };
+        let near = if ear { format!("What the rules do not know, a tiny AI on this laptop tries first (FunctionGemma, trained for LinkAgent).\n{near}") } else { near };
         format!("I am LinkAgent. Most of what you say I understand by rules on this laptop, without any AI.\n{far}\n{near}")
     }
 

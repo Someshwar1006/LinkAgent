@@ -3293,6 +3293,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                 }
                 p.power();
                 p.look_after();
+                p.agent.ear.rest();
                 p.paper();
                 p.app = crate::files::app(&p.agent.paths.root);
                 // Headphones come and go without a word.

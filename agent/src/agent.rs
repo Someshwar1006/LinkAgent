@@ -3,6 +3,7 @@ use crate::ai::{self, Ai, Step};
 use crate::apps::{self, Found};
 use crate::chat::Extra;
 use crate::desktop::{self, MAX_CLIP};
+use crate::ear::{Ear, MAYBE, SURE};
 use crate::devices::Devices;
 use crate::exec::Exec;
 use crate::files::{self, Tidy};
@@ -115,6 +116,8 @@ pub struct Agent {
     pub devices: Rc<RefCell<Devices>>,
     waiting: RefCell<Vec<Waiting>>,
     ai: Ai,
+    /// The small one on this laptop, which is asked first.
+    pub ear: Ear,
     /// Who can be answered through a notification of the phone, the newest first, and in which app.
     pub people: RefCell<Vec<(String, String)>>,
     /// The names in the phone's contacts.
@@ -364,8 +367,10 @@ impl Agent {
         let ai = Ai::new(Config::load(&paths)?.ai, Paths { root: paths.root.clone() });
         let store = RefCell::new(store);
         let contacts = RefCell::new(People::load(paths.root.join("data/phone/people.json")));
+        let ear = Ear::new(&paths.root, ai.settings.near_on_card);
         Ok(Agent {
             ai,
+            ear,
             paths,
             store,
             exec: Exec::new(dry),
@@ -498,14 +503,35 @@ impl Agent {
             i => i,
         };
         let res = match intent {
-            Intent::Do(Action::Text(who, text)) => self.letter(who, text, false),
-            Intent::Do(Action::Sms(who, text)) => self.letter(who, text, true),
-            Intent::Do(Action::Dial(who)) => self.whom(&who).map(|l| self.dial(l)),
-            Intent::Do(Action::Call(who, here)) => self.whom(&who).map(|l| match l.as_slice() {
+            Intent::Do(a) => self.typed(a, &input, source, &now).await,
+            Intent::Maybe(say, a) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
+            Intent::Ask(q) => Err(q),
+            Intent::Unknown if leaving(&input).is_some() => {
+                let (q, a) = leaving(&input).unwrap_or(("", Action::Lock));
+                Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a)))
+            }
+            Intent::Unknown if small_talk(&input).is_some() => Ok(Outcome::Done(small_talk(&input).unwrap_or_default().into())),
+            Intent::Unknown => match self.app_called(&input).await {
+                Some(app) => self.start(&app, source),
+                None => self.think(&input, source, &now).await,
+            },
+        };
+        let mut a = self.answer(res, input, source, &now);
+        a.instead = private.then_some(COPIED);
+        a
+    }
+
+    /// Something the user asked for in words. Messages, calls and what cannot be taken back are asked about first.
+    async fn typed(&self, a: Action, input: &str, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        match a {
+            Action::Text(who, text) => self.letter(who, text, false),
+            Action::Sms(who, text) => self.letter(who, text, true),
+            Action::Dial(who) => self.whom(&who).map(|l| self.dial(l)),
+            Action::Call(who, here) => self.whom(&who).map(|l| match l.as_slice() {
                 [one] => Outcome::Next(Next::Call(one.clone(), here), String::new()),
                 _ => Outcome::Ask(format!("Which {who}?"), l.clone(), Then::Who(l)),
             }),
-            Intent::Do(Action::Close(name)) => match self.exec.windows(&name).await {
+            Action::Close(name) => match self.exec.windows(&name).await {
                 l if l.is_empty() => Err(format!("I see no window of \"{name}\".")),
                 l => {
                     // By name, because a page in the browser can have the name of a program in its title.
@@ -517,32 +543,56 @@ impl Agent {
                     Ok(Outcome::Ask(format!("{q}\n{}", names.join("\n")), vec!["Yes".into()], Then::Do(Action::Close(name))))
                 }
             },
-            Intent::Do(a) => match a.confirm() {
+            a => match a.confirm() {
                 Some(q) => Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a))),
-                None => match self.run(a.clone(), source, &now).await {
+                None => match self.run(a.clone(), source, now).await {
                     // "start the musci" is no app.
-                    Err(e) if matches!(a, Action::Open(_)) => match messy::guess(&input, &now) {
-                        Some((_, b, _)) if b.harmless() && !matches!(b, Action::Open(_)) => self.run(b, source, &now).await,
+                    Err(e) if matches!(a, Action::Open(_)) => match messy::guess(input, now) {
+                        Some((_, b, _)) if b.harmless() && !matches!(b, Action::Open(_)) => self.run(b, source, now).await,
                         _ => Err(e),
                     },
                     r => r,
                 },
             },
-            Intent::Maybe(say, a) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
-            Intent::Ask(q) => Err(q),
-            Intent::Unknown if leaving(&input).is_some() => {
-                let (q, a) = leaving(&input).unwrap_or(("", Action::Lock));
-                Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a)))
-            }
-            Intent::Unknown if small_talk(&input).is_some() => Ok(Outcome::Done(small_talk(&input).unwrap_or_default().into())),
-            Intent::Unknown => match self.app_called(&input).await {
-                Some(app) => self.start(&app, source),
-                None => self.ask_ai(&input, source, &now).await,
-            },
+        }
+    }
+
+    /// Nothing the rules know. The small AI on this laptop is asked first: it is quick, costs nothing and tells nobody. What it
+    /// is not sure about goes to the large one, and is only a question if that cannot be reached.
+    async fn think(&self, text: &str, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        let known = |h: crate::ear::Heard| {
+            let one = |s: String| match intent::understand(&s, now) {
+                Intent::Do(a) | Intent::Maybe(_, a) => Some((s, a)),
+                _ => None,
+            };
+            h.says.into_iter().map(one).collect::<Option<Vec<_>>>().map(|l| (l, h.sure))
         };
-        let mut a = self.answer(res, input, source, &now);
-        a.instead = private.then_some(COPIED);
-        a
+        let Some((mut l, sure)) = self.ear.hear(text).await.and_then(known) else { return self.ask_ai(text, source, now).await };
+        self.log("small ai", text, true, &format!("{} ({:.0} % sure)", l.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(", then "), sure * 100.0));
+        if sure < MAYBE {
+            let r = self.ask_ai(text, source, now).await;
+            if r.is_ok() {
+                return r;
+            }
+        }
+        // These ask by themselves.
+        let asks = |a: &Action| a.confirm().is_some() || matches!(a, Action::Text(..) | Action::Sms(..) | Action::Dial(_) | Action::Close(_));
+        if sure >= SURE && l.len() > 1 && l.iter().all(|s| s.1.harmless()) {
+            return Ok(self.several(l));
+        }
+        if l.len() > 1 {
+            if l.iter().any(|s| asks(&s.1) && s.1.confirm().is_none()) {
+                return Err("Tell me these one at a time, please.".into());
+            }
+            let list: Vec<_> = l.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.0)).collect();
+            let run = Box::new(Run::list(l.into_iter().map(|s| s.1).collect(), true, true));
+            return Ok(Outcome::Ask(format!("Did you mean this?\n{}", list.join("\n")), vec!["Yes".into()], Then::Steps(run, Vec::new())));
+        }
+        let (say, a) = l.remove(0);
+        if asks(&a) || sure >= SURE && a.harmless() {
+            return self.typed(a, &say, source, now).await;
+        }
+        Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a)))
     }
 
     /// Only its name was written, such as "spotify".
@@ -1186,7 +1236,7 @@ impl Agent {
                 let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
                 Ok(crate::works::say(&self.works.borrow(), &what, &home, now.timestamp().as_second()))
             }
-            Action::Who => Ok(self.ai.who(&self.paths.root)),
+            Action::Who => Ok(self.ai.who(&self.paths.root, self.ear.here())),
             Action::CloseLast => Err("Close what? For example: close Chrome.".into()),
             Action::Open(_)
             | Action::Program(..)

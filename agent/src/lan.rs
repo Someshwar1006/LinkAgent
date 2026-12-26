@@ -138,12 +138,8 @@ pub enum Msg {
     Show(Device, std::path::PathBuf, oneshot::Sender<ToPhone>),
     /// The laptop was plugged in or runs on its battery now.
     Mains,
-    /// The screen was locked, or unlocked.
-    Locked(bool),
     /// A screen is on again after "lights out".
     Woke,
-    /// The keyboard or the mouse came, went, or shows something else.
-    Lights,
     /// Something was copied on this laptop.
     Copied,
     /// A program's message with a picture, which is ready now: text, who, name and size.

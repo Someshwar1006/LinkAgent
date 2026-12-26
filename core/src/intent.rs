@@ -972,15 +972,10 @@ fn spot(t: &[&str]) -> Option<Action> {
 
 /// "auto codes off", "what do you do by yourself"
 fn auto(t: &[&str]) -> Option<Action> {
-    const PARTS: [(&str, &[&str]); 16] = [
+    const PARTS: [(&str, &[&str]); 11] = [
         ("power", &["power", "cut"]),
         ("data", &["data", "downloads", "download"]),
         ("codes", &["codes", "code", "otp", "otps"]),
-        ("progress", &["progress"]),
-        ("signals", &["signals", "signal"]),
-        ("gamekeys", &["gamekeys"]),
-        ("wallkeys", &["wallkeys"]),
-        ("lockdark", &["lockdark"]),
         ("battery", &["battery"]),
         ("games", &["games", "game", "gaming"]),
         ("clipboard", &["clipboard", "copy"]),

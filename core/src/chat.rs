@@ -193,24 +193,11 @@ pub struct Laptop {
     pub lights: Option<Lights>,
 }
 
-/// Lights that can be switched.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// Whether everything is dark, or only the keyboard and the mouse.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Lights {
-    /// Everything is dark, the screens too.
     pub out: bool,
-    /// Keyboard and mouse are dark.
     pub dark: bool,
-    /// A keyboard whose keys can be coloured is there.
-    pub keyboard: bool,
-    /// "on" if the mouse's lights can be switched, "ask" if the laptop's user has to allow it first.
-    pub mouse: String,
-    /// The keyboard's own effect. 16 stands for a colour on each key.
-    pub mode: u8,
-    /// Six digits for each of its 126 places.
-    pub colours: String,
-    /// Dark from one minute of the day to another.
-    pub night: Option<(u16, u16)>,
 }
 
 /// The laptop's own values. Only measured while somebody looks at them.

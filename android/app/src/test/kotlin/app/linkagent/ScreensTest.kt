@@ -48,7 +48,7 @@ class ScreensTest {
                 Job("c", "Copying videos to the USB drive", "Files", percent = 88, left = 40), Job("d", "backup.tar.gz", "LinkAgent", phase = "done", total = 18_000_000)),
             Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf(
                 Player("Spotify", "Evening Water by Slow Harbour", true, true, 62, false, 214, System.currentTimeMillis() / 1000 - 97),
-                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps(keyboard = true, mouse = "ask", mode = 16, colours = List(126) { i -> if (i in listOf(44, 64, 65, 66)) "ff0000" else if (i in 1..7) "005aff" else "1a1040" }.joinToString(""))), "Shut down", way,
+                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps()), "Shut down", way,
         )
         pretend(System.currentTimeMillis() / 1000 - 3, listOf(Report("Claude", "Phone app build", "Compiling, then the tests", "running", 62, at)))
         auto = listOf(Auto("power", "", true), Auto("codes", "", true), Auto("games", "", false))
@@ -86,7 +86,7 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "lamps" to ::lamps, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
+        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
@@ -182,7 +182,6 @@ class ScreensTest {
         shoot("long4") { App(talk(), view().also { it.tab = Tab.DOWNLOADS }, none) }
         RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-xhdpi")
     }
-    private fun lamps() { shoot("lamps") { App(talk(), view().also { it.page = Page.LAMPS }, none) } }
     private fun settings() { shoot("settings") { App(talk(), view().also { it.page = Page.SETTINGS }, none) } }
     private fun sound() {
         shoot("sound") { App(talk(), view().also { it.page = Page.SOUND }, none) }

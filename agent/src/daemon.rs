@@ -466,18 +466,6 @@ async fn woken(tx: mpsc::Sender<Msg>) {
     let _ = tx.send(Msg::Woke).await;
 }
 
-/// Tells when the screen is locked or unlocked.
-async fn locks(b: Connection, tx: mpsc::Sender<Msg>) -> zbus::Result<()> {
-    let rule = MatchRule::builder().msg_type(Type::Signal).interface("org.freedesktop.ScreenSaver")?.member("ActiveChanged")?.build();
-    let mut l = MessageStream::for_match_rule(rule, &b, None).await?;
-    while let Some(Ok(m)) = l.next().await {
-        if let Ok(on) = m.body().deserialize::<bool>() {
-            let _ = tx.send(Msg::Locked(on)).await;
-        }
-    }
-    Ok(())
-}
-
 struct Phones {
     agent: Rc<Agent>,
     asked: Vec<Asked>,
@@ -571,8 +559,6 @@ struct Phones {
     lights: crate::lights::Lights,
     /// While everything is dark: what keeps it from locking, from sleeping, and how the laptop's own keys were lit.
     blackout: Option<(Option<u32>, Option<std::os::fd::OwnedFd>, Option<u32>)>,
-    /// When the keyboard's lights have to be looked at again.
-    glow: Option<i64>,
     /// What it decided and what is still to be done.
     todo: Vec<Deed>,
     cared: (u64, bool, bool),
@@ -843,7 +829,6 @@ impl Phones {
     /// How far an agent or a script is.
     fn report(&mut self, r: linkagent_core::chat::Report) -> Reply {
         let said = crate::works::line(&r, r.at);
-        let (key, ok, at) = (format!("{}/{}", r.from, r.task), r.phase != linkagent_core::chat::Phase::Failed, r.at);
         let (from, state) = (r.from.clone(), if r.phase == linkagent_core::chat::Phase::Failed { State::Failed } else { State::Done });
         let over = match self.agent.works.borrow_mut().take(r) {
             Ok(over) => over,
@@ -851,7 +836,6 @@ impl Phones {
         };
         self.reports_rev = self.chat.touch();
         if over {
-            self.lights.over(&key, ok, at);
             self.agent.log("cli", "report", true, &from);
             let said = said.replacen(", just now", "", 1);
             let said = said.strip_prefix(&format!("{from}, ")).map(String::from).unwrap_or(said);
@@ -1811,10 +1795,6 @@ impl Phones {
 
     /// [from] is the program that says it, or nobody for LinkAgent itself.
     fn put(&mut self, from: &str, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>, ping: bool) {
-        if ping && !from.is_empty() {
-            let c = if from.to_lowercase().contains("claude") { [255, 80, 0] } else { [0, 90, 255] };
-            self.lights.ping = Some((c, Zoned::now().timestamp().as_second()));
-        }
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(16);
         self.chat.put(Line {
@@ -2406,7 +2386,6 @@ impl Phones {
                 Event::Failed(j) => (j, false),
             };
             let text = describe(j);
-            self.lights.over(&j.id, ok, Zoned::now().timestamp().as_second());
             self.agent.log("jobs", &j.name, ok, &text);
             let state = if ok { State::Done } else { State::Failed };
             let mut buttons = Vec::new();
@@ -2523,79 +2502,33 @@ impl Phones {
     }
 
     async fn light(&mut self, l: linkagent_core::glow::Light) -> Result<String, String> {
-        use crate::lights::{slots, Order, Own};
         use linkagent_core::glow::Light::*;
-        let (there, mouse) = {
-            let s = self.lights.status.lock().unwrap();
-            (s.keyboard || self.agent.exec.dry, s.mouse)
-        };
-        let locked = mouse == Some(false);
-        let rule = if locked { " The mouse stays lit until you allow it once: see \"mouse lights\" in the app's guide." } else { "" };
-        let need = || if there { Ok(()) } else { Err("I cannot reach a keyboard whose lights I know.".to_string()) };
-        let own = |o: Own, text: &str| {
-            need()?;
-            self.lights.send(Order::Own(o));
-            Ok(text.to_string())
-        };
-        let r = match l {
-            Out => return self.blackout().await.map(|s| s + rule),
-            Screens => return self.agent.exec.screens_lit(false).await.map(|_| "The screens are off. Moving the mouse wakes them.".into()),
+        let rule = if self.mouse_asks() { " The mouse stays lit until you allow it once: see \"Lights out\" in the app's guide." } else { "" };
+        match l {
+            Out => self.blackout().await.map(|s| s + rule),
+            Screens => self.agent.exec.screens_lit(false).await.map(|_| "The screens are off. Moving the mouse wakes them.".into()),
             On => {
                 self.agent.exec.screens_lit(true).await?;
                 self.lit().await;
-                return Ok("Everything is lit again.".into());
+                Ok("Everything is lit again.".into())
             }
             Dark => {
-                if !there && mouse != Some(true) {
-                    need()?;
-                }
                 self.lights.dark = true;
-                Ok(format!("Keyboard{} dark.{rule}", if mouse == Some(true) { " and mouse are" } else { " is" }))
+                self.glint();
+                Ok(format!("The keyboard's and the mouse's lights are off.{rule}"))
             }
-            Mine => own(Own::First, "Your keyboard has its old lights back."),
-            All(c) => own(Own::All(c), "Your keyboard has a new colour."),
-            Keys(l, c) => match slots(&l) {
-                l if l.is_empty() => Err("I do not know these keys.".into()),
-                l => own(Own::Keys(l, c), "Done, those keys have a new colour."),
-            },
-            Mode(m) => match crate::keyboard::MODES.iter().find(|x| x.0 == m) {
-                Some(x) => own(Own::Mode(x.1), &format!("Your keyboard shows \"{m}\".")),
-                None => Err("The keyboard has no such effect.".into()),
-            },
-            Rainbow => own(Own::Rainbow, "Your keyboard is a rainbow."),
-            Night(n) => {
-                need()?;
-                let clock = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
-                self.lights.set_night(&self.agent.paths.root, n)?;
-                Ok(n.map_or("The lights stay on at night.".into(), |(a, b)| format!("Keyboard and mouse are dark from {} to {}.", clock(a), clock(b))))
-            }
-            Find(what, keys) => {
-                let l: Vec<String> = keys.iter().map(|s| s.to_string()).collect();
-                self.lights.find = Some((slots(&l), Zoned::now().timestamp().as_second() + 20));
-                let names = keys.iter().map(|k| match *k { "lctrl" => "Ctrl".into(), "lalt" => "Alt".into(), "lshift" => "Shift".into(), "win" => "Windows".into(), "print" => "Print".into(), "space" => "Space".into(), k => k.to_uppercase() });
-                Ok(format!("{what}: {}.{}", names.collect::<Vec<_>>().join(" + "), if there { " Those keys are lit now." } else { "" }))
-            }
-        };
-        self.glint();
-        r
+        }
     }
 
-    /// Brings the lights in line with what goes on. Costs nothing if nothing has changed.
+    /// There is a mouse whose lights only the administrator may switch.
+    fn mouse_asks(&self) -> bool {
+        !self.agent.exec.dry && crate::keyboard::mouse(std::path::Path::new("/sys")).is_some_and(|f| f.is_err())
+    }
+
+    /// Does what the user asked for, and tells the app and the widget.
     fn glint(&mut self) {
-        use linkagent_core::chat::{Lights, Phase};
-        let now = Zoned::now();
-        let secs = now.timestamp().as_second();
-        self.lights.call = self.rings.iter().any(|r| r.kind == Kind::Call && !r.over(secs));
-        self.lights.game = self.gaming == Some(true);
-        let mut l: Vec<(String, u8)> = self.jobs.list().iter().filter(|j| j.phase == Phase::Running).filter_map(|j| Some((j.id.clone(), j.percent?))).collect();
-        l.extend(self.agent.works.borrow().0.iter().filter(|r| r.phase == Phase::Running).filter_map(|r| Some((format!("{}/{}", r.from, r.task), r.percent?))));
-        self.lights.progress(&l, secs);
-        let care = &self.care;
-        self.glow = self.lights.settle(secs, now.hour() as u16 * 60 + now.minute() as u16, &|p| care.on(p));
-        let s = self.lights.status.lock().unwrap().clone();
-        let mouse = match s.mouse { Some(true) => "on", Some(false) => "ask", None => "" };
-        let colours = if s.keyboard { linkagent_core::hex(&s.colours) } else { String::new() };
-        let l = Lights { out: self.lights.out, dark: self.lights.dark, keyboard: s.keyboard, mouse: mouse.into(), mode: s.mode, colours, night: self.lights.night };
+        self.lights.settle();
+        let l = linkagent_core::chat::Lights { out: self.lights.out, dark: self.lights.dark };
         if self.laptop.lights.as_ref() != Some(&l) {
             self.laptop.lights = Some(l);
             self.laptop_rev = self.chat.touch();
@@ -2753,7 +2686,6 @@ impl Phones {
                 let _ = back.send(all.to_string());
                 if since == 0 {
                     self.opened = Some(Instant::now());
-                    self.lights.seen();
                     self.glance();
                 }
             }
@@ -3424,17 +3356,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     let lights = if std::env::var_os("LINKAGENT_DRY_RUN").is_some_and(|v| v == "1") {
         crate::lights::Lights::default()
     } else {
-        let (tx, news) = (tx.clone(), std::sync::Arc::new(Notify::new()));
-        let bell = news.clone();
-        tokio::task::spawn_local(async move {
-            loop {
-                news.notified().await;
-                if tx.send(Msg::Lights).await.is_err() {
-                    return;
-                }
-            }
-        });
-        crate::lights::Lights::start(&paths.root, move || bell.notify_one())
+        crate::lights::Lights::start(&paths.root)
     };
     // From here on a drive that goes away stops nothing.
     crate::paths::keep_late();
@@ -3467,7 +3389,6 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         care,
         lights,
         blackout: None,
-        glow: None,
         todo: Vec::new(),
         cared: Default::default(),
         auto_rev: 0,
@@ -3566,14 +3487,6 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     }
     ready();
     p.paper();
-    if !p.agent.exec.dry {
-        let (agent, tx) = (p.agent.clone(), tx.clone());
-        tokio::task::spawn_local(async move {
-            if let Ok(b) = agent.exec.bus().await {
-                let _ = locks(b, tx).await;
-            }
-        });
-    }
 
     loop {
         p.lan.sync().await;
@@ -3604,8 +3517,6 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         let l = p.triggers.due(&Zoned::now());
         p.fire(l);
         let next_rule = p.triggers.next();
-        // The clock may bring the night, or something has been lit for long enough.
-        let glow = (p.glow.map_or(60, |t| t - Zoned::now().timestamp().as_second())).clamp(1, 60) as u64;
         let lonely = !p.agent.exec.dry && p.present.is_empty() && p.lan.port().is_some();
         let Phones { agent, lan, shown, rung, alarm: ringing, .. } = &mut p;
         let now = Zoned::now();
@@ -3716,9 +3627,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                     p.announce(&e, State::Failed, None, Vec::new());
                 }
             }
-            _ = tokio::time::sleep(Duration::from_secs(glow)) => {}
             _ = tokio::time::sleep_until(watch), if alerts => {
-                p.lights.heat(crate::alerts::hottest(std::path::Path::new("/sys")));
                 watch = tokio::time::Instant::now() + ALERTS;
                 if on_mains() {
                     p.mains = Some(Instant::now());
@@ -3932,18 +3841,10 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         }
                         continue;
                     }
-                    Msg::Lights => continue,
                     Msg::Woke => {
                         if p.lights.out {
                             p.lit().await;
                             p.agent.log("lights", "somebody is here, everything is lit again", true, "");
-                        }
-                        continue;
-                    }
-                    Msg::Locked(on) => {
-                        p.lights.locked = on;
-                        if !on {
-                            p.lights.seen();
                         }
                         continue;
                     }
@@ -3982,15 +3883,6 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                     }
                     Msg::Paper(l) => {
                         if p.laptop.paper != l {
-                            // Only a new picture, not the first look at the one that is there.
-                            if let (Some(_), Some((name, _)), true) = (&p.laptop.paper, &l, p.care.on("wallkeys") && !p.agent.exec.dry) {
-                                let (root, name, tx) = (p.agent.paths.root.clone(), name.clone(), p.lights.sender());
-                                tokio::task::spawn_blocking(move || {
-                                    if let (Some(c), Some(tx)) = (crate::paper::tint(&root, &name), tx) {
-                                        let _ = tx.send(crate::lights::Order::Own(crate::lights::Own::Tint(c)));
-                                    }
-                                });
-                            }
                             p.laptop.paper = l;
                             p.laptop_rev = p.chat.touch();
                         }

@@ -51,8 +51,7 @@ linkagent report --from "Claude" --task "Phone app build" --done "All 200 tests 
 ```
 
 One card for each `--task` shows on the phone, not on the desktop widget, and the same name updates the same card.
-Its percentage also fills F1 to F12 on the laptop's keyboard, which turn green at `--done` and red at `--failed`. The owner
-can ask LinkAgent "what is Claude doing" or "is the build done" and gets the newest report as the answer.
+The owner can ask LinkAgent "what is Claude doing" or "is the build done" and gets the newest report as the answer.
 
 While it runs it is at the top of the app's Activity page. Keep `--task` the same from start to end, because another name is
 another card, and end every one with `--done` or `--failed`. A running card that has said nothing for an hour no longer counts

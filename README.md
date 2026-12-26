@@ -506,9 +506,7 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 - "lights out" (or the switch on the app's Laptop page) turns off all screens, the lights of the keyboard and the mouse and
   the light under the laptop's own keys. The laptop stays on, awake and unlocked. "lights on", or moving the mouse, brings
   everything back.
-- The keyboard is an MK4100 Mercury (36ae:fe9c). `agent/src/keyboard.rs` sends lighting commands only and writes only what
-  has changed, because the keyboard keeps every change in a memory that wears out. The user's own lights are saved in
-  `data/lights.json` before the first change, and "keyboard lights normal" brings them back.
-- What lights up by itself has switches: `auto progress`, `auto signals`, `auto gamekeys`, `auto wallkeys`, `auto lockdark`, each `on` or `off`.
+- LinkAgent never touches the lights unless it is asked to. The keyboard is an MK4100 Mercury (36ae:fe9c), and all that is
+  ever sent is its effect: off, and what it was before. That is kept in `data/lights.json` while it is dark.
 - The mouse is a Razer DeathAdder Essential (1532:0098). Its lights need a permission once:
   `sudo cp tools/60-linkagent-mouse.rules /etc/udev/rules.d/`, then plug it out and in.

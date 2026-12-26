@@ -1,75 +1,16 @@
 //! The lights of the MK4100 Mercury keyboard (36ae:fe9c) and of the Razer DeathAdder Essential (1532:0098).
 //! Only lighting commands, never firmware, keys or macros. The keyboard keeps every change in a memory
-//! that wears out, so only what differs is written, and nothing here may blink.
-use serde::{Deserialize, Serialize};
+//! that wears out, so it is written only when the user asks for dark or light.
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub type Rgb = [u8; 3];
-/// Places for a colour: six rows of 21.
-pub const SLOTS: usize = 126;
-const BYTES: usize = SLOTS * 3;
-const PART: usize = 56;
-const ALLOWED: [u8; 4] = [10, 11, 18, 19];
-pub const OFF: u8 = 0;
-pub const CUSTOM: u8 = 16;
-
-pub const MODES: [(&str, u8); 11] = [
-    ("breathing", 2), ("spin", 3), ("spectrum", 4), ("flow", 5), ("bloom", 6), ("shuttle", 8), ("rain", 9), ("meteor", 10), ("ripple", 12), ("grid", 14), ("tide", 15),
-];
-
-/// Each row's keys with their columns. A dot is a place without a key.
-const ROWS: [&str; 6] = [
-    "esc f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 print scrlock pause",
-    "` 1 2 3 4 5 6 7 8 9 0 - = back insert home pgup numlock num/ num* num-",
-    "tab q w e r t y u i o p [ ] \\ delete end pgdn num7 num8 num9",
-    "caps a s d f g h j k l ; ' _ enter _ _ _ num4 num5 num6 num+",
-    "lshift _ z x c v b n m , . / _ rshift _ up _ num1 num2 num3 numenter",
-    "lctrl win lalt _ _ _ space _ _ _ ralt fn menu rctrl left down right _ num0 num.",
-];
-
-pub fn slot(key: &str) -> Option<usize> {
-    ROWS.iter().enumerate().find_map(|(r, row)| row.split(' ').position(|k| k == key && k != "_").map(|c| r * 21 + c))
-}
-
-pub fn keys() -> impl Iterator<Item = usize> {
-    ROWS.iter().enumerate().flat_map(|(r, row)| row.split(' ').enumerate().filter(|(_, k)| *k != "_").map(move |(c, _)| r * 21 + c))
-}
-
-/// How the keyboard is lit: the effect with its settings, and a colour for each place.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Look {
-    pub light: Vec<u8>,
-    pub colours: Vec<u8>,
-}
-
-impl Look {
-    pub fn plain(colours: Vec<u8>) -> Look {
-        Look { light: Vec::new(), colours }
-    }
-
-    pub fn sound(&self) -> bool {
-        self.light.len() == 11 && self.colours.len() == BYTES
-    }
-
-    pub fn mode(&self) -> u8 {
-        self.light.get(2).copied().unwrap_or(CUSTOM)
-    }
-
-    pub fn paint(&mut self, slot: usize, c: Rgb) {
-        self.colours[slot * 3..slot * 3 + 3].copy_from_slice(&c);
-    }
-
-    /// Every key in what `f` says.
-    pub fn all(f: impl Fn(usize) -> Rgb) -> Vec<u8> {
-        let mut l = Look::plain(vec![0; BYTES]);
-        keys().for_each(|k| l.paint(k, f(k)));
-        l.colours
-    }
-}
+/// Asks for the effect, and sets it. Nothing else is ever sent.
+const ALLOWED: [u8; 2] = [10, 11];
+/// How many bytes describe an effect. The third says which one it is, and 0 is dark.
+pub const LONG: usize = 11;
 
 /// One question to the keyboard and its answer.
 pub trait Port {
@@ -108,64 +49,22 @@ impl Port for File {
     }
 }
 
-pub struct Keyboard<P: Port> {
-    port: P,
-    /// What it is known to hold.
-    known: Option<Look>,
-    pub writes: u32,
+/// The effect the keyboard shows, with its settings.
+pub fn effect(p: &mut impl Port) -> Result<Vec<u8>> {
+    Ok(p.ask(&[10])?[5..5 + LONG].to_vec())
 }
 
-impl<P: Port> Keyboard<P> {
-    pub fn new(port: P) -> Self {
-        Keyboard { port, known: None, writes: 0 }
+pub fn set_effect(p: &mut impl Port, light: &[u8]) -> Result<()> {
+    if light.len() != LONG {
+        return Err(Error::new(ErrorKind::InvalidInput, "this is no effect"));
     }
-
-    pub fn read(&mut self) -> Result<Look> {
-        let light = self.port.ask(&[10])?[5..16].to_vec();
-        let mut colours = Vec::with_capacity(BYTES + PART);
-        for off in (0..BYTES).step_by(PART) {
-            colours.extend_from_slice(&self.port.ask(&[19, 58, off as u8, (off >> 8) as u8])?[8..64]);
-        }
-        colours.truncate(BYTES);
-        let l = Look { light, colours };
-        self.known = Some(l.clone());
-        Ok(l)
+    let mut m = vec![11, LONG as u8, 0, 0];
+    m.extend_from_slice(light);
+    // A 1 here comes back as 255. A 0 keeps it at 1.
+    if m[10] == 1 {
+        m[10] = 0;
     }
-
-    /// Writes only what is different.
-    pub fn show(&mut self, want: &Look) -> Result<()> {
-        if !want.sound() {
-            return Err(Error::new(ErrorKind::InvalidInput, "these are no lights"));
-        }
-        let mut now = match self.known.take() {
-            Some(l) => l,
-            None => self.read()?,
-        };
-        for off in (0..BYTES).step_by(PART) {
-            let part = &want.colours[off..(off + PART).min(BYTES)];
-            if now.colours[off..off + part.len()] == *part {
-                continue;
-            }
-            let mut m = vec![18, part.len() as u8 + 3, off as u8, (off >> 8) as u8, 0, 0, 0];
-            m.extend_from_slice(part);
-            self.port.ask(&m)?;
-            self.writes += 1;
-            now.colours[off..off + part.len()].copy_from_slice(part);
-        }
-        if now.light != want.light {
-            let mut m = vec![11, 11, 0, 0];
-            m.extend_from_slice(&want.light);
-            // A 1 here comes back as 255. A 0 keeps it at 1.
-            if m[10] == 1 {
-                m[10] = 0;
-            }
-            self.port.ask(&m)?;
-            self.writes += 1;
-            now.light.clone_from(&want.light);
-        }
-        self.known = Some(now);
-        Ok(())
-    }
+    p.ask(&m).map(|_| ())
 }
 
 /// The device file of one interface of a USB device: "0003:000036AE:0000FE9C" and ":1.2".
@@ -245,57 +144,23 @@ pub mod tests {
 
     /// A keyboard that only remembers.
     pub struct Fake {
-        pub look: Look,
-        pub asked: Vec<u8>,
-    }
-
-    impl Fake {
-        pub fn new() -> Fake {
-            Fake { look: Look { light: vec![0, 0, 4, 4, 2, 0, 1, 0, 9, 9, 9], colours: Look::all(|_| [1, 2, 3]) }, asked: Vec::new() }
-        }
+        pub light: Vec<u8>,
+        pub writes: u32,
     }
 
     impl Port for Fake {
         fn ask(&mut self, p: &[u8]) -> Result<[u8; 64]> {
-            assert!(ALLOWED.contains(&p[0]) && p.len() <= 63, "{p:?}");
-            self.asked.push(p[0]);
+            assert!(ALLOWED.contains(&p[0]), "{p:?}");
             let mut a = [0u8; 64];
-            let off = if p.len() > 3 { p[2] as usize | (p[3] as usize) << 8 } else { 0 };
-            match p[0] {
-                10 => a[5..16].copy_from_slice(&self.look.light),
-                11 => {
-                    self.look.light = p[4..15].to_vec();
-                    self.look.light[6] = match self.look.light[6] { 0 => 1, 1 => 255, n => n };
-                }
-                19 => (off..(off + PART).min(BYTES)).for_each(|i| a[8 + i - off] = self.look.colours[i]),
-                _ => self.look.colours[off..off + p.len() - 7].copy_from_slice(&p[7..]),
+            if p[0] == 10 {
+                a[5..5 + LONG].copy_from_slice(&self.light);
+            } else {
+                self.light = p[4..4 + LONG].to_vec();
+                self.light[6] = match self.light[6] { 0 => 1, 1 => 255, n => n };
+                self.writes += 1;
             }
             Ok(a)
         }
-    }
-
-    #[test]
-    fn keys_are_where_they_belong() {
-        let at = |k| slot(k).unwrap();
-        assert_eq!((at("esc"), at("f12"), at("w"), at("enter"), at("rshift"), at("up")), (0, 12, 44, 76, 97, 99));
-        assert_eq!((at("num+"), at("numenter"), at("space"), at("ralt"), at("right"), at("num0"), at("num.")), (83, 104, 111, 115, 121, 123, 124));
-        assert_eq!((slot("_"), slot("nope"), keys().count()), (None, None, 104));
-    }
-
-    #[test]
-    fn writes_only_what_differs_and_comes_back_exactly() {
-        let mut k = Keyboard::new(Fake::new());
-        let before = k.read().unwrap();
-        let mut l = before.clone();
-        l.light[2] = CUSTOM;
-        l.paint(0, [255, 0, 0]);
-        k.show(&l).unwrap();
-        assert_eq!((k.writes, k.port.look.clone()), (2, l.clone()), "one packet of colours and the effect");
-        k.show(&l).unwrap();
-        assert_eq!(k.writes, 2, "nothing new, nothing written");
-        k.show(&before).unwrap();
-        assert_eq!((k.writes, k.port.look.clone()), (4, before));
-        assert!(k.show(&Look::plain(vec![0; 3])).is_err());
     }
 
     #[test]
@@ -309,10 +174,9 @@ pub mod tests {
     #[test]
     #[ignore]
     fn the_real_keyboard_answers() {
-        let mut k = Keyboard::new(keyboard(Path::new("/sys")).expect("no keyboard").unwrap());
-        let (a, b) = (k.read().unwrap(), k.read().unwrap());
-        println!("mode {} light {:?}, {} keys lit", a.mode(), a.light, a.colours.chunks(3).filter(|c| c.iter().any(|x| *x > 0)).count());
-        assert!(a.sound() && a == b && k.writes == 0);
-        println!("mouse: {:?}", mouse(Path::new("/sys")).map(|m| m.map(|_| ()).map_err(|e| e.kind())));
+        let mut k = keyboard(Path::new("/sys")).expect("no keyboard").unwrap();
+        let (a, b) = (effect(&mut k).unwrap(), effect(&mut k).unwrap());
+        println!("{a:?}, mouse: {:?}", mouse(Path::new("/sys")).map(|m| m.map(|_| ()).map_err(|e| e.kind())));
+        assert_eq!(a, b);
     }
 }

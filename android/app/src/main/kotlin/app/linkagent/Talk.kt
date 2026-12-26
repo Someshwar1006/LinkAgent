@@ -168,7 +168,7 @@ class Talk private constructor(private val context: Context) {
         }, o.optBoolean("quiet"), o.optJSONObject("vitals")?.let { v ->
             Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"))
         }, o.optJSONObject("lights")?.let { l ->
-            Lamps(l.optBoolean("out"), l.optBoolean("dark"), l.optBoolean("keyboard"), l.optString("mouse"), l.optInt("mode"), l.optString("colours"), l.optJSONArray("night")?.let { it.getInt(0) to it.getInt(1) })
+            Lamps(l.optBoolean("out"), l.optBoolean("dark"))
         })
 
     private fun announced(l: List<JSONObject>, whole: Boolean) {

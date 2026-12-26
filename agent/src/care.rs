@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The parts: the word for the switch, and what it does.
-pub const PARTS: [(&str, &str); 16] = [
+pub const PARTS: [(&str, &str); 11] = [
     ("power", "In a power cut: dim the screen, tell how long the battery lasts, and sleep before it is empty"),
     ("data", "On the phone's hotspot: big downloads wait for the Wi-Fi"),
     ("codes", "Copy one-time codes from the phone to this laptop"),
@@ -17,11 +17,6 @@ pub const PARTS: [(&str, &str); 16] = [
     ("nudges", "Remind you of somebody who waits for an answer"),
     ("summaries", "Tell long conversations in a sentence, with the small AI on this laptop"),
     ("updates", "Keep the app on the phone up to date"),
-    ("progress", "Downloads and renders fill F1 to F12 on the keyboard, green when done and red if they fail"),
-    ("signals", "The keyboard lights up for calls, messages from programs, and heat"),
-    ("gamekeys", "Light up the keys for playing while a game runs"),
-    ("wallkeys", "The keyboard takes the colour of a new wallpaper"),
-    ("lockdark", "Keyboard and mouse lights are off while the laptop is locked"),
 ];
 
 /// A download that is smaller is over before it matters.

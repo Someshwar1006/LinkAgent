@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zbus::zvariant::Value;
 
@@ -398,6 +400,9 @@ fn phone(root: &Path) -> Res<String> {
 
 /// How large the window of a phone app is in pixels, and how dense: the shape of a phone, as tall as the monitor in use has
 /// room for. Made larger or put on the full screen, the same density makes it a tablet, and the app shows its tablet form.
+/// scrcpy opens a window of this size as the desktop counts, which scales it, and then makes the app's screen as large as the
+/// window is in real pixels. So the size is the desktop's and the density that of the pixels. With both in pixels an app on a
+/// monitor at 70% had only 70% of a phone's width, and some then leave out what has no room.
 fn shape(monitor: Option<(f32, f32)>) -> (u32, u32, u32) {
     let (px, scale) = monitor.unwrap_or((1080.0, 1.0));
     // scrcpy keeps 96 pixels free, and would squeeze a window that is taller.
@@ -405,7 +410,7 @@ fn shape(monitor: Option<(f32, f32)>) -> (u32, u32, u32) {
     let wide = high * 9.0 / 19.0;
     let even = |n: f32| (n / 2.0).round() as u32 * 2;
     // Phones are around 390 of Android's units wide.
-    (even(wide), even(high), (wide * 160.0 / 391.0).round() as u32)
+    (even(wide / scale), even(high / scale), (wide * 160.0 / 391.0).round() as u32)
 }
 
 /// Decoding on the graphics card leaves the window black where that card does not draw the desktop, as in many laptops with
@@ -550,6 +555,56 @@ fn steady(serial: &str, screen: u32) {
     let _ = adb(&["-s", serial, "shell", &format!("wm set-ignore-orientation-request -d {screen} true; wm fixed-to-user-rotation -d {screen} enabled")]);
 }
 
+/// Which screens have an app, as pairs of the screen's number and the app, and whether it is to be seen there.
+fn places(list: &str) -> Vec<(u32, &str, bool)> {
+    let mut screen = None;
+    let mut all = Vec::new();
+    for l in list.lines().map(str::trim) {
+        if l.starts_with("RootTask id=") {
+            screen = l.split_once("displayId=").and_then(|(_, r)| r.split_whitespace().next()?.parse().ok());
+        } else if let (Some(s), Some((_, r))) = (screen, l.strip_prefix("taskId=").and_then(|r| r.split_once(": "))) {
+            all.push((s, r.split('/').next().unwrap_or_default(), r.contains("visible=true")));
+        }
+    }
+    all
+}
+
+/// The app of this window is in use on the phone itself now.
+static MOVED: AtomicBool = AtomicBool::new(false);
+
+/// An app can leave its window: some end themselves when they are moved here, and one that is opened on the phone goes there.
+/// What stays is a black window. This opens the app here again, or closes the window. Returns why it was closed.
+fn stay(serial: &str, screen: u32, package: &str, name: &str, over: &AtomicBool) -> Option<String> {
+    let (mut gone, mut last) = (0, None::<Instant>);
+    loop {
+        std::thread::sleep(Duration::from_secs(3));
+        if over.load(Relaxed) {
+            return None;
+        }
+        let list = adb(&["-s", serial, "shell", "cmd activity stack list"]).unwrap_or_default();
+        let all = places(&list);
+        // Nothing at all is a bad connection. Another app here was opened by this one, for example a browser.
+        if all.is_empty() || all.iter().any(|p| p.0 == screen) {
+            gone = 0;
+            continue;
+        }
+        gone += 1;
+        if gone < 2 || over.load(Relaxed) {
+            continue;
+        }
+        if all.iter().any(|p| *p == (0, package, true)) {
+            MOVED.store(true, Relaxed);
+            return Some(String::new());
+        }
+        if last.is_some_and(|l| l.elapsed() < Duration::from_secs(20)) {
+            return Some(format!("{name} closes itself in its window. Open it on the phone once, then try again."));
+        }
+        (gone, last) = (0, Some(Instant::now()));
+        let open = format!("a=$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {package} | tail -1); cmd activity start-activity --display {screen} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10000000 -n \"$a\"");
+        let _ = adb(&["-s", serial, "shell", &open]);
+    }
+}
+
 /// An app whose window is closed goes on running, but Android then puts it on the phone's own screen. This brings back at once
 /// what was there before, so that the app only waits among the recent ones. It is for the phone's shell; $1 is the app.
 const RECENT: &str = r##"
@@ -669,7 +724,7 @@ fn open(root: &Path, package: &str) -> Res<()> {
     let awake = Awake::new(root);
     c.args(window(&serial, package, &name, awake.is_some(), shape(monitor)));
     let r = show(c, &format!("{MARK}{package}"), &name, root, &serial);
-    if let Ok(serial) = phone(root) {
+    if let Some(serial) = phone(root).ok().filter(|_| !MOVED.load(Relaxed)) {
         recent(&serial, package);
     }
     r
@@ -762,7 +817,25 @@ fn other_way(root: &Path, gone: &str) -> Option<String> {
 fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Result<(), (String, End)> {
     c.env("SDL_APP_ID", id).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     user_env(&mut c);
+    let package = c.get_args().find_map(|a| a.to_str()?.strip_prefix("--start-app=").map(String::from));
     let mut child = c.spawn().map_err(|e| (format!("\"scrcpy\" could not be started: {e}. It is in the package scrcpy."), End::Other))?;
+    let (over, left, pid) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None::<String>)), child.id());
+    let watch = {
+        let (over, left, serial, name) = (over.clone(), left.clone(), serial.to_string(), name.to_string());
+        move |screen: u32| {
+            let Some(package) = package.clone() else { return };
+            let (over, left, serial, name) = (over.clone(), left.clone(), serial.clone(), name.clone());
+            std::thread::spawn(move || {
+                if let Some(why) = stay(&serial, screen, &package, &name, &over) {
+                    if !over.load(Relaxed) {
+                        *left.lock().unwrap() = Some(why);
+                        let _ = Command::new("kill").arg(pid.to_string()).status();
+                    }
+                }
+            });
+        }
+    };
+    let watch2 = watch.clone();
     let log = root.join("logs/windows.log");
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > 200_000) {
         let _ = std::fs::remove_file(&log);
@@ -774,6 +847,7 @@ fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Resul
         for l in BufReader::new(out).lines().map_while(Result::ok) {
             if let Some(n) = made(&l) {
                 steady(&wide, n);
+                watch2(n);
             }
             tell(&l);
         }
@@ -782,6 +856,7 @@ fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Resul
     for l in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
         if let Some(n) = made(&l) {
             steady(serial, n);
+            watch(n);
         }
         if let Some(e) = l.trim().strip_prefix("ERROR: ").or_else(|| l.trim().strip_prefix("[server] ERROR: ")) {
             // Some phones refuse a wish of scrcpy that changes nothing for the picture.
@@ -792,6 +867,10 @@ fn run(mut c: Command, id: &str, name: &str, root: &Path, serial: &str) -> Resul
         note(&l);
     }
     let done = child.wait().map_err(|e| (e.to_string(), End::Other))?;
+    over.store(true, Relaxed);
+    if let Some(why) = left.lock().unwrap().take() {
+        return if why.is_empty() { Ok(()) } else { Err((why, End::Other)) };
+    }
     // 2 means that the connection to the phone ended, which is what pulling the cable does.
     match done.code() {
         Some(0) => Ok(()),
@@ -852,15 +931,23 @@ mod tests {
     #[test]
     fn windows_have_the_shape_of_a_phone() {
         assert_eq!(shape(None), (440, 930, 180));
-        assert_eq!(shape(Some((768.0, 0.7))), (308, 652, 126));
+        assert_eq!(shape(Some((768.0, 0.7))), (440, 930, 126));
         for m in [(1080.0, 1.0), (768.0, 0.7), (768.0, 1.0), (2160.0, 1.5), (1600.0, 1.25)] {
             let (w, h, dpi) = shape(Some(m));
-            let (w, h, unit) = (w as f32, h as f32, 160.0 / dpi as f32);
+            // What the app's screen ends up with: the window's real pixels.
+            let (w, h, unit) = (w as f32 * m.1, h as f32 * m.1, 160.0 / dpi as f32);
             assert!(h <= m.0 - 96.0 && (w / h - 9.0 / 19.0).abs() < 0.01, "{m:?}");
             assert!((375.0..=410.0).contains(&(w * unit)), "a phone for the app: {}", w * unit);
             // The whole monitor is a tablet: at least 600 of Android's units on its shorter side.
             assert!(m.0 * unit >= 600.0, "{m:?}");
         }
+    }
+
+    #[test]
+    fn sees_where_an_app_is() {
+        let list = "RootTask id=1 bounds=[0,0][1080,2280] displayId=0 userId=0\n configuration={0.9 displayId=7}\n  taskId=37909: com.home/com.home.Main bounds=[0,0][1080,2280] userId=0 visible=true topActivity=x\n\nRootTask id=40 bounds=[0,0][308,652] displayId=18 userId=0\n  taskId=40: com.a/com.a.Main bounds=[0,0][308,652] userId=0 visible=false\n";
+        assert_eq!(places(list), [(0, "com.home", true), (18, "com.a", false)]);
+        assert!(places("").is_empty() && places("error: device offline").is_empty());
     }
 
     #[test]

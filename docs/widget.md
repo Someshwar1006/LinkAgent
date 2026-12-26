@@ -4,7 +4,7 @@ This file is for people and other agents who change widgets on this desktop. It 
 much room it takes, and what it needs. The code is in [`widget/`](../widget). Anything marked "planned" is not on the
 screen yet.
 
-Last changed: 2026-12-25
+Last changed: 2026-12-26
 
 ## In short
 
@@ -20,7 +20,7 @@ Last changed: 2026-12-25
 | Plugin id | `app.linkagent.widget`, shown as "LinkAgent" |
 | Installed in | `~/.local/share/plasma/plasmoids/app.linkagent.widget` |
 | Screen | the big one, on the desktop itself |
-| Place | x 32, y 416, 416 wide, 272 high (moved up from y 608 on 2026-12-25, see the notes at the end). |
+| Place | x 32, y 416, 416 wide, 368 high since 2026-12-26, because the phone's apps are in the same card now. |
 | Smallest size | 280 x 180. From 340 x 420 on, it shows the whole conversation all the time instead of a card. |
 
 The old card is off the desktop. Its package is still installed and belongs to the desktop setup, not to LinkAgent.
@@ -42,10 +42,11 @@ shows the phone and how it is connected, a running download, the last question a
 - It closes on a click elsewhere or on the card, on Esc, when another window becomes active, or after a minute without use. It stays open
   while something is half written or a file is being chosen.
 
-**Phone apps** (planned): a row of the most used phone apps on the card. One click opens the app in a window.
+**Phone apps:** a row of the phone's most used apps at the bottom of the card. One click opens the app in a window, "All apps"
+opens the panel with a search. The row needs a height of 330, a lower card leaves it out.
 
-**A second widget, "Phone apps"** (planned): the icons of the phone's most used apps, id `app.linkagent.apps`, at x 32,
-y 800, 416 x 176, right under the work mode card.
+There is no second widget any more. The user wanted the apps in the same card, so `app.linkagent.apps` is gone from the
+desktop.
 
 ## How it looks
 
@@ -78,9 +79,10 @@ phone themselves.
 - Name `app.linkagent`, path `/app/linkagent`, interface `app.linkagent.Agent1`
 - `State(t since) -> s`: everything as JSON. Use 0 for all of it. The useful parts:
   - `phones`: a list of `{name, here, battery, charging}`
-  - `news.laptop`: `{battery, charging, volume, muted, brightness, song, playing, headphones, routines}`
+  - `news.laptop`: `{battery, charging, volume, muted, brightness, song, playing, headphones, vitals}`. `vitals` has the temperatures
+    `cpu`, `gpu` and `drive`, the `load` in percent, `memory` of `of` in MB, and the `fans`
   - `news.jobs`: running downloads and long jobs with `{name, by, phase, percent, speed, left}`
-  - `photos`: paths of the phone's newest pictures
+  - `news.reports`: how far AI agents and builds are, `{from, task, text, phase, percent}`
 - `Run(s text) -> (b, s)`: runs a command in plain words, such as `volume 40`, and gives back whether it worked and what it says
 - `Say(s text)`: the same, but as part of the conversation
 - `Apps() -> s`: the phone's apps as JSON, `{package, name, icon}`
@@ -95,7 +97,8 @@ qdbus6 app.linkagent /app/linkagent app.linkagent.Agent1.Run "battery"
 
 ## Agreed
 
-- "Phone apps" takes x 32, y 800, 416 x 176 on the big screen, all the time.
+- The left column on the big screen: LinkAgent at y 416 with a height of 368, work mode below it at y 800 with 80. The user asked
+  for this on 2026-12-26. Everything below y 896 is free.
 - Phone, battery, downloads and notifications belong to LinkAgent. Spotify and the lyrics belong to the weather card. The
   LinkAgent card shows no music player. Its opened panel has play buttons among the controls, for every program that plays.
 - The room from x 464 to x 1488 stays free for LinkAgent's opened panel.

@@ -2,8 +2,8 @@
 use linkagent_core::chat::Button;
 use std::path::{Path, PathBuf};
 
-/// Three hours, with a look every two minutes.
-const CALM: u32 = 90;
+/// Twelve hours, with a look every two minutes.
+const CALM: u32 = 360;
 const LOW: u8 = 15;
 const VERY_LOW: u8 = 6;
 /// Bytes that should stay free, or this part of a small disk.

@@ -99,7 +99,7 @@ data class Machine(
 @Suppress("DEPRECATION")
 fun signal(c: Context): Int? = runCatching {
     val w = c.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo ?: return null
-    if (w.networkId == -1 || w.rssi < -120) null else android.net.wifi.WifiManager.calculateSignalLevel(w.rssi, 101)
+    if (w.rssi < -120) null else android.net.wifi.WifiManager.calculateSignalLevel(w.rssi, 101)
 }.getOrNull()
 
 private fun JSONArray?.all(): List<JSONObject> = this?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()

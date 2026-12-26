@@ -200,7 +200,7 @@ private fun Main(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
                 when (it) {
                     Tab.CHAT -> ChatPage(t, v, a)
                     Tab.CONTROLS -> ControlsPage(t, v, a)
-                    Tab.DOWNLOADS -> DownloadsPage(t, a)
+                    Tab.DOWNLOADS -> DownloadsPage(t, v, a)
                     Tab.LINK -> LinkPage(t, v, a)
                 }
             }
@@ -293,17 +293,37 @@ private fun NoticesPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize
     }
 }
 
+/** How a part is told on the phone: picture, name and what it does. One that this app does not know yet speaks for itself. */
+private fun part(p: Auto) = when (p.name) {
+    "power" -> Triple(Draw.SUN, "Power cuts", "Dims the laptop, tells how long it lasts, sleeps in time")
+    "data" -> Triple(Draw.SPOT, "Save mobile data", "Big downloads wait while the laptop uses your hotspot")
+    "codes" -> Triple(Draw.KEYS, "One-time codes", "From your messages, ready to paste on the laptop")
+    "battery" -> Triple(Draw.PHONE, "Phone battery", "The laptop tells you when this phone is low or full")
+    "games" -> Triple(Draw.GAMES, "Quiet games", "No notifications on the laptop while you play")
+    "clipboard" -> Triple(Draw.CLIP, "Copy there, paste here", "What you copy on the laptop waits on this phone")
+    "notices" -> Triple(Draw.BELL, "Laptop notifications", "Only inside this app, behind the bell")
+    "brief" -> Triple(Draw.CLOCK, "Morning overview", "Bills, parcels and reminders at a glance")
+    "nudges" -> Triple(Draw.CHAT, "Waiting for you", "Reminds you of people you have not answered")
+    "summaries" -> Triple(Draw.SPARK, "Short versions", "Long chats in a sentence, made on the laptop only")
+    "updates" -> Triple(Draw.AGAIN, "App updates", "This app gets new versions from the laptop")
+    else -> Triple(Draw.SPARK, p.text, "")
+}
+
 /** What happens without being asked. Each has a switch. */
 @Composable
 private fun AutoPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
     Row(Modifier.padding(8.dp, 0.dp, 20.dp, 0.dp)) { Head("By itself", "What the laptop does without being asked.") { v.page = Page.MAIN } }
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp, 10.dp, 20.dp, 24.dp), Arrangement.spacedBy(10.dp)) {
         if (t.auto.isEmpty()) T("Shows up as soon as the laptop is connected.", color = Ink.dim)
+        else Field(41, 7, Modifier.padding(6.dp, 4.dp, 6.dp, 10.dp), color = Color(0xFFF2D27E)) { x, y, now -> Pics.sparks(x, y, now, 41, 7) }
         for (p in t.auto) {
             val flip = { a.quietly("auto ${p.name} ${if (p.on) "off" else "on"}") }
-            Row(Modifier.fillMaxWidth().background(Ink.card, RoundedCornerShape(20.dp)).padding(16.dp, 14.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                T(p.text, Modifier.weight(1f), size = 15f, weight = 500, color = if (p.on) Ink.text else Ink.dim)
-                Switch(p.on, p.text) { flip() }
+            val (icon, title, text) = part(p)
+            val ink by animateColorAsState(if (p.on) Ink.accent else Ink.dim, label = "part")
+            Row(Modifier.fillMaxWidth().background(Ink.card, RoundedCornerShape(20.dp)).padding(14.dp, 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).background(Ink.button, RoundedCornerShape(14.dp)), Alignment.Center) { Icon(icon, color = ink) }
+                Column(Modifier.weight(1f)) { T(title, size = 16f, weight = 600, color = if (p.on) Ink.text else Ink.dim); if (text.isNotEmpty()) T(text, size = 13f, color = Ink.dim) }
+                Switch(p.on, title) { flip() }
             }
         }
     }
@@ -344,14 +364,25 @@ fun Beside(p: Player, a: Acts) = Row(Modifier.fillMaxWidth().background(Ink.fiel
 }
 
 @Composable
-private fun DownloadsPage(t: Talk, a: Acts) {
+private fun DownloadsPage(t: Talk, v: View, a: Acts) {
     val running = t.jobs.filter { it.active }
     val over = t.jobs.filter { !it.active }
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).statusBarsPadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp, 0.dp, 20.dp, 20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             item {
                 val end = running.mapNotNull { it.left }.maxOrNull()?.let { ". The last one ends at about ${clock(System.currentTimeMillis() / 1000 + it)}" } ?: ""
-                Head("Activity", if (running.isEmpty()) "Nothing is running on the laptop." else "${running.size} running$end.")
+                Head("Activity", if (running.isEmpty()) "No downloads right now." else "${running.size} running$end.")
+            }
+            if (running.isEmpty()) item("rest") {
+                val ask = { s: String -> { a.say(s); v.tab = Tab.CHAT } }
+                Column(Modifier.animateItem().fillMaxWidth().background(Ink.card, RoundedCornerShape(24.dp)).border(1.dp, Ink.hair, RoundedCornerShape(24.dp)).padding(18.dp), Arrangement.spacedBy(16.dp)) {
+                    Field(41, 9, color = Color(0xFF8FD9C4)) { x, y, now -> Pics.files(x, y, now, 41, 9) }
+                    T("Downloads, big copies and what your agents do show up here by themselves.", size = 14f, color = Ink.dim)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Btn("What is running?", Modifier.weight(1f), height = 44.dp, act = ask("what is running"))
+                        Btn("Latest files", Modifier.weight(1f), height = 44.dp, act = ask("what did i download last"))
+                    }
+                }
             }
             running.firstOrNull()?.let { j ->
                 item(j.id) {
@@ -404,12 +435,6 @@ private fun DownloadsPage(t: Talk, a: Acts) {
                     Column(Modifier.weight(1f)) { T(j.name, size = 15f, weight = 600, lines = 1); T(j.detail(), size = 13f, color = Ink.dim, lines = 2) }
                     if (j.phase == "failed" && j.by == "LinkAgent") Btn("Try again", kind = Kind.OUTLINE, height = 44.dp) { a.job(j.id, "resume") }
                     else if (j.phase == "done" && j.total > 0) Btn("Send here", kind = Kind.OUTLINE, height = 44.dp) { a.say("send ${j.name} to my phone") }
-                }
-            }
-            if (t.jobs.isEmpty() && t.reports.isEmpty()) item {
-                Column(Modifier.fillMaxWidth().padding(top = 40.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
-                    Field(33, 9, Modifier.padding(horizontal = 30.dp)) { x, y, now -> Pics.files(x, y, now, 33, 9) }
-                    T("Downloads and big copies on the laptop show up here by themselves. You can also paste a link below, and the laptop downloads it.", size = 15f, color = Ink.dim, align = TextAlign.Center)
                 }
             }
         }

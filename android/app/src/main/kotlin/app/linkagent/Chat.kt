@@ -112,7 +112,7 @@ fun ChatPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().height(26.dp).background(Brush.verticalGradient(0f to Ink.back, 1f to Ink.back.copy(alpha = 0f))))
         if (lines.isEmpty()) Column(Modifier.align(Alignment.Center).padding(horizontal = 32.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             if (!typing) Field(31, 9, Modifier.padding(horizontal = 34.dp).padding(bottom = 10.dp)) { x, y, now -> Pics.sparks(x, y, now, 31, 9) }
-            T("Say it the way you would say it", size = 22f, weight = 650, align = TextAlign.Center)
+            T("Just say it your way", size = 22f, weight = 650, align = TextAlign.Center)
             T("Typos are fine. It also shows on the laptop.", color = Ink.dim, align = TextAlign.Center)
         }
         androidx.compose.animation.AnimatedVisibility(!end && lines.isNotEmpty(), Modifier.align(Alignment.BottomEnd).padding(16.dp, 10.dp), enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
@@ -200,6 +200,9 @@ private fun Words(text: String, color: Color, live: Boolean) {
     }
 }
 
+/** One button next to a short answer. A long answer needs the whole width, and the button goes below. */
+private fun beside(l: Line) = l.buttons.size == 1 && l.text.length <= 60 && l.state != "working"
+
 @Composable
 private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.End) {
     Box(Modifier.widthIn(max = 300.dp).background(Brush.linearGradient(listOf(Ink.bubble, androidx.compose.ui.graphics.lerp(Ink.bubble, Ink.accent, 0.22f))), RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(16.dp, 10.dp)) { SelectionContainer { T(l.text) } }
@@ -214,7 +217,7 @@ private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifi
     else if (l.text.isNotEmpty() && l.state != "working") Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         val live = remember(l.id) { fresh(l) }
         SelectionContainer(Modifier.weight(1f)) { Words(l.text, when (l.state) { "failed" -> Ink.bad; "sending" -> Ink.dim; else -> Ink.text }, live) }
-        l.buttons.singleOrNull()?.let { b -> Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
+        if (beside(l)) l.buttons.single().let { b -> Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
     }
     val q = l.ask
     if (q != null && q.open) Column(Modifier.fillMaxWidth().background(Ink.card, RoundedCornerShape(22.dp)).padding(14.dp), Arrangement.spacedBy(10.dp)) {
@@ -235,7 +238,7 @@ private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifi
             if (p == null) Working() else Image(p, "The laptop's screen", Modifier.fillMaxSize().press("Open") { v.full = Shot(p, screens) }, contentScale = ContentScale.Fit)
         }
     }
-    if (l.buttons.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { for (b in l.buttons) Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
+    if (l.buttons.isNotEmpty() && !beside(l)) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { for (b in l.buttons) Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
 }
 
 /** A request with several steps: which are done, which one is on, and what came of them. */

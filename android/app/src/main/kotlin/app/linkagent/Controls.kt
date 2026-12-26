@@ -103,7 +103,7 @@ private fun Body(m: Machine, x: Vitals, live: Boolean) {
                 if (x.of > 0) Gauge("Memory", x.memory * 100f / x.of, "%.1f of %.0f GB".format(x.memory / 1024f, x.of / 1024f), Ink.accent)
             }
             val more = listOfNotNull(x.gpu?.let { "Graphics $it °C" }, x.drive?.let { "Drive $it °C" }, x.fans.maxOrNull()?.takeIf { it > 0 }?.let { "Fans $it rpm" }, x.up.takeIf { it > 0 }?.let { "On for " + long(it) })
-            if (more.isNotEmpty()) T(more.joinToString("   "), size = 13f, color = Ink.soft)
+            if (more.isNotEmpty()) T(more.joinToString("   ") { it.replace(' ', '\u00a0') }, size = 13f, color = Ink.soft)
         }
     }
 }
@@ -122,7 +122,7 @@ private fun Gauge(name: String, value: Float, text: String, color: Color) = Row(
     T(text, size = 13.5f, weight = 600, color = Ink.soft, lines = 1)
 }
 
-private class Tile(val name: String, val sub: String, val icon: String, val on: Boolean = false, val act: () -> Unit, val light: (Int, Int, Float) -> Float)
+private class Tile(val name: String, val sub: String, val icon: String, val on: Boolean = false, val color: Color = Ink.accent, val act: () -> Unit, val light: (Int, Int, Float) -> Float)
 
 private const val COLS = 21
 private const val ROWS = 9
@@ -135,12 +135,12 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
     val some = t.auto.count { it.on }
     val l = listOf(
         // From far away there are only single pictures.
-        Tile("Screen", if (near) "Live, touch works too" else "A picture of it", Draw.SCREEN, act = { v.page = if (near) Page.LIVE else Page.SCREEN }) { x, y, now -> Pics.screen(x, y, now, COLS, ROWS) },
-        Tile("Touchpad", "Mouse, keys and slides", Draw.MOUSE, act = { v.page = Page.PAD }) { x, y, now -> Pics.touch(x, y, now, COLS, ROWS) },
-        Tile("Soundbridge", when (Share.way) { Sound.HERE -> "Laptop to phone"; Sound.THERE -> "Phone to laptop"; else -> "Hear one on the other" }, Draw.HEAD, Share.way != Sound.NONE, { v.page = Page.SOUND }) { x, y, now -> Pics.bars(x, y, now, COLS, ROWS) },
-        Tile("Files", "Browse, get, open", Draw.FOLDER, act = { v.page = Page.FILES }) { x, y, now -> Pics.files(x, y, now, COLS, ROWS) },
-        Tile("Quiet", if (m.quiet) "Nothing disturbs you" else "Off", Draw.QUIET, m.quiet, { a.quietly(if (m.quiet) "do not disturb off" else "do not disturb") }) { x, y, now -> Pics.night(x, y, now, COLS, ROWS) },
-        Tile("By itself", if (t.auto.isEmpty()) "What it does unasked" else "$some of ${t.auto.size} on", Draw.SPARK, act = { v.page = Page.AUTO }) { x, y, now -> Pics.sparks(x, y, now, COLS, ROWS) },
+        Tile("Screen", if (near) "Live, touch works too" else "A picture of it", Draw.SCREEN, color = Ink.accent, act = { v.page = if (near) Page.LIVE else Page.SCREEN }) { x, y, now -> Pics.screen(x, y, now, COLS, ROWS) },
+        Tile("Touchpad", "Mouse, keys and slides", Draw.MOUSE, color = Color(0xFFF0A6CA), act = { v.page = Page.PAD }) { x, y, now -> Pics.touch(x, y, now, COLS, ROWS) },
+        Tile("Soundbridge", when (Share.way) { Sound.HERE -> "Laptop to phone"; Sound.THERE -> "Phone to laptop"; else -> "Hear one on the other" }, Draw.HEAD, Share.way != Sound.NONE, Color(0xFFFFB87A), { v.page = Page.SOUND }) { x, y, now -> Pics.bars(x, y, now, COLS, ROWS) },
+        Tile("Files", "Browse, get, open", Draw.FOLDER, color = Color(0xFF8FD9C4), act = { v.page = Page.FILES }) { x, y, now -> Pics.files(x, y, now, COLS, ROWS) },
+        Tile("Quiet", if (m.quiet) "Nothing disturbs you" else "Off", Draw.QUIET, m.quiet, Color(0xFF93B4FF), { a.quietly(if (m.quiet) "do not disturb off" else "do not disturb") }) { x, y, now -> Pics.night(x, y, now, COLS, ROWS) },
+        Tile("By itself", if (t.auto.isEmpty()) "What it does unasked" else "$some of ${t.auto.size} on", Draw.SPARK, color = Color(0xFFF2D27E), act = { v.page = Page.AUTO }) { x, y, now -> Pics.sparks(x, y, now, COLS, ROWS) },
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         for (r in l.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (x in r) Big(x, Modifier.weight(1f)) }
@@ -151,10 +151,10 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
 private fun Big(x: Tile, m: Modifier) {
     val on by animateFloatAsState(if (x.on) 1f else 0f, tween(300), label = "on")
     val shape = RoundedCornerShape(24.dp)
-    Column(m.background(lerp(Ink.card, Ink.button, on), shape).border(1.dp, lerp(Ink.hair, Ink.accent, on), shape).press(x.name, shape, act = x.act).padding(14.dp, 16.dp, 14.dp, 14.dp), Arrangement.spacedBy(14.dp)) {
-        Field(COLS, ROWS, unlit = lerp(Ink.unlit, Ink.line, on), light = x.light)
+    Column(m.background(lerp(Ink.card, Ink.button, on), shape).border(1.dp, lerp(Ink.hair, x.color, on), shape).press(x.name, shape, act = x.act).padding(14.dp, 16.dp, 14.dp, 14.dp), Arrangement.spacedBy(14.dp)) {
+        Field(COLS, ROWS, color = x.color, unlit = lerp(Ink.unlit, Ink.line, on), light = x.light)
         Column {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(x.icon, color = Ink.accent, size = 18.dp); T(x.name, size = 16f, weight = 650, lines = 1) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(x.icon, color = x.color, size = 18.dp); T(x.name, size = 16f, weight = 650, lines = 1) }
             T(x.sub, size = 13f, color = Ink.dim, lines = 1)
         }
     }

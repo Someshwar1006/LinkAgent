@@ -56,8 +56,8 @@ Rectangle {
         Row {
             anchors { right: parent.right; rightMargin: 18; verticalCenter: parent.verticalCenter }
             spacing: 7
-            Rectangle { width: 7; height: 7; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: card.link?.dot ?? Style.line }
             Say { visible: card.link?.laptop?.vitals?.cpu != null; text: (card.link?.laptop?.vitals?.cpu ?? "") + " °C"; color: (card.link?.laptop?.vitals?.cpu ?? 0) > 82 ? Style.bad : Style.dim; font.pixelSize: 13; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter; rightPadding: 8 }
+            Rectangle { width: 7; height: 7; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: card.link?.dot ?? Style.line }
             Say { text: card.link?.brief ?? ""; color: Style.soft; font.pixelSize: 13; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter }
         }
         Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }

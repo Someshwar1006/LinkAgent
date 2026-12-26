@@ -19,7 +19,6 @@ enum class Step(val icon: String, val short: String, val title: String, val text
     SPOT(Draw.SPOT, "hotspot", "Hotspot when the Wi-Fi goes", "After a power cut the laptop goes online through this phone, until the Wi-Fi is back. Android asks for \"modify system settings\""),
     BLUE(Draw.BLUE, "Bluetooth", "Bluetooth, for when there is no Wi-Fi", "Pairs once with the laptop. This phone's sound can play there too"),
     TEXT(Draw.SEND, "texts and calls", "Text and call from the laptop", "Say \"text mum I'm late\" or \"call mum\". It always asks before it sends. Needs contacts, SMS and phone"),
-    HAND(Draw.CHAT, "WhatsApp by itself", "Send WhatsApp without touching the phone", "Presses Send for you, only for a message you just approved. Switch on \"LinkAgent sends\" in Android's accessibility settings"),
     ALARM(Draw.CLOCK, "alarms", "Alarms on the locked screen", "Lets an alarm from LinkAgent fill the screen when it rings");
 
     fun missing(c: Context): Boolean = when (this) {
@@ -29,7 +28,6 @@ enum class Step(val icon: String, val short: String, val title: String, val text
         NOTES -> !AlarmListener.allowed(c) || Store.get(c)["notes"] != "1"
         SPOT -> !Hotspot.allowed(c)
         TEXT -> c.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY) && !People.allowed(c)
-        HAND -> People.whats(c) && !Hand.allowed(c)
         ALARM -> Build.VERSION.SDK_INT >= 34 && !c.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
         BLUE -> Near.get(c).blue.let { it.adapter != null && !it.paired }
     }

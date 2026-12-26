@@ -142,7 +142,5 @@
     <string name="quiet_access">The phone stays loud. In the LinkAgent app, switch on "Notifications on the laptop" once, then it can be quiet, too.</string>
     <string name="files_far">The laptop is not near. Files go straight between the two, over the same Wi-Fi or the cable.</string>
     <string name="people_off">This phone may not use your contacts, SMS and calls for you yet. Open LinkAgent there, then Settings, Finish setting up. Nothing was sent.</string>
-    <string name="hand">LinkAgent sends</string>
-    <string name="hand_about">Presses Send in WhatsApp for a message you just approved on the laptop. It does this only within 12 seconds of your yes, only in WhatsApp, and only if the chat holds exactly those words. It does nothing else.</string>
     <string name="channel_alarms">Alarms</string>
 </resources>

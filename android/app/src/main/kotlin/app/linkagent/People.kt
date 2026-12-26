@@ -2,11 +2,9 @@ package app.linkagent
 
 import android.Manifest.permission.CALL_PHONE
 import android.Manifest.permission.READ_CONTACTS
-import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.ClipData
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,12 +15,8 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * Whom the owner of this phone knows, and how to reach them when the laptop asks for it. The laptop only learns the names,
@@ -94,17 +88,16 @@ object People {
         if (to == null) return bad
         if (name != who && AlarmListener.write(name, text)) return "WhatsApp has it, for $name: \"$text\""
         val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send").buildUpon().appendQueryParameter("phone", to.substringBefore('@')).appendQueryParameter("text", text).build()).setPackage(app)
-        return open(c, i, text, "Send to $name", text, name)
+        return open(c, i, "Send to $name", text, name)
     }
 
-    /** Opens WhatsApp with everything filled in. Send is pressed by [Hand] if the user allowed that, otherwise by the user. */
-    private fun open(c: Context, i: Intent, text: String?, title: String, about: String, name: String): String {
+    /**
+     * Opens WhatsApp with everything filled in, and the user presses Send. Doing that for them would need Android's accessibility,
+     * and payment apps refuse to work on a phone where any app has it.
+     */
+    private fun open(c: Context, i: Intent, title: String, about: String, name: String): String {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val shut = locked(c)
-        if (Hand.on && !shut) {
-            val went = Hand.press(text) { c.startActivity(i) }
-            return if (went) "Sent to $name in WhatsApp." else "The chat with $name is open on your phone with everything filled in, but I could not press Send. Tap it there."
-        }
         Handoff.show(c, title, about, i)
         return if (shut) "Your phone is locked, so it waits there: tap the notification to send it to $name."
         else "It is ready on your phone. Tap Send there, to $name."
@@ -147,60 +140,6 @@ object People {
         if (to == null) return Ringing.say(c, "$bad $file is in your phone's Download folder.")
         val i = Intent(Intent.ACTION_SEND).setType(kind(file)).putExtra(Intent.EXTRA_STREAM, uri).putExtra("jid", to).setPackage(app).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         i.clipData = ClipData.newRawUri(file, uri)
-        Ringing.say(c, open(c, i, null, "Send $file to $name", "Tap to send it with WhatsApp", name))
-    }
-}
-
-/**
- * Presses Send in WhatsApp, and nothing else: only for some seconds after the user approved a message on the laptop, and only
- * if the words in the chat are the approved ones. Android calls this accessibility. It does nothing until the user turns it on.
- */
-class Hand : AccessibilityService() {
-    override fun onServiceConnected() { it = this }
-    override fun onUnbind(i: Intent?): Boolean { it = null; return false }
-    override fun onInterrupt() {}
-
-    override fun onAccessibilityEvent(e: AccessibilityEvent?) = look()
-
-    private fun look() {
-        val j = job ?: return
-        if (SystemClock.elapsedRealtime() > j.until) { job = null; return }
-        val root = rootInActiveWindow ?: return
-        val app = root.packageName?.toString() ?: return
-        if (app != "com.whatsapp" && app != "com.whatsapp.w4b") return
-        fun one(id: String): AccessibilityNodeInfo? = root.findAccessibilityNodeInfosByViewId("$app:id/$id").firstOrNull()
-        if (j.text != null && one("entry")?.text?.toString()?.trim() != j.text.trim()) return
-        val send = one("send") ?: return
-        if (!send.isEnabled || !send.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-        job = null
-        j.done.countDown()
-    }
-
-    private class Job(val text: String?, val until: Long) { val done = CountDownLatch(1) }
-
-    companion object {
-        @Volatile private var it: Hand? = null
-        @Volatile private var job: Job? = null
-        val on get() = it != null
-        private const val PATIENCE = 12_000L
-
-        /** Whether it is switched on in Android's settings. */
-        fun allowed(c: Context) = Settings.Secure.getString(c.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
-            .any { ComponentName.unflattenFromString(it) == ComponentName(c, Hand::class.java) }
-
-        /** Does [open], and presses Send as soon as it is there. With [text] only if that is what the chat has. */
-        fun press(text: String?, open: () -> Unit): Boolean {
-            val me = it ?: return false
-            val j = Job(text, SystemClock.elapsedRealtime() + PATIENCE)
-            job = j
-            if (runCatching(open).onFailure { Log.w("LinkAgent", "open: $it") }.isFailure) { job = null; return false }
-            // Some screens settle without another event.
-            for (n in 0 until (PATIENCE / 500).toInt()) {
-                if (j.done.await(500, TimeUnit.MILLISECONDS)) return true
-                me.mainExecutor.execute { me.look() }
-            }
-            job = null
-            return j.done.count == 0L
-        }
+        Ringing.say(c, open(c, i, "Send $file to $name", "Tap to send it with WhatsApp", name))
     }
 }

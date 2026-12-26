@@ -241,8 +241,8 @@ Android then cancels the app's alarms until you open it again.
 - **Copy and paste:** what you copy on the laptop is ready on the phone. The other way takes one tap, because Android lets no app
   read the clipboard in the background.
 - **Texting:** "text mum I'm late" asks, then answers her last message in the same app, or opens WhatsApp on the phone with the
-  words ready to send, or sends an SMS if she has no WhatsApp or you say "sms". "LinkAgent sends" in Android's accessibility
-  settings presses Send in WhatsApp for you, only for a message you just approved.
+  words ready to send, or sends an SMS if she has no WhatsApp or you say "sms". In WhatsApp you tap Send yourself:
+  an app that could do it for you needs Android's accessibility, and Google Pay and others then block payments.
 - **Live screen:** the laptop's screen on the phone, with touch, keyboard, touchpad, slide remote and pen. KDE asks once at the
   laptop whether that is allowed. Same network only.
 

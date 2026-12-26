@@ -32,6 +32,11 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.11", "26 December 2026", "Pay in peace", listOf(
+        "The option to press Send in WhatsApp for you is gone. Payment apps such as Google Pay refuse to work while any app has that access",
+        "WhatsApp messages open ready to go, and you tap Send",
+        "On the laptop: Steam games by name, all Steam downloads on Activity, and the chat with Meta+Space",
+    )),
     Release("1.10", "26 December 2026", "Cinema", listOf(
         "The laptop's videos play on the phone, straight from the laptop and without filling the phone. It remembers where you stopped",
         "Magnet links: paste one on the Activity page or in the chat, or tap one in the browser",

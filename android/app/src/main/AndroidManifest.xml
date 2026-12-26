@@ -138,15 +138,6 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
-        <!-- Presses Send in WhatsApp after the user approved a message. Does nothing until it is turned on in Android's settings -->
-        <service
-            android:name=".Hand"
-            android:exported="true"
-            android:label="@string/hand"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
-            <meta-data android:name="android.accessibilityservice" android:resource="@xml/hand" />
-        </service>
         <!-- Does nothing until the user turns it on in Android's settings -->
         <service
             android:name=".AlarmListener"

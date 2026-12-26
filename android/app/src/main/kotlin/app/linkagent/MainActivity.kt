@@ -433,7 +433,6 @@ class MainActivity : ComponentActivity(), Acts {
         Step.SPOT -> open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
         Step.BLUE -> blue()
         Step.TEXT -> allow.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.SEND_SMS, Manifest.permission.CALL_PHONE))
-        Step.HAND -> ask(Ask(s.title, s.text, listOf(getString(R.string.open_settings) to { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })))
         Step.ALARM -> open(Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:$packageName")))
     }
 

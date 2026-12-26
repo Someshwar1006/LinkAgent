@@ -306,6 +306,18 @@ pub fn shell(root: &Path, command: &str) -> Res<String> {
     adb(&["-s", &serial, "shell", command])
 }
 
+/// Puts the app's newest version on the phone, and opens it there again. Android asks nothing on this way.
+pub fn install(root: &Path) -> Res<()> {
+    let app = root.join("bin/linkagent.apk");
+    let serial = phone(root)?;
+    let said = adb(&["-s", &serial, "install", "-r", &app.to_string_lossy()])?;
+    if !said.contains("Success") {
+        return Err(format!("The laptop could not install it. {}", said.lines().last().unwrap_or_default()).trim_end().into());
+    }
+    let _ = adb(&["-s", &serial, "shell", "am start -n app.linkagent/.MainActivity"]);
+    Ok(())
+}
+
 /// Copies a file from the phone to `to`.
 pub fn pull(root: &Path, from: &str, to: &Path) -> Res<()> {
     let serial = phone(root)?;

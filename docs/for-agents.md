@@ -31,6 +31,18 @@ Exit code 0 does not mean that the owner has read it.
 
 `linkagent ping "The backup is done"` is the same command under a shorter name.
 
+### With a picture
+
+```
+linkagent ping --from "Claude" --image /path/to/shot.png "The new start page is ready"
+```
+
+The picture is in the notification and stays in the chat, on the phone and in the widget. Any picture file up to 60 MB works.
+A copy is made, at most 1600 pixels wide, so the file may be deleted afterwards. A file that is no picture is refused.
+
+Every sender has a colour of its own, which follows from `--from`: Claude is orange, Gemini blue, Codex green. Use the same
+name every time.
+
 ## Say how far a job is
 
 ```
@@ -132,7 +144,7 @@ switch them on, in the app under "Finish setting up".
 
 ## As tools for Claude and other AI agents (MCP)
 
-`linkagent mcp` offers the same as tools: `ping`, `report`, `ask`, `do` and `send_file`. The owner adds it once, for all
+`linkagent mcp` offers the same as tools: `ping` (with an optional `image`), `report`, `ask`, `do` and `send_file`. The owner adds it once, for all
 projects, with this command:
 
 ```

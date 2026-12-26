@@ -77,6 +77,7 @@ const HELP: &str = "LinkAgent
   linkagent devices                   paired phones
   linkagent revoke <id | name>        stop trusting a phone
   linkagent tell \"<text>\"             show a message on the phone. With --from <who> it says who it is from
+                                      and with --image <file> a picture comes with it and stays in the chat
   linkagent report --from <who> --task \"<work>\" --progress <0-100> [\"<what is happening>\"]
                                       show how far some work is, on the phone and in the widget. --done, --failed or
                                       --waiting instead of --progress ends it and tells the phone
@@ -397,8 +398,12 @@ fn main() -> ExitCode {
         ["devices" | "list-devices"] => go(&|p| command(p, Request::Devices)),
         ["revoke", rest @ ..] if !rest.is_empty() => go(&|p| command(p, Request::Revoke { which: rest.join(" ") })),
         ["tell" | "ping", rest @ ..] if !rest.is_empty() => {
-            let (rest, from, _) = named(rest);
-            go(&|p| command(p, Request::Tell { text: rest.join(" "), from: from.clone() }))
+            let (mut rest, from, _) = named(rest);
+            let image = rest.iter().position(|w| *w == "--image").filter(|i| i + 1 < rest.len()).map(|i| rest.drain(i..i + 2).nth(1).unwrap());
+            go(&|p| {
+                let image = image.map(|i| std::fs::canonicalize(i).map_err(|e| io::Error::new(e.kind(), format!("{i}: {e}")))).transpose()?;
+                command(p, Request::Tell { text: rest.join(" "), from: from.clone(), image })
+            })
         }
         ["report", rest @ ..] if !rest.is_empty() => {
             let (r, from) = report(rest);

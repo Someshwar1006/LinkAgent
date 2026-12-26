@@ -65,6 +65,9 @@ pub enum Request {
         text: String,
         #[serde(default)]
         from: String,
+        /// A picture that stays in the conversation.
+        #[serde(default)]
+        image: Option<PathBuf>,
     },
     /// The phone must not go to sleep for so many seconds, because one of its apps is in a window here. No answer in words.
     Awake {
@@ -316,6 +319,34 @@ fn found(t: Thing, now: &Zoned) -> Outcome {
     Outcome::Ask(format!("{whose}{}", t.label(now)), options, Then::File(t))
 }
 
+/// The name of the site if [text] is only a link, and to a page instead of a file. A reel or a video that somebody shares is
+/// to be seen, not downloaded.
+fn page(text: &str) -> Option<String> {
+    let t = text.trim();
+    let rest = t.strip_prefix("https://").or_else(|| t.strip_prefix("http://"))?;
+    if t.contains(char::is_whitespace) || t.len() > 2000 {
+        return None;
+    }
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let last = path.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let kind = last.rsplit_once('.').map_or("", |(_, e)| e).to_lowercase();
+    let file = (1..=8).contains(&kind.len()) && kind.chars().all(|c| c.is_ascii_alphanumeric()) && !matches!(kind.as_str(), "html" | "htm" | "php" | "aspx" | "jsp");
+    if file || host.is_empty() {
+        return None;
+    }
+    let host = host.split(['@', ':']).next().unwrap_or("").to_lowercase();
+    Some(match host.trim_start_matches("www.").trim_start_matches("m.").trim_start_matches("vm.") {
+        "instagram.com" if path.starts_with("reel") => "Instagram reel".into(),
+        "instagram.com" => "Instagram".into(),
+        "youtube.com" | "youtu.be" => "YouTube".into(),
+        "tiktok.com" | "vt.tiktok.com" => "TikTok".into(),
+        "x.com" | "twitter.com" => "X".into(),
+        "reddit.com" | "redd.it" => "Reddit".into(),
+        "open.spotify.com" | "spotify.link" => "Spotify".into(),
+        h => h.into(),
+    })
+}
+
 pub fn button(label: &str, say: &str) -> Button {
     Button { label: label.into(), say: say.into() }
 }
@@ -455,6 +486,13 @@ impl Agent {
                     return self.answer(Ok(Outcome::Next(Next::Plan(Box::new(run)), String::new())), text, source, &now);
                 }
                 // A whole reminder may contain an "and"; the name of an app or a file is cut if both sides are commands.
+                if let Some(site) = page(&text) {
+                    if source != "cli" {
+                        let _ = self.exec.notify(&format!("{site} link"), &text, &[], false).await;
+                    }
+                    let l = vec![button("Open on the laptop", &format!("open {}", text.trim()))];
+                    return self.answer(Ok(Outcome::Offer(format!("Got your {site} link.").replace("your  ", "your "), l)), text, source, &now);
+                }
                 let whole = intent::parse(&text, &now);
                 if !matches!(whole, Intent::Do(ref a) if !matches!(a, Action::Open(_) | Action::SendFile(_))) {
                     if let Some(steps) = crate::pieces::several(&text, &now) {

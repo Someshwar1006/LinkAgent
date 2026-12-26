@@ -85,6 +85,47 @@ pub fn known(root: &Path, name: &str) -> Option<PathBuf> {
     (id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| root.join(DIR).join(name))
 }
 
+/// Makes a copy of a program's picture for the conversation, small enough for a phone far away. Returns its name in
+/// data/screenshots and its size. Those that are in no line any more (`used`) go.
+pub fn keep(root: &Path, from: &Path, used: std::collections::HashSet<String>) -> Result<(String, u64), String> {
+    let dir = root.join("data/screenshots");
+    let m = from.metadata().map_err(|e| format!("{}: {e}", from.display()))?;
+    if !m.is_file() || m.len() > 60 << 20 {
+        return Err("That is not a picture, or it is larger than 60 MB.".into());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let n = f.file_name().to_string_lossy().into_owned();
+        // Not one that is being made for another line right now.
+        let old = f.metadata().ok().and_then(|m| m.modified().ok()?.elapsed().ok()).is_some_and(|t| t.as_secs() > 600);
+        if n.starts_with(SENT) && old && !used.contains(&n) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    let name = format!("{SENT}{}.jpg", &linkagent_core::hex(&linkagent_core::random())[..16]);
+    let to = dir.join(&name);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file", "-i"])
+        .arg(from)
+        .args(["-frames:v", "1", "-vf", "scale=w='min(1600,iw)':h=-2", "-q:v", "4"])
+        .arg(&to)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match (out, to.metadata()) {
+        (Ok(s), Ok(m)) if s.success() && m.len() > 0 => Ok((name, m.len())),
+        (Err(e), _) => Err(format!("ffmpeg could not be started: {e}")),
+        _ => {
+            let _ = std::fs::remove_file(&to);
+            Err("That file is no picture I can read.".into())
+        }
+    }
+}
+
+/// How the names of pictures begin that programs have sent.
+const SENT: &str = "sent-";
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -25,7 +25,7 @@ pub struct Button {
 pub enum Card {
     /// The jobs with these ids, live.
     Jobs { ids: Vec<String> },
-    /// A picture of the laptop's screen, by its name in data/screenshots.
+    /// A picture of the laptop's screen, or one that a program sent, by its name in data/screenshots.
     Picture {
         name: String,
         size: u64,
@@ -69,7 +69,7 @@ pub struct Line {
     /// Written by the person, not by LinkAgent.
     #[serde(default)]
     pub me: bool,
-    /// Which device it was written on.
+    /// Which device it was written on, or which program says it, such as "Claude". Empty for LinkAgent itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,
     pub text: String,

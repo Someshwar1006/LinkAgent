@@ -103,6 +103,8 @@ The phone's private key is encrypted with a key held in Android's keystore and i
   last change, and the newer one wins. Deleted entries stay as a mark for 60 days, so they do not come back.
 - `chat` names the laptop's wallpaper as `paper-<hash>.jpg`, and `picture` fetches it like any other.
 - `tune` asks the laptop to connect to the phone as a Bluetooth speaker, or to end that. The sound itself is Bluetooth's own.
+- `install` asks the laptop to put its version of the app on the phone over wireless debugging. Local network only. If it cannot,
+  the app asks Android itself.
 - `view` opens the live screen: the laptop sends H.264 pictures, the phone sends touches and keys. Local network only.
 
 ## Live sound

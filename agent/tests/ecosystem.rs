@@ -2,6 +2,7 @@
 mod common;
 use common::*;
 use linkagent_core::client::Conn;
+use linkagent_core::chat::Card;
 use linkagent_core::{base64, Error, Kind, PhoneApp, ToLaptop, ToPhone};
 use std::io::Write;
 use std::sync::mpsc;
@@ -519,6 +520,24 @@ fn pings() {
     assert!(l.cli(&["report", "--from", "Claude", "--task", "app", "--done", "Installed"]).contains("Told your phone"));
     let new = news(&mut c, new.rev);
     assert_eq!(new.lines.iter().filter(|l| l.ping).count(), 2, "{:?}", new.lines);
+    assert!(new.lines.iter().any(|l| l.from == "Claude" && l.text == "The build is done"), "{:?}", new.lines);
+    // With a picture, which the phone can get and which is no other file.
+    let shot = l.home.join("shot.ppm");
+    std::fs::write(&shot, [b"P6 2000 100 255\n".to_vec(), vec![90; 600_000]].concat()).unwrap();
+    assert!(l.cli(&["ping", "--from", "Claude", "--image", shot.to_str().unwrap(), "New page"]).contains("Sent to Note"));
+    let with = news(&mut c, new.rev);
+    let Some(Card::Picture { name, size, .. }) = with.lines.iter().find(|l| l.text == "New page").and_then(|l| l.card.clone()) else { panic!("{:?}", with.lines) };
+    assert!(name.starts_with("sent-") && size > 100, "{name} {size}");
+    assert!(matches!(c.ask(&ToLaptop::Picture { id: "i".into(), name, at: 0 }), Ok(ToPhone::Part { .. })));
+    std::fs::write(l.home.join("no.txt"), "secret").unwrap();
+    assert!(l.cli(&["ping", "--image", l.home.join("no.txt").to_str().unwrap(), "x"]).contains("no picture"));
+    // A reel that somebody shares from the phone is shown and can be opened. It is not downloaded.
+    let reel = "https://www.instagram.com/reel/abc123/?igsh=x";
+    assert!(matches!(c.ask(&ToLaptop::Do { id: "r1".into(), text: reel.into(), at: now(), chat: true }), Ok(ToPhone::Result { ok: true, .. })));
+    until("the link shows", || l.output().contains(&format!("Instagram reel link: {reel}")));
+    let with = news(&mut c, with.rev);
+    assert!(with.lines.iter().any(|l| l.buttons.iter().any(|b| b.say == format!("open {reel}"))), "{:?}", with.lines);
+    let new = with;
     // Written on the phone: a notification on the laptop, and none on the phone.
     let ToPhone::Result { ok, msg, .. } = c.ask(&ToLaptop::Do { id: "p1".into(), text: "ping \"back in 5 minutes\"".into(), at: now(), chat: false }).unwrap() else { panic!() };
     assert!(ok && msg.contains("shows on the laptop"), "{msg}");

@@ -140,6 +140,8 @@ pub enum Msg {
     Mains,
     /// Something was copied on this laptop.
     Copied,
+    /// A program's message with a picture, which is ready now: text, who, name and size.
+    Shown(String, String, Result<(String, u64), String>, oneshot::Sender<crate::agent::Reply>),
     /// The picture on the desktop.
     Paper(Option<(String, u64)>),
     /// Whether a game runs.

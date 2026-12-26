@@ -813,7 +813,9 @@ impl Phones {
         self.reports_rev = self.chat.touch();
         if over {
             self.agent.log("cli", "report", true, &from);
-            self.alert(&said.replacen(", just now", "", 1), state, Vec::new());
+            let said = said.replacen(", just now", "", 1);
+            let said = said.strip_prefix(&format!("{from}, ")).map(String::from).unwrap_or(said);
+            self.put(&from, &said, state, None, Vec::new(), true);
         }
         Reply { ask: None, ok: true, msg: if over { "Told your phone and the widget.".into() } else { "Shown on your phone and in the widget.".into() } }
     }
@@ -1759,15 +1761,16 @@ impl Phones {
 
     /// Says something in the conversation that nobody asked for just now.
     fn announce(&mut self, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>) {
-        self.put(text, state, card, buttons, false);
+        self.put("", text, state, card, buttons, false);
     }
 
     /// Like `announce`, and a notification on the phone even while the app is open there: somebody waits for this.
     fn alert(&mut self, text: &str, state: State, buttons: Vec<Button>) {
-        self.put(text, state, None, buttons, true);
+        self.put("", text, state, None, buttons, true);
     }
 
-    fn put(&mut self, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>, ping: bool) {
+    /// [from] is the program that says it, or nobody for LinkAgent itself.
+    fn put(&mut self, from: &str, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>, ping: bool) {
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(16);
         self.chat.put(Line {
@@ -1775,7 +1778,7 @@ impl Phones {
             rev: 0,
             at: Zoned::now().timestamp().as_second(),
             me: false,
-            from: String::new(),
+            from: from.into(),
             text: text.into(),
             state,
             ask: None,
@@ -2143,7 +2146,7 @@ impl Phones {
         }
         let (id, now) = (self.new_id(), Zoned::now().timestamp().as_second());
         let wait = wait.clamp(10, 86_400);
-        self.announce(&said(from, text), State::Done, None, Vec::new());
+        self.put(from, text, State::Done, None, Vec::new(), false);
         let line = self.chat.lines.last().map(|l| l.id.clone()).unwrap_or_default();
         let ask = Ask { id: id.clone(), options, until: now + wait as i64 };
         self.chat.change(&line, |l| l.ask = Some(ask));
@@ -2847,6 +2850,19 @@ impl Phones {
                 return self.reply(back(id.clone()), ToPhone::Result { id, ok, msg, ask: None });
             }
             ToLaptop::Ringing { .. } | ToLaptop::Quiet { .. } | ToLaptop::Said { .. } => unreachable!("goes to ringing()"),
+            ToLaptop::Install { id } => {
+                if letter.is_some() || self.agent.exec.dry {
+                    return self.reply(back(String::new()), ToPhone::Result { id, ok: false, msg: "Not from here.".into(), ask: None });
+                }
+                let (back, tx, root) = (back(id.clone()), self.tx.clone(), self.agent.paths.root.clone());
+                self.agent.log(&d.source(), "update the app", true, "started");
+                tokio::task::spawn_local(async move {
+                    let r = tokio::task::spawn_blocking(move || crate::mirror::install(&root)).await.unwrap_or_else(|e| Err(e.to_string()));
+                    let (ok, msg) = r.map_or_else(|e| (false, e), |()| (true, String::new()));
+                    let _ = tx.send(Msg::Reply(back, ToPhone::Result { id, ok, msg, ask: None })).await;
+                });
+                return;
+            }
             // Only means something at the start of a direct connection.
             ToLaptop::Sound { .. } | ToLaptop::Hear { .. } | ToLaptop::View { .. } => {
                 return self
@@ -3071,14 +3087,14 @@ impl Phones {
             l.push(r.map_or_else(|e| Reply { ask: None, ok: false, msg: e }, |_| Reply { ask: None, ok: true, msg: "It shows on the laptop now.".into() }));
         }
         if there {
-            l.push(self.tell(&text, ""));
+            l.push(self.tell(&text, "", None));
         }
         let msg: Vec<_> = l.iter().map(|r| r.msg.trim_end_matches('.')).collect();
         Reply { ask: None, ok: l.iter().all(|r| r.ok), msg: format!("{}.", msg.join(". ")) }
     }
 
-    fn tell(&mut self, text: &str, from: &str) -> Reply {
-        let text = &said(from, text);
+    fn tell(&mut self, words: &str, from: &str, card: Option<Card>) -> Reply {
+        let text = &said(from, words);
         let list = self.agent.devices.borrow().list.clone();
         if list.is_empty() {
             return Reply { ask: None, ok: false, msg: "No phone is paired. Pair one with: ./linkagent pair".into() };
@@ -3086,7 +3102,7 @@ impl Phones {
         let (near, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|d| self.hears(&d.id));
         let mut near: Vec<_> = near.into_iter().map(|d| d.name).collect();
         if !near.is_empty() {
-            self.alert(text, State::Done, Vec::new());
+            self.put(from, words, State::Done, card.clone(), Vec::new(), true);
             if list.is_empty() || self.relay.is_none() {
                 let msg = format!("Sent to {}", near.join(", "));
                 self.agent.log("cli", "tell", true, &msg);
@@ -3095,10 +3111,14 @@ impl Phones {
         }
         if self.relay.is_none() {
             // It is in the conversation, which the phone asks for as soon as it is back.
-            self.alert(text, State::Done, Vec::new());
+            self.put(from, words, State::Done, card, Vec::new(), true);
             let msg = "Your phone is not connected right now. It shows there as soon as it is back.";
             self.agent.log("cli", "tell", true, msg);
             return Reply { ask: None, ok: true, msg: msg.into() };
+        }
+        // The picture waits in the conversation, which the phone gets when somebody opens the app.
+        if near.is_empty() && card.is_some() {
+            self.put(from, words, State::Done, card, Vec::new(), false);
         }
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(32);
@@ -3663,8 +3683,17 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         if let Ok(t) = agent.exec.clipboard().await {
                             if t != p.clip.0 && t.len() <= 8000 && !t.trim().is_empty() {
                                 p.clip = (t, p.chat.touch());
+                                // To be there when somebody takes the phone out to paste it.
+                                (p.urgent, p.wake) = (true, true);
                             }
                         }
+                        continue;
+                    }
+                    Msg::Shown(text, from, r, back) => {
+                        let _ = back.send(match r {
+                            Ok((name, size)) => p.tell(&text, &from, Some(Card::Picture { name, size, screens: Vec::new() })),
+                            Err(msg) => Reply { ask: None, ok: false, msg },
+                        });
                         continue;
                     }
                     Msg::View(d, picture, back) => {
@@ -3704,7 +3733,16 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                 let reply = match req {
                     Request::Status => Reply { ask: None, ok: true, msg: status(&p.agent, &p.lan, p.relay_state(), since, &p.ways()) },
                     Request::Stop => Reply { ask: None, ok: true, msg: "Stopped".into() },
-                    Request::Tell { text, from } => p.tell(&text, &from),
+                    Request::Tell { text, from, image: None } => p.tell(&text, &from, None),
+                    Request::Tell { text, from, image: Some(file) } => {
+                        let used = p.chat.lines.iter().filter_map(|l| match &l.card { Some(Card::Picture { name, .. }) => Some(name.clone()), _ => None }).collect();
+                        let (root, tx) = (p.agent.paths.root.clone(), p.tx.clone());
+                        tokio::task::spawn_local(async move {
+                            let r = tokio::task::spawn_blocking(move || crate::paper::keep(&root, &file, used)).await;
+                            let _ = tx.send(Msg::Shown(text, from, r.unwrap_or_else(|e| Err(e.to_string())), back)).await;
+                        });
+                        continue;
+                    }
                     Request::Awake { secs } => p.awake(secs),
                     Request::Report { from, task, text, phase, percent } => p.report(linkagent_core::chat::Report { from, task, text, phase, percent, at: Zoned::now().timestamp().as_second() }),
                     Request::Ask { text, options, from, wait } => {

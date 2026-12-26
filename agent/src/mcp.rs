@@ -23,7 +23,7 @@ fn tools() -> Value {
         {
             "name": "ping",
             "description": "Show a notification on the owner's phone and in the widget on their desktop. For something they should know now.",
-            "inputSchema": { "type": "object", "required": ["message"], "properties": { "message": text("One or two short sentences. What happened comes first.") } }
+            "inputSchema": { "type": "object", "required": ["message"], "properties": { "message": text("One or two short sentences. What happened comes first."), "image": text("Full path of a picture on this laptop, such as a screenshot or a render. It stays in the conversation on the phone and the desktop. Optional.") } }
         },
         {
             "name": "report",
@@ -63,7 +63,10 @@ fn request(name: &str, a: &Value, from: &str) -> Result<Request, String> {
     let need = |k: &str| text(k).ok_or(format!("{k} is missing."));
     let from = from.to_string();
     Ok(match name {
-        "ping" => Request::Tell { text: need("message")?, from },
+        "ping" => {
+            let image = text("image").map(|p| std::fs::canonicalize(&p).map_err(|e| format!("{p}: {e}"))).transpose()?;
+            Request::Tell { text: need("message")?, from, image }
+        }
         "report" => {
             let phase = match need("state")?.as_str() {
                 "running" => Phase::Running,

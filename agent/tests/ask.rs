@@ -37,7 +37,7 @@ fn a_question_from_another_program() {
             }
         };
         let q = line.ask.unwrap();
-        assert_eq!((line.text.as_str(), q.options.as_slice()), ("Builder: Deploy it?", ["Yes".to_string(), "Not today".into()].as_slice()));
+        assert_eq!((line.from.as_str(), line.text.as_str(), q.options.as_slice()), ("Builder", "Deploy it?", ["Yes".to_string(), "Not today".into()].as_slice()));
         assert!((590..=600).contains(&(q.until - now())), "ten minutes");
         let m = ToLaptop::Pick { id: format!("p{n:?}"), ask: q.id.clone(), n, chat: true };
         assert_eq!(result(c.ask(&m)), (true, "Builder has your answer.".into()));
@@ -78,6 +78,7 @@ fn a_message_waits_for_the_phone() {
     let (key, code) = l.paired("Note");
     assert_eq!(said(l.cmd(&["tell", "--from", "Builder", "All", "tests", "pass"]).output().unwrap()), (true, "Your phone is not connected right now. It shows there as soon as it is back.".into()));
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
-    assert_eq!(news(&mut c, 0).lines.last().unwrap().text, "Builder: All tests pass");
+    let last = news(&mut c, 0).lines.pop().unwrap();
+    assert_eq!((last.from.as_str(), last.text.as_str()), ("Builder", "All tests pass"));
     assert_eq!(l.cli(&["tell", "And", "now"]).trim(), "Sent to Note");
 }

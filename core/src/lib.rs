@@ -389,6 +389,8 @@ pub enum ToLaptop {
         #[serde(default)]
         of: u32,
     },
+    /// The app wants its new version. The laptop puts it there itself if it can, which asks nobody anything.
+    Install { id: String },
     /// Opens a film, a song, a picture or a document on the laptop.
     Show { id: String, path: String },
     /// An alarm rings on the phone, or the phone rings to be found. Over the local network the answer is held back

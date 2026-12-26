@@ -500,3 +500,15 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
 
 - The live screen from away. It needs far more data than the free relay is made for, and KDE has often forgotten its permission after a
   restart ([bug 480235](https://bugs.kde.org/show_bug.cgi?id=480235), [bug 512182](https://bugs.kde.org/show_bug.cgi?id=512182)).
+
+## Lights
+
+- "lights out" (or the switch on the app's Laptop page) turns off all screens, the lights of the keyboard and the mouse and
+  the light under the laptop's own keys. The laptop stays on, awake and unlocked. "lights on", or moving the mouse, brings
+  everything back.
+- The keyboard is an MK4100 Mercury (36ae:fe9c). `agent/src/keyboard.rs` sends lighting commands only and writes only what
+  has changed, because the keyboard keeps every change in a memory that wears out. The user's own lights are saved in
+  `data/lights.json` before the first change, and "keyboard lights normal" brings them back.
+- What lights up by itself has switches: `auto progress`, `auto signals`, `auto gamekeys`, `auto wallkeys`, `auto lockdark`, each `on` or `off`.
+- The mouse is a Razer DeathAdder Essential (1532:0098). Its lights need a permission once:
+  `sudo cp tools/60-linkagent-mouse.rules /etc/udev/rules.d/`, then plug it out and in.

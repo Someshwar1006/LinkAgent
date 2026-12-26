@@ -550,6 +550,7 @@ struct Phones {
     reports_rev: u64,
     /// Commands in a terminal that take long, and where the programs of this laptop are listed.
     chores: crate::chores::Chores,
+    disks: crate::disks::Disks,
     proc: Option<std::path::PathBuf>,
     glance: Option<std::time::Instant>,
     triggers: crate::triggers::Triggers,
@@ -2456,13 +2457,26 @@ impl Phones {
         if let Some(proc) = &self.proc {
             // Switched off, there is nothing to see.
             let on = self.care.on("commands");
-            if !on && !self.chores.list().is_empty() {
-                self.chores = Default::default();
+            if !on && (!self.chores.list().is_empty() || self.disks.list().is_some()) {
+                (self.chores, self.disks) = Default::default();
                 self.reports_rev = self.chat.touch();
             } else if on && self.glance.is_none_or(|t| t.elapsed() >= Duration::from_secs(4)) {
                 self.glance = Some(std::time::Instant::now());
                 if self.chores.look(proc, &self.agent.works.borrow(), now) {
                     self.reports_rev = self.chat.touch();
+                }
+                // Without an answer it stays as it was.
+                let titles = if self.chores.parts { self.agent.exec.titles("partitionmanager").await } else { Some(Vec::new()) };
+                if let Some(l) = titles {
+                    let up = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                    let (changed, over) = self.disks.look(&l, std::path::Path::new("/sys"), now, up);
+                    if changed {
+                        self.reports_rev = self.chat.touch();
+                    }
+                    if let Some((ok, what)) = over {
+                        let (text, state) = if ok { (format!("Partition Manager is done: {what}."), State::Done) } else { (format!("Partition Manager stopped before the end: {what}. Look at the laptop."), State::Failed) };
+                        self.announce(&text, state, None, Vec::new());
+                    }
                 }
             }
         }
@@ -2486,7 +2500,7 @@ impl Phones {
     fn next_look(&mut self) {
         let every = if self.jobs.watching() {
             Duration::from_secs(1)
-        } else if self.chores.busy() {
+        } else if self.chores.busy() || self.disks.busy() {
             Duration::from_secs(5)
         } else if self.jobs.desk_busy() || self.proc.is_some() {
             Duration::from_secs(10)
@@ -2655,7 +2669,7 @@ impl Phones {
         let jobs = self.jobs.list().into_iter().filter(|j| j.phase == Phase::Running).map(|j| j.percent);
         let works = self.agent.works.borrow();
         let runs: Vec<Option<u8>> = jobs.chain(works.0.iter().filter(|r| r.phase == Phase::Running && now - r.at < 3600).map(|r| r.percent))
-            .chain(self.chores.list().into_iter().filter(|r| r.phase == Phase::Running).map(|r| r.percent)).collect();
+            .chain(self.disks.list().into_iter().chain(self.chores.list()).filter(|r| r.phase == Phase::Running).map(|r| r.percent)).collect();
         drop(works);
         let far = runs.iter().flatten().min().copied();
         self.lights.progress((!runs.is_empty()).then_some(far));
@@ -2663,7 +2677,7 @@ impl Phones {
 
     /// Keeps the laptop from sleeping on its own while something runs.
     async fn stay_awake(&mut self) {
-        match (self.jobs.running(), self.jobs.awake.is_some()) {
+        match (self.jobs.running() || self.disks.busy(), self.jobs.awake.is_some()) {
             (true, false) if !self.agent.exec.dry => {
                 self.jobs.awake = tokio::time::timeout(Duration::from_secs(1), crate::exec::stay_awake()).await.ok().flatten();
             }
@@ -2704,7 +2718,7 @@ impl Phones {
         n.reminders = self.rems;
         // The widget says 0 the first time, a phone comes with a number from before.
         if self.reports_rev > since || fresh || since == 0 {
-            n.reports = Some(self.agent.works.borrow().0.iter().cloned().chain(self.chores.list()).collect());
+            n.reports = Some(self.agent.works.borrow().0.iter().cloned().chain(self.disks.list()).chain(self.chores.list()).collect());
         }
         if !device.is_empty() {
             n.app = if self.care.on("updates") { self.app } else { 0 };
@@ -3520,6 +3534,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         alarm: None,
         reports_rev: 0,
         chores: Default::default(),
+        disks: Default::default(),
         glance: None,
         // Tests have programs of their own to look at, or none.
         proc: std::env::var_os("LINKAGENT_PROC").map(Into::into).or_else(|| (!agent.exec.dry).then(|| "/proc".into())),

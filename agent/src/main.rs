@@ -16,6 +16,7 @@ mod blue;
 mod bus;
 mod care;
 mod chores;
+mod disks;
 mod chat;
 mod daemon;
 mod daily;

@@ -32,6 +32,8 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.16.1", "27 December 2026", "Knock on wood", listOf(
+        "Notifications sound like three knocks on wood. The other sounds are still in Settings")),
     Release("1.16", "27 December 2026", "A new voice", listOf(
         "The laptop's card no longer repeats its own numbers. Swipe it for your next reminder, what is new on the laptop, and something to try",
         "Lights out turns the whole keyboard into a green progress bar while something runs. Its colour and style are yours to choose",

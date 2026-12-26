@@ -369,6 +369,20 @@ impl Exec {
     }
 
     /// `later` leaves time for the answer to reach the phone first.
+    /// The titles of one program's windows, as KWin gives them to the search bar. Nothing if it does not answer.
+    pub async fn titles(&self, program: &str) -> Option<Vec<String>> {
+        if self.dry {
+            return Some(Vec::new());
+        }
+        type Hit = (String, String, String, i32, f64, std::collections::HashMap<String, zbus::zvariant::OwnedValue>);
+        let bus = self.bus().await.ok()?;
+        let body = (program,);
+        let ask = bus.call_method(Some("org.kde.KWin"), "/WindowsRunner", Some("org.kde.krunner1"), "Match", &body);
+        let m = tokio::time::timeout(std::time::Duration::from_secs(1), ask).await.ok()?.ok()?;
+        let l: Vec<Hit> = m.body().deserialize().ok()?;
+        Some(l.into_iter().filter(|h| h.2 == program).map(|h| h.1).collect())
+    }
+
     pub async fn power(&self, what: Power, later: bool) -> Res<String> {
         let (method, doing) = match what {
             Power::Sleep => ("Suspend", "Going to sleep"),
@@ -377,6 +391,9 @@ impl Exec {
         };
         if self.dry {
             return Ok(format!("[dry run] {method}"));
+        }
+        if self.titles("partitionmanager").await.is_some_and(|l| crate::disks::working(&l)) {
+            return Err("Partition Manager is changing a drive right now. Stopping in the middle can destroy what is on it, so I leave the laptop on.".into());
         }
         let sys = crate::exec::connect(true).await.map_err(|e| format!("No system bus: {e}"))?;
         let (path, manager) = ("/org/freedesktop/login1", "org.freedesktop.login1.Manager");

@@ -537,6 +537,8 @@ class WakeReceiver : BroadcastReceiver() {
 /** Starts the line after the phone was switched on or the app was updated, and looks after it every quarter of an hour. */
 class LinkReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
+        // After an update the chosen sound is there before the first message.
+        Notes.channel(c)
         LinkService.look(c)
         val t = Talk.get(c)
         if (LinkService.on && !t.here) { LinkService.awake(c); Near.get(c).blue.again(); t.poke() }

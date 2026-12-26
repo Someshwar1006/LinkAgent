@@ -240,6 +240,8 @@ struct Chore {
 pub struct Chores {
     live: HashMap<u32, Chore>,
     over: Vec<Report>,
+    /// KDE Partition Manager is open.
+    pub parts: bool,
 }
 
 struct Stat {
@@ -312,9 +314,11 @@ impl Chores {
             c.split_whitespace().next().unwrap_or("").to_string()
         };
         let mut found: HashMap<u32, (Stat, String)> = HashMap::new();
+        self.parts = false;
         for d in std::fs::read_dir(proc).into_iter().flatten().flatten() {
             let Some(pid) = d.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
             let name = short(pid);
+            self.parts |= name == crate::disks::COMM;
             if listed(&name) {
                 found.extend(stat(&d.path()).map(|s| (pid, (s, name))));
             }

@@ -97,11 +97,12 @@ class CheckReceiver : BroadcastReceiver() {
 }
 
 object Notes {
-    /** The app's own sounds, by the names of their files. Empty is the phone's own. */
-    val SOUNDS = listOf("" to "The phone's own", "drop" to "Drop", "harp" to "Harp", "wood" to "Wood", "orbit" to "Orbit", "blip" to "Blip")
+    /** The app's own sounds, by the names of their files, and [OWN] for the phone's. */
+    val SOUNDS = listOf("wood" to "Wood", "drop" to "Drop", "harp" to "Harp", "orbit" to "Orbit", "blip" to "Blip", "own" to "The phone's own")
+    private const val OWN = "own"
     private const val ID = "voice"
 
-    fun sound(c: Context) = Store.get(c)["chime"].orEmpty().takeIf { n -> SOUNDS.any { it.first == n } } ?: ""
+    fun sound(c: Context) = Store.get(c)["chime"].orEmpty().takeIf { n -> SOUNDS.any { it.first == n } } ?: "wood"
 
     // By its name, because its number can be another one after an update.
     private fun file(c: Context, name: String) = android.net.Uri.parse("android.resource://${c.packageName}/raw/$name")
@@ -113,12 +114,12 @@ object Notes {
         val m = c.getSystemService(NotificationManager::class.java)
         val name = sound(c)
         // The first one is the channel of older versions, with whatever was set there.
-        val id = if (name.isEmpty()) "laptop" else "$ID-$name"
+        val id = if (name == OWN) "laptop" else "$ID-$name"
         if (m.getNotificationChannel(id) != null) return id
         val old = m.notificationChannels.filter { it.id == "laptop" || it.id.startsWith(ID) }
         val was = old.firstOrNull()
         m.createNotificationChannel(NotificationChannel(id, c.getString(R.string.channel), was?.importance ?: NotificationManager.IMPORTANCE_HIGH).apply {
-            if (name.isNotEmpty()) setSound(file(c, name), quietly)
+            if (name != OWN) setSound(file(c, name), quietly)
             enableVibration(was?.shouldVibrate() ?: true)
         })
         old.forEach { m.deleteNotificationChannel(it.id) }
@@ -133,7 +134,7 @@ object Notes {
         channel(c)
         runCatching {
             player?.release()
-            val from = if (name.isEmpty()) android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION) else file(c, name)
+            val from = if (name == OWN) android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION) else file(c, name)
             player = android.media.MediaPlayer().apply {
                 setAudioAttributes(quietly)
                 setDataSource(c, from)

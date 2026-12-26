@@ -2,6 +2,12 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.16.1: Knock on wood
+
+27 December 2026
+
+- Notifications sound like three knocks on wood. The other sounds are still in Settings.
+
 ## 1.16: A new voice
 
 27 December 2026

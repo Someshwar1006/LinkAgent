@@ -106,7 +106,7 @@ Rectangle {
         visible: chat.talks
         // As tall as what it holds, so that a short conversation sits right above where one writes.
         anchors { bottom: chips.top; left: parent.left; right: parent.right; leftMargin: 22; rightMargin: 22 }
-        height: Math.min(contentHeight, chips.y - strip.y - strip.height - 2 - (works.visible ? works.height + 18 : 0))
+        height: Math.min(contentHeight, chips.y - strip.y - strip.height - 2)
         clip: true
         spacing: 18
         header: Item { height: 16; width: 1 }
@@ -120,15 +120,6 @@ Rectangle {
         onMovementEnded: stick = atYEnd
         WheelHandler { onWheel: e => { list.contentY = Math.max(list.originY, Math.min(list.contentY - e.angleDelta.y * 0.6, list.originY + list.contentHeight - list.height)); list.stick = list.atYEnd } }
         Connections { target: chat.link; function onGrown() { list.look(); if (list.stick) Qt.callLater(list.positionViewAtEnd) } }
-    }
-
-    // What agents and builds are at, above the conversation.
-    Column {
-        id: works
-        visible: chat.talks && chat.link.works.length > 0
-        anchors { top: strip.bottom; left: parent.left; right: parent.right; margins: 14; topMargin: 10 }
-        spacing: 8
-        Repeater { model: chat.link.works.slice(0, 2); ReportCard { required property var modelData; width: works.width; r: modelData } }
     }
 
     // An empty conversation says what it is for.

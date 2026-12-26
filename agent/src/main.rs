@@ -84,7 +84,7 @@ const HELP: &str = "LinkAgent
   linkagent tell \"<text>\"             show a message on the phone. With --from <who> it says who it is from
                                       and with --image <file> a picture comes with it and stays in the chat
   linkagent report --from <who> --task \"<work>\" --progress <0-100> [\"<what is happening>\"]
-                                      show how far some work is, on the phone and in the widget. --done, --failed or
+                                      show how far some work is, on the phone. --done, --failed or
                                       --waiting instead of --progress ends it and tells the phone
   linkagent ask \"<question>\" \"<answer>\" [\"<answer>\" ...]
                                       ask on the phone and wait until an answer is tapped, or for --wait <minutes>

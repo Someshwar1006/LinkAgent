@@ -22,7 +22,6 @@ Rectangle {
     readonly property var job: link?.running[0] ?? null
     // The phone's most used apps, if there is room for them.
     readonly property bool apps: height >= 330 && (link?.apps ?? []).length > 0
-    readonly property var work: link?.works[0] ?? null
     property var asked: null
     property var last: null
     function look() {
@@ -68,7 +67,6 @@ Rectangle {
         anchors { top: head.bottom; bottom: shelf.top; left: parent.left; right: parent.right; topMargin: 14; leftMargin: 20; rightMargin: 20 }
         spacing: 10
         clip: true
-        ReportCard { width: parent.width; visible: card.work !== null && card.job === null; r: card.work ?? ({}); color: "transparent"; TapHandler { onTapped: card.opened() } }
         // What runs.
         Column {
             width: parent.width
@@ -84,7 +82,7 @@ Rectangle {
         }
         Say {
             width: parent.width
-            visible: card.asked !== null && card.last !== null && card.asked.at <= card.last.at && card.job === null && card.work === null
+            visible: card.asked !== null && card.last !== null && card.asked.at <= card.last.at && card.job === null
             text: card.asked?.text ?? ""
             color: Style.dim
             font.pixelSize: 13

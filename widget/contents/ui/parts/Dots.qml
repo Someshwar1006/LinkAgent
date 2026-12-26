@@ -1,13 +1,14 @@
 import QtQuick
 
-// A hundred dots are a hundred percent. Drawn once per change.
+// A hundred dots are a hundred percent, and there may be more than a hundred. Drawn once per change.
 Canvas {
     id: c
     property real value: 0
     property int columns: 50
     property bool warm: false
     property bool off: false
-    readonly property int rows: 100 / columns
+    property int most: 100
+    readonly property int rows: most / columns
     readonly property real cell: width / columns
     implicitHeight: rows * cell
     height: implicitHeight
@@ -25,9 +26,11 @@ Canvas {
     onPaint: {
         const g = getContext("2d")
         g.reset()
-        const lit = Math.max(0, Math.min(100, value))
+        const lit = Math.max(0, Math.min(most, value))
         for (let x = 0; x < columns; x++) {
-            const on = off ? Qt.color("#4a5078") : shade(columns > 1 ? x / (columns - 1) : 0)
+            // Louder than the laptop was built for shows in another colour.
+            const over = x * rows - 100
+            const on = off ? Qt.color("#4a5078") : over >= 0 && most > 100 ? mix(Qt.color("#ffb87a"), Qt.color("#ff7a6b"), over / 50) : shade(columns > 1 ? Math.min(1, x / (100 / rows - 1)) : 0)
             for (let y = 0; y < rows; y++) {
                 // Filled column by column. The dot in progress shows how far it is.
                 const part = Math.max(0, Math.min(1, lit - (x * rows + y)))

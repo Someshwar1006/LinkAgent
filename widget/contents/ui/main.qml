@@ -41,7 +41,7 @@ PlasmoidItem {
         Layout.minimumWidth: root.desktop ? 280 : 340
         Layout.minimumHeight: root.desktop ? 180 : 420
         Layout.preferredWidth: root.desktop ? 416 : 480
-        Layout.preferredHeight: root.desktop ? 272 : 760
+        Layout.preferredHeight: root.desktop ? 368 : 760
         Loader {
             id: face
             anchors.fill: parent

@@ -11,10 +11,11 @@ Column {
     property string sub
     property bool dim: false
     property bool warm: false
+    property int most: 100
     readonly property bool held: drag.pressed
     signal wanted(int value, bool last)
     spacing: 12
-    function set(v, last) { value = Math.max(0, Math.min(100, Math.round(v))); wanted(value, last) }
+    function set(v, last) { value = Math.max(0, Math.min(most, Math.round(v))); wanted(value, last) }
     Item {
         width: parent.width
         height: 28
@@ -30,7 +31,8 @@ Column {
     Dots {
         id: dots
         width: parent.width
-        columns: 25
+        columns: s.most > 100 ? 30 : 25
+        most: s.most
         value: s.known ? s.value : 0
         warm: s.warm
         off: s.dim
@@ -46,8 +48,8 @@ Column {
             preventStealing: true
             cursorShape: Qt.PointingHandCursor
             // Sound and light follow the finger, but not at every pixel.
-            onPressed: e => { s.set(e.x * 100 / width, false); often.start() }
-            onPositionChanged: e => s.value = Math.max(0, Math.min(100, Math.round(e.x * 100 / width)))
+            onPressed: e => { s.set(e.x * s.most / width, false); often.start() }
+            onPositionChanged: e => s.value = Math.max(0, Math.min(s.most, Math.round(e.x * s.most / width)))
             onReleased: { often.stop(); s.wanted(s.value, true) }
             onWheel: e => s.set(s.value + (e.angleDelta.y > 0 ? 2 : -2), true)
         }

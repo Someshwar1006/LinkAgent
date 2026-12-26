@@ -6,7 +6,9 @@ import "."
 Rectangle {
     id: chat
     property Link link
-    property bool controls: false
+    // "chat", "controls" or "apps"
+    property string view: "chat"
+    readonly property bool talks: view === "chat"
     property string trouble: ""
     signal startWanted()
     // Opened over the small card: it has a way back, and stays while a file is being picked or something is half written.
@@ -27,7 +29,7 @@ Rectangle {
     function send(text) {
         text = text.trim()
         if (!text) return
-        controls = false
+        view = "chat"
         trouble = ""
         const kept = input.text
         input.text = ""
@@ -57,7 +59,8 @@ Rectangle {
             anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
             Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Find my phone"; icon: "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"; onPressed: chat.send("Find my phone") }
             Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Send a file to the phone"; icon: "m18 10.500-7.300 7.300a4.400 4.400 0 0 1-6.200-6.200L12 4.100a3 3 0 0 1 4.200 4.200L8.900 15.600a1.500 1.500 0 0 1-2.100-2.100l6.600-6.600"; onPressed: files.open() }
-            Press { plain: !chat.controls; radius: 22; hint: chat.controls ? "Back to the conversation" : "Volume, brightness and music"; icon: "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"; onPressed: chat.controls = !chat.controls }
+            Press { plain: chat.view !== "apps"; radius: 22; visible: !!chat.phone; hint: chat.view === "apps" ? "Back to the conversation" : "Phone apps"; icon: "M4 4h5v5H4ZM13 4h5v5h-5ZM4 13h5v5H4ZM13 13h5v5h-5Z"; onPressed: chat.view = chat.view === "apps" ? "chat" : "apps" }
+            Press { plain: chat.view !== "controls"; radius: 22; hint: chat.view === "controls" ? "Back to the conversation" : "Volume, brightness and temperatures"; icon: "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"; onPressed: chat.view = chat.view === "controls" ? "chat" : "controls" }
             Press { plain: true; radius: 22; visible: chat.popup; hint: "Make it small again"; icon: "M9.500 4v5.500H4M12.500 18v-5.500H18M9.500 9.500 3.500 3.500M12.500 12.500l6 6"; onPressed: chat.closed() }
         }
         Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }
@@ -68,7 +71,7 @@ Rectangle {
         id: strip
         anchors { top: head.bottom; left: parent.left; right: parent.right }
         readonly property var job: chat.link.running[0] ?? null
-        readonly property bool wanted: job !== null && !chat.controls && !list.shown.includes(job.id)
+        readonly property bool wanted: job !== null && chat.talks && !list.shown.includes(job.id)
         height: wanted ? 74 : 0
         visible: height > 0
         clip: true
@@ -99,10 +102,10 @@ Rectangle {
             }
             shown = l
         }
-        visible: !chat.controls
+        visible: chat.talks
         // As tall as what it holds, so that a short conversation sits right above where one writes.
         anchors { bottom: chips.top; left: parent.left; right: parent.right; leftMargin: 22; rightMargin: 22 }
-        height: Math.min(contentHeight, chips.y - strip.y - strip.height - 2)
+        height: Math.min(contentHeight, chips.y - strip.y - strip.height - 2 - (works.visible ? works.height + 18 : 0))
         clip: true
         spacing: 18
         header: Item { height: 16; width: 1 }
@@ -118,9 +121,18 @@ Rectangle {
         Connections { target: chat.link; function onGrown() { list.look(); if (list.stick) Qt.callLater(list.positionViewAtEnd) } }
     }
 
+    // What agents and builds are at, above the conversation.
+    Column {
+        id: works
+        visible: chat.talks && chat.link.works.length > 0
+        anchors { top: strip.bottom; left: parent.left; right: parent.right; margins: 14; topMargin: 10 }
+        spacing: 8
+        Repeater { model: chat.link.works.slice(0, 2); ReportCard { required property var modelData; width: works.width; r: modelData } }
+    }
+
     // An empty conversation says what it is for.
     Column {
-        visible: !chat.controls && list.count === 0
+        visible: chat.talks && list.count === 0
         anchors { left: parent.left; right: parent.right; margins: 22; bottom: chips.top; bottomMargin: 20 }
         spacing: 14
         Digits { text: Qt.formatTime(new Date(), "hh:mm"); cell: 7; color: Style.accent; visible: chat.link.up }
@@ -129,11 +141,12 @@ Rectangle {
         Press { visible: !chat.link.up; strong: true; label: "Start LinkAgent"; onPressed: chat.startWanted() }
     }
 
-    Controls { visible: chat.controls; anchors { top: head.bottom; bottom: foot.top; left: parent.left; right: parent.right } link: chat.link; onAsked: chat.controls = false }
+    Controls { visible: chat.view === "controls"; anchors { top: head.bottom; bottom: foot.top; left: parent.left; right: parent.right } link: chat.link; onAsked: chat.view = "chat" }
+    Loader { active: chat.view === "apps"; anchors { top: head.bottom; bottom: foot.top; left: parent.left; right: parent.right } sourceComponent: AppsPage { link: chat.link; inside: true; onClosed: chat.view = "chat" } }
 
     ListView {
         id: chips
-        visible: !chat.controls && chat.link.up
+        visible: chat.talks && chat.link.up
         anchors { left: parent.left; right: parent.right; bottom: foot.top; bottomMargin: 10 }
         height: visible ? 44 : 0
         orientation: ListView.Horizontal
@@ -148,7 +161,8 @@ Rectangle {
             if (chat.link.running.length) l.push("What's downloading?", chat.link.after ? "Keep it on" : "Shut down when it's done")
             if (chat.phone) l.push("Find my phone")
             if (!chat.link.running.length) l.push("Show my screen")
-            l.push("What can you do?", "Battery")
+            if (chat.link.works.length) l.unshift("What is Claude doing?")
+            l.push("How hot is it?", "What did I miss?", "What can you do?")
             return l
         }
         delegate: Press { required property string modelData; outlined: true; radius: 22; textSize: 14; label: modelData; onPressed: chat.send(modelData) }
@@ -191,7 +205,7 @@ Rectangle {
         id: drop
         anchors.fill: parent
         keys: ["text/uri-list"]
-        onDropped: e => { for (const u of e.urls) if (String(u).startsWith("file://")) chat.link.sendFile(u); chat.controls = false; e.accept(Qt.CopyAction) }
+        onDropped: e => { for (const u of e.urls) if (String(u).startsWith("file://")) chat.link.sendFile(u); chat.view = "chat"; e.accept(Qt.CopyAction) }
         Rectangle {
             anchors.fill: parent
             radius: chat.radius

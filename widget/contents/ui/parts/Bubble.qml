@@ -60,7 +60,7 @@ Item {
         width: line.width
         spacing: 12
         Row {
-            visible: line.working
+            visible: line.working && line.l.card?.t !== "steps"
             spacing: 12
             Item {
                 width: 44
@@ -138,6 +138,7 @@ Item {
                 }
             }
         }
+        Steps { visible: line.l.card?.t === "steps"; width: parent.width; list: visible ? line.l.card.list : [] }
         Say { visible: !!line.l.picked; text: line.l.picked ?? ""; color: Style.accent; font { pixelSize: 14; weight: Font.DemiBold } }
         Repeater {
             model: line.l.card?.t === "jobs" ? line.link.jobs.filter(j => line.l.card.ids.includes(j.id)) : []

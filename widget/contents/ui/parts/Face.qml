@@ -82,7 +82,12 @@ Item {
     Connections { target: whole.item; function onStartWanted() { face.core.start() } }
     Loader { id: tile; anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 4; bottomMargin: 4 } active: face.small }
     // The click that closed it does not open it again.
-    Connections { target: tile.item; function onOpened() { if (Date.now() - face.shut > 600) face.grow() } }
+    Connections {
+        target: tile.item
+        ignoreUnknownSignals: true
+        function onOpened() { if (Date.now() - face.shut > 600) { face.grow(); if (big.item?.view !== undefined) big.item.view = "chat" } }
+        function onWanted(view) { face.grow(); if (big.item) big.item.view = view }
+    }
 
     // Lies over everything on this desktop, but only while it is open.
     Item {

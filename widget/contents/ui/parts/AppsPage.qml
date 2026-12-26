@@ -7,12 +7,14 @@ Rectangle {
     property Link link
     // Opened over the small card.
     property bool popup: false
+    // A page of the conversation, which has a head of its own.
+    property bool inside: false
     readonly property bool held: false
     signal closed()
     signal startWanted()
     radius: 32
-    color: popup ? "transparent" : Style.glass
-    border { width: popup ? 0 : 1; color: Style.edge }
+    color: popup || inside ? "transparent" : Style.glass
+    border { width: popup || inside ? 0 : 1; color: Style.edge }
     clip: true
     Component.onCompleted: link.wantsApps = true
     function focusInput() { input.forceActiveFocus() }
@@ -41,7 +43,7 @@ Rectangle {
     Item {
         id: head
         width: parent.width
-        height: 70
+        height: page.inside ? 62 : 70
         Say { anchors { left: parent.left; leftMargin: 24; verticalCenter: parent.verticalCenter } text: "Phone apps"; font { pixelSize: 18; weight: Font.DemiBold } wrapMode: Text.NoWrap }
         Press { anchors { right: parent.right; rightMargin: page.popup ? 62 : 14; verticalCenter: parent.verticalCenter } plain: true; radius: 22; hint: "Mouse and keyboard on the phone"; icon: "M11 3a5 5 0 0 1 5 5v6a5 5 0 0 1-10 0V8a5 5 0 0 1 5-5ZM11 7v3"; onPressed: page.link.openApp("linkagent.control") }
         Press { anchors { right: parent.right; rightMargin: page.popup ? 110 : 62; verticalCenter: parent.verticalCenter } plain: true; radius: 22; hint: "Whole phone screen"; icon: "M7 2.500h8A1.500 1.500 0 0 1 16.500 4v14a1.500 1.500 0 0 1-1.500 1.500H7A1.500 1.500 0 0 1 5.500 18V4A1.500 1.500 0 0 1 7 2.500ZM10 17h2"; onPressed: page.link.openApp("linkagent.screen") }

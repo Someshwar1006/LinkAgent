@@ -20,6 +20,9 @@ Item {
     property int appsRev: -1
     onWantsAppsChanged: if (up && wantsApps) loadApps()
     property var sound: null
+    // What agents and builds say about their work, newest first.
+    property var reports: []
+    readonly property var works: reports.filter(r => r.phase === "running" || r.phase === "waiting")
     property bool away: false
     property bool busy: false
     property bool again: false
@@ -76,6 +79,7 @@ Item {
         while (lines.count > 200) lines.remove(0)
         if (n.jobs) { jobs = n.jobs; after = n.after }
         if (n.laptop) laptop = n.laptop
+        if (n.reports) reports = n.reports.slice().sort((a, b) => b.at - a.at)
         phones = s.phones
         pictures = s.pictures
         if (JSON.stringify(s.photos ?? []) !== JSON.stringify(photos)) photos = s.photos ?? []

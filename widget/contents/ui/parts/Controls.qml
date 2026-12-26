@@ -1,7 +1,7 @@
 import QtQuick
 import "."
 
-// Music, volume, brightness and a few buttons.
+// How warm and busy it is, music, volume, brightness and a few buttons.
 Flickable {
     id: page
     property var link
@@ -11,8 +11,6 @@ Flickable {
     contentHeight: col.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
-    onVisibleChanged: if (visible) link.wantsApps = true
-    property bool every: false
     onLChanged: {
         if (!vol.held) vol.value = l.volume ?? 0
         if (!bright.held) bright.value = l.brightness ?? 0
@@ -23,6 +21,7 @@ Flickable {
         y: 20
         width: page.width - 44
         spacing: 26
+        Body { width: parent.width; l: page.l; visible: page.l.vitals != null }
         // Every program that plays or could go on, the one that plays first.
         Column {
             width: parent.width
@@ -50,28 +49,13 @@ Flickable {
         }
         Column {
             width: parent.width
-            spacing: 12
-            visible: page.link.photos.length > 0
-            Say { text: "Newest photos"; font { pixelSize: 15; weight: Font.DemiBold } }
-            ListView {
-                width: parent.width
-                height: 96
-                orientation: ListView.Horizontal
-                spacing: 10
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: page.link.photos
-                delegate: Photo {}
-            }
-        }
-        Column {
-            width: parent.width
             spacing: 10
             Slider {
                 id: vol
                 width: parent.width
                 name: "Volume"
-                sub: page.l.muted ? "muted" : page.loud.length ? "of everything" : ""
+                most: 150
+                sub: page.l.muted ? "muted" : value > 100 ? "boosted" : ""
                 dim: page.l.muted === true
                 known: page.l.volume != null
                 icon: "M3 8.500v5h3.500L11 17.500v-13L6.500 8.500ZM14 8a4.500 4.500 0 0 1 0 6M16.500 5.500a8 8 0 0 1 0 11"
@@ -90,20 +74,6 @@ Flickable {
             known: page.l.brightness != null
             icon: "M11 7.500a3.500 3.500 0 1 0 .01 0M11 2v2M11 18v2M2 11h2M18 11h2M4.600 4.600 6 6M16 16l1.400 1.400M4.600 17.400 6 16M16 6l1.400-1.400"
             onWanted: (v, last) => { if (last) page.link.run("brightness " + Math.max(5, v)) }
-        }
-        Column {
-            width: parent.width
-            spacing: 12
-            visible: (page.l.routines ?? []).length > 0
-            Say { text: "Routines"; font { pixelSize: 15; weight: Font.DemiBold } }
-            Flow {
-                width: parent.width
-                spacing: 8
-                Repeater {
-                    model: page.l.routines ?? []
-                    Press { required property string modelData; radius: 22; textSize: 14; label: modelData; onPressed: { page.link.say(modelData); page.asked() } }
-                }
-            }
         }
         Grid {
             id: tiles
@@ -147,26 +117,6 @@ Flickable {
                     HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: { tile.go(); if (tile.modelData.chat) page.asked() } }
                 }
-            }
-        }
-        // The phone's own apps, each in a window of its own. First the ones that are used the most.
-        Column {
-            width: parent.width
-            spacing: 8
-            visible: page.link.apps.length > 0
-            Item {
-                width: parent.width
-                height: 40
-                Say { anchors.verticalCenter: parent.verticalCenter; text: "Phone apps"; font { pixelSize: 15; weight: Font.DemiBold } wrapMode: Text.NoWrap }
-                Press { anchors { right: parent.right; rightMargin: -12; verticalCenter: parent.verticalCenter } height: 40; plain: true; textSize: 14; label: page.every ? "Fewer" : "All " + page.link.apps.length; onPressed: page.every = !page.every }
-            }
-            AppGrid {
-                width: parent.width
-                columns: Math.max(3, Math.floor(width / 86))
-                high: 86
-                size: 44
-                link: page.link
-                list: !page.visible ? [] : page.every ? page.link.apps.slice().sort((a, b) => a.name.localeCompare(b.name)) : page.link.apps.slice(0, columns * 2)
             }
         }
     }

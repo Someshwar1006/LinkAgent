@@ -7,6 +7,7 @@ Rectangle {
     property Link link
     readonly property bool near: over.hovered
     signal opened()
+    signal wanted(string view)
     radius: 26
     color: Style.thin
     border { width: 1; color: over.hovered || activeFocus ? Style.line : Style.edge }
@@ -19,6 +20,9 @@ Rectangle {
 
     readonly property var phone: link?.main ?? null
     readonly property var job: link?.running[0] ?? null
+    // The phone's most used apps, if there is room for them.
+    readonly property bool apps: height >= 330 && (link?.apps ?? []).length > 0
+    readonly property var work: link?.works[0] ?? null
     property var asked: null
     property var last: null
     function look() {
@@ -33,7 +37,7 @@ Rectangle {
         asked = q
     }
     onLinkChanged: look()
-    Component.onCompleted: look()
+    Component.onCompleted: { look(); link.wantsApps = true }
     Connections { target: card.link; function onGrown() { card.look() } }
 
     Item {
@@ -53,6 +57,7 @@ Rectangle {
             anchors { right: parent.right; rightMargin: 18; verticalCenter: parent.verticalCenter }
             spacing: 7
             Rectangle { width: 7; height: 7; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: card.link?.dot ?? Style.line }
+            Say { visible: card.link?.laptop?.vitals?.cpu != null; text: (card.link?.laptop?.vitals?.cpu ?? "") + " °C"; color: (card.link?.laptop?.vitals?.cpu ?? 0) > 82 ? Style.bad : Style.dim; font.pixelSize: 13; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter; rightPadding: 8 }
             Say { text: card.link?.brief ?? ""; color: Style.soft; font.pixelSize: 13; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter }
         }
         Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }
@@ -60,9 +65,10 @@ Rectangle {
 
     Column {
         id: body
-        anchors { top: head.bottom; bottom: foot.top; left: parent.left; right: parent.right; topMargin: 14; leftMargin: 20; rightMargin: 20 }
+        anchors { top: head.bottom; bottom: shelf.top; left: parent.left; right: parent.right; topMargin: 14; leftMargin: 20; rightMargin: 20 }
         spacing: 10
         clip: true
+        ReportCard { width: parent.width; visible: card.work !== null && card.job === null; r: card.work ?? ({}); color: "transparent"; TapHandler { onTapped: card.opened() } }
         // What runs.
         Column {
             width: parent.width
@@ -78,7 +84,7 @@ Rectangle {
         }
         Say {
             width: parent.width
-            visible: card.asked !== null && card.last !== null && card.asked.at <= card.last.at && card.job === null
+            visible: card.asked !== null && card.last !== null && card.asked.at <= card.last.at && card.job === null && card.work === null
             text: card.asked?.text ?? ""
             color: Style.dim
             font.pixelSize: 13
@@ -104,6 +110,28 @@ Rectangle {
         }
     }
 
+    // One click opens an app of the phone in a window.
+    Item {
+        id: shelf
+        anchors { left: parent.left; right: parent.right; bottom: foot.top; leftMargin: 10; rightMargin: 10; bottomMargin: card.apps ? 4 : 0 }
+        height: card.apps ? 92 : 0
+        visible: card.apps
+        Rectangle { x: 10; width: parent.width - 20; height: 1; color: Style.hair }
+        AppGrid {
+            anchors { fill: parent; topMargin: 8 }
+            columns: Math.max(3, Math.floor(width / 64))
+            high: 80
+            size: 42
+            link: card.link
+            list: (card.link?.apps ?? []).slice(0, columns - 1)
+            more: true
+            onAll: card.wanted("apps")
+            // Nothing opens without the phone.
+            opacity: card.link?.main?.here ? 1 : 0.45
+            Behavior on opacity { NumberAnimation { duration: 300 } }
+        }
+    }
+
     Rectangle {
         id: foot
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 }
@@ -119,7 +147,9 @@ Rectangle {
         }
     }
     HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
-    TapHandler { onTapped: card.opened() }
+    // The apps have clicks of their own.
+    Item { anchors { top: parent.top; left: parent.left; right: parent.right; bottom: shelf.top } TapHandler { onTapped: card.opened() } }
+    Item { anchors.fill: foot; TapHandler { onTapped: card.opened() } }
     DropArea {
         id: drop
         anchors.fill: parent

@@ -14,6 +14,7 @@ Rectangle {
     // Opened over the small card: it has a way back, and stays while a file is being picked or something is half written.
     property bool popup: false
     readonly property bool held: files.visible || input.text !== ""
+    readonly property bool picking: files.visible
     signal closed()
     radius: 32
     color: popup ? "transparent" : Style.glass

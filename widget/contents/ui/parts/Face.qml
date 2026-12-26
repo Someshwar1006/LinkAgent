@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import org.kde.plasma.plasmoid
 import "."
 
 // The whole conversation where there is room for it. Otherwise a small card, over which the conversation opens while it is used.
@@ -18,7 +19,9 @@ Item {
     property rect from: Qt.rect(0, 0, 0, 0)
     property rect to: Qt.rect(0, 0, 0, 0)
     readonly property Item ground: Window.contentItem
-    function focusInput() { if (small) grow(); else whole.item?.focusInput() }
+    // The key of this widget. The conversation comes above all windows, because those may cover the desktop.
+    function focusInput() { if (link) { keyed.active = true; keyed.item?.toggle() } }
+    Loader { id: keyed; active: false; Component.onCompleted: setSource("Quick.qml", { core: Qt.binding(() => face.core) }) }
     function grow() {
         if (!ground || !link || !card) return
         const p = card.mapToItem(ground, 0, 0)
@@ -77,7 +80,11 @@ Item {
         big.setSource(large, { link: link, popup: true })
     }
     onLinkChanged: fill()
-    Component.onCompleted: fill()
+    Component.onCompleted: {
+        fill()
+        // Another one can be chosen in the widget's settings, under "Keyboard Shortcuts".
+        if (String(Plasmoid.globalShortcut) === "") Plasmoid.globalShortcut = "Meta+Space"
+    }
     Loader { id: whole; anchors.fill: parent; active: !face.small }
     Connections { target: whole.item; function onStartWanted() { face.core.start() } }
     Loader { id: tile; anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 4; bottomMargin: 4 } active: face.small }

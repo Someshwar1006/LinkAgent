@@ -76,6 +76,9 @@ struct Entry {
 
 #[derive(Default)]
 pub struct Jobs {
+    /// What Steam downloads, and what of it nobody wants to see here.
+    steam: crate::steam::Pulse,
+    hidden: Vec<u32>,
     list: Vec<Entry>,
     pub after: Option<Power>,
     /// Keeps the laptop awake while something runs.
@@ -310,6 +313,41 @@ impl Jobs {
         job
     }
 
+    /// Finds what was started in Steam itself. Says whether that changed anything.
+    pub fn steam_scan(&mut self, home: &Path) -> bool {
+        let now = self.steam.feel(home);
+        let mut changed = false;
+        for (id, name) in &now {
+            let e = self.list.iter_mut().find(|e| e.job.active() && matches!(e.kind, Kind::Steam(_, n, _) if n == *id));
+            match e {
+                Some(e) if e.job.phase == Phase::Paused => {
+                    e.job.phase = Phase::Running;
+                    e.job.note.clear();
+                    changed = true;
+                }
+                Some(_) => {}
+                None if self.hidden.contains(id) => {}
+                None => {
+                    self.steam(home, *id, name);
+                    changed = true;
+                }
+            }
+        }
+        // One that was stopped may have ended meanwhile.
+        for e in self.list.iter_mut().filter(|e| e.job.phase == Phase::Paused) {
+            if let Kind::Steam(h, id, _) = &e.kind {
+                if crate::steam::state(h, *id).is_none_or(|s| s.ready) {
+                    e.job.phase = Phase::Running;
+                    changed = true;
+                }
+            }
+        }
+        if self.steam.rests(Instant::now()) {
+            self.hidden.clear();
+        }
+        changed
+    }
+
     /// The one that waits for a drive with more room: its id and how much it needs.
     pub fn homeless(&self) -> Option<(String, u64)> {
         let e = self.list.iter().rev().find(|e| {
@@ -538,8 +576,15 @@ impl Jobs {
                         out.push(Event::Done(j.clone()));
                     }
                     Some(s) => {
-                        (j.done, j.total) = (s.done, s.total);
-                        j.percent = percent(s.done, s.total);
+                        let p = &self.steam;
+                        (j.done, j.total) = (s.done.max((s.total as f64 * p.part) as u64).max(j.done).min(s.total), s.total);
+                        j.percent = percent(j.done, j.total);
+                        j.speed = (s.total as f64 * p.pace) as u64;
+                        j.left = (j.speed > 0).then(|| (j.total - j.done) / j.speed);
+                        if s.total > 0 && since.elapsed() > Duration::from_secs(90) && p.rests(Instant::now()) {
+                            (j.phase, j.speed, j.left) = (Phase::Paused, 0, None);
+                            j.note = "Paused or waiting in Steam.".into();
+                        }
                     }
                     // Nobody pressed "Install" there.
                     None if since.elapsed() > Duration::from_secs(20 * 60) || j.total > 0 => {
@@ -667,7 +712,14 @@ impl Jobs {
         let e = self.list.iter_mut().find(|e| e.job.id == id).ok_or("That one is gone.")?;
         match &mut e.kind {
             Kind::Desk(n) => return Ok(Some(*n)),
-            Kind::Watch(..) | Kind::Talk(..) | Kind::Steam(..) => self.list.retain(|e| e.job.id != id),
+            // Steam goes on with it. Only here it is not shown any more.
+            Kind::Steam(_, n, _) if what == JobAct::Cancel => {
+                let n = *n;
+                self.hidden.push(n);
+                self.list.retain(|e| e.job.id != id);
+            }
+            Kind::Steam(..) => return Err("That is only possible in Steam itself.".into()),
+            Kind::Watch(..) | Kind::Talk(..) => self.list.retain(|e| e.job.id != id),
             Kind::Torrent(t) => {
                 (e.job.speed, e.job.left) = (0, None);
                 match what {

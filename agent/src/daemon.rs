@@ -464,6 +464,8 @@ struct Phones {
     /// When the widget was opened last.
     opened: Option<Instant>,
     jobs_rev: u64,
+    /// The home folder, if Steam is used here.
+    steam: Option<std::path::PathBuf>,
     laptop_rev: u64,
     heard: HashMap<String, Heard>,
     follows: Vec<Follow>,
@@ -2397,6 +2399,11 @@ impl Phones {
     /// Our own downloads, programs somebody waits for, and whether the desktop is still there.
     async fn look_at_jobs(&mut self) {
         let now = Zoned::now().timestamp().as_second();
+        if let Some(home) = &self.steam {
+            if self.jobs.steam_scan(home) {
+                self.jobs_rev = self.chat.touch();
+            }
+        }
         if self.jobs.watching() {
             let l = self.jobs.look(now).await;
             self.jobs_rev = self.chat.touch();
@@ -2419,6 +2426,9 @@ impl Phones {
             Duration::from_secs(1)
         } else if self.jobs.desk_busy() {
             Duration::from_secs(10)
+        } else if self.steam.is_some() {
+            // Something may be started there. A look at an empty folder costs next to nothing.
+            Duration::from_secs(15)
         } else {
             self.look = None;
             return;
@@ -3292,6 +3302,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         ears: None,
         opened: None,
         jobs_rev: chat.rev,
+        steam: std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|h| h.join(".local/share/Steam").exists() || h.join(".var/app/com.valvesoftware.Steam").exists()),
         laptop_rev: chat.rev,
         announced: chat.rev,
         chat,

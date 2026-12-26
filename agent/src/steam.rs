@@ -3,6 +3,7 @@ use crate::exec::user_env;
 use crate::games::value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 /// Something in Steam's store.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,15 +99,114 @@ pub struct State {
     pub ready: bool,
     pub done: u64,
     pub total: u64,
+    /// What is still to be written, unpacked.
+    pub write: u64,
 }
 
 pub fn state(home: &Path, id: u32) -> Option<State> {
     let f = crate::games::libraries(home).into_iter().map(|l| l.join(format!("steamapps/appmanifest_{id}.acf"))).find(|f| f.exists())?;
-    let text = std::fs::read_to_string(f).ok()?;
-    let n = |k: &str| value(&text, k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    let (done, total) = (n("BytesDownloaded"), n("BytesToDownload"));
-    Some(State { ready: n("StateFlags") & 4 != 0 && done >= total, done, total })
+    Some(manifest(&std::fs::read_to_string(f).ok()?))
 }
+
+fn manifest(text: &str) -> State {
+    let n = |k: &str| value(text, k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let (done, total) = (n("BytesDownloaded"), n("BytesToDownload"));
+    let write = n("BytesToStage").saturating_sub(n("BytesStaged"));
+    State { ready: n("StateFlags") & 4 != 0 && done >= total, done, total, write }
+}
+
+/// What Steam is downloading, or has stopped in the middle of.
+fn busy(home: &Path) -> Vec<(u32, String, State)> {
+    let mut l: Vec<(u32, String, State)> = Vec::new();
+    for lib in crate::games::libraries(home) {
+        let apps = lib.join("steamapps");
+        for d in std::fs::read_dir(apps.join("downloading")).into_iter().flatten().flatten() {
+            // Beside the folders there are files such as state_7_7.patch.
+            let Some(id) = d.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let Ok(text) = std::fs::read_to_string(apps.join(format!("appmanifest_{id}.acf"))) else { continue };
+            let s = manifest(&text);
+            if !s.ready && !l.iter().any(|x| x.0 == id) {
+                l.push((id, value(&text, "name").unwrap_or_default(), s));
+            }
+        }
+    }
+    l
+}
+
+/// How much Steam has written since it runs. Its own files tell the progress only now and then, and the room for a game
+/// is taken at once, so this is the only thing that moves with a download.
+fn written(pid: &mut Option<u32>) -> Option<u64> {
+    let of = |p: u32| {
+        let name = std::fs::read_to_string(format!("/proc/{p}/comm")).ok()?;
+        let io = (name.trim() == "steam").then(|| std::fs::read_to_string(format!("/proc/{p}/io")).ok())??;
+        io.lines().find_map(|l| l.strip_prefix("wchar: ")?.parse::<u64>().ok())
+    };
+    if let Some(w) = pid.and_then(of) {
+        return Some(w);
+    }
+    let all = std::fs::read_dir("/proc").ok()?.flatten().filter_map(|d| d.file_name().to_str()?.parse::<u32>().ok());
+    // It has small helpers of the same name.
+    let (w, p) = all.filter_map(|p| Some((of(p)?, p))).max()?;
+    *pid = Some(p);
+    Some(w)
+}
+
+/// Follows everything that Steam downloads, whoever asked for it.
+#[derive(Default)]
+pub struct Pulse {
+    pid: Option<u32>,
+    base: Option<u64>,
+    /// When it last wrote a good piece, and how much there was then.
+    moved: Option<(Instant, u64)>,
+    seen: Vec<(Instant, u64)>,
+    /// How much of all there is, from 0 to 1.
+    pub part: f64,
+    /// The part that comes in each second.
+    pub pace: f64,
+}
+
+impl Pulse {
+    /// The games that are being downloaded right now. Steam's own helpers count for the progress, but are not named.
+    pub fn feel(&mut self, home: &Path) -> Vec<(u32, String)> {
+        let l = busy(home);
+        // Looking for the program takes longer, so only when there is something to know.
+        let w = if l.is_empty() { None } else { written(&mut self.pid) };
+        self.take(l, w, Instant::now())
+    }
+
+    fn take(&mut self, l: Vec<(u32, String, State)>, written: Option<u64>, now: Instant) -> Vec<(u32, String)> {
+        let Some(w) = written.filter(|_| !l.is_empty()) else {
+            *self = Pulse { pid: self.pid, ..Default::default() };
+            return Vec::new();
+        };
+        // Steam was started again.
+        if self.seen.last().is_some_and(|s| w < s.1) {
+            *self = Pulse { pid: self.pid, ..Default::default() };
+        }
+        let base = *self.base.get_or_insert(w);
+        let all: u64 = l.iter().map(|x| x.2.write).sum();
+        let of = |n: u64| if all > 0 { n as f64 / all as f64 } else { 0.0 };
+        self.part = of(w - base).min(0.99);
+        self.seen.push((now, w));
+        self.seen.retain(|s| now.duration_since(s.0) <= Duration::from_secs(20));
+        let (a, b) = (self.seen[0], (now, w));
+        self.pace = of(b.1 - a.1) / b.0.duration_since(a.0).as_secs_f64().max(1.0);
+        match self.moved {
+            Some((_, n)) if w - n < 1 << 20 => {}
+            None => self.moved = Some((now.checked_sub(REST).unwrap_or(now), w)),
+            _ => self.moved = Some((now, w)),
+        }
+        if self.rests(now) { Vec::new() } else { l.into_iter().filter(|x| !crate::games::helper(&x.1) && !x.1.is_empty()).map(|x| (x.0, x.1)).collect() }
+    }
+
+    /// Whether it was stopped in Steam, or waits there for something.
+    pub fn rests(&self, now: Instant) -> bool {
+        self.moved.is_none_or(|m| now.duration_since(m.0) >= REST)
+    }
+}
+
+/// After so long without writing anything it counts as stopped.
+const REST: Duration = Duration::from_secs(90);
 
 /// How Steam is told about something.
 pub fn command(home: &Path, id: u32) -> Vec<String> {
@@ -142,10 +242,46 @@ mod tests {
         let put = |flags: u32, done: u64| std::fs::write(apps.join("appmanifest_7.acf"), format!("\"AppState\"\n{{\n\"appid\" \"7\"\n\"StateFlags\" \"{flags}\"\n\"BytesToDownload\" \"100\"\n\"BytesDownloaded\" \"{done}\"\n}}\n")).unwrap();
         assert_eq!(state(&home, 7), None);
         put(1026, 40);
-        assert_eq!(state(&home, 7), Some(State { ready: false, done: 40, total: 100 }));
+        assert_eq!(state(&home, 7), Some(State { ready: false, done: 40, total: 100, write: 0 }));
         put(4, 100);
         assert!(state(&home, 7).unwrap().ready);
         assert_eq!(command(&home, 7), ["steam", "steam://install/7"]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn progress_from_what_is_written() {
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mb = 1u64 << 20;
+        let l = || {
+            let s = |write| State { ready: false, done: 0, total: 40 * mb, write };
+            vec![(7, "Game".to_string(), s(60 * mb)), (8, "Proton 9.0".to_string(), s(40 * mb))]
+        };
+        let mut p = Pulse::default();
+        assert!(p.take(l(), Some(500 * mb), at(0)).is_empty(), "left over from another day");
+        assert_eq!(p.take(l(), Some(520 * mb), at(10)), [(7, "Game".to_string())]);
+        assert!((p.part - 0.2).abs() < 0.001 && (p.pace - 0.02).abs() < 0.001);
+        assert_eq!(p.take(l(), Some(550 * mb), at(20)).len(), 1);
+        assert!(p.take(l(), Some(550 * mb), at(120)).is_empty() && p.rests(at(120)));
+        assert_eq!(p.take(l(), Some(560 * mb), at(130)).len(), 1);
+        assert!((p.part - 0.6).abs() < 0.001);
+        p.take(l(), Some(5 * mb), at(140));
+        assert_eq!(p.part, 0.0);
+        assert!(p.take(Vec::new(), None, at(150)).is_empty() && p.rests(at(150)));
+    }
+
+    #[test]
+    fn finds_what_is_downloaded() {
+        let home = std::env::temp_dir().join(format!("la-steam-busy-{}", std::process::id()));
+        let apps = home.join(".local/share/Steam/steamapps");
+        std::fs::create_dir_all(apps.join("downloading/7")).unwrap();
+        std::fs::write(apps.join("downloading/state_7_7.patch"), "").unwrap();
+        let put = |flags: u32| std::fs::write(apps.join("appmanifest_7.acf"), format!("\"AppState\"\n{{\n\"name\" \"Hades\"\n\"StateFlags\" \"{flags}\"\n\"BytesToDownload\" \"9\"\n\"BytesDownloaded\" \"0\"\n\"BytesToStage\" \"20\"\n}}\n")).unwrap();
+        put(1026);
+        assert_eq!(busy(&home), [(7, "Hades".to_string(), State { ready: false, done: 0, total: 9, write: 20 })]);
+        std::fs::remove_dir(apps.join("downloading/7")).unwrap();
+        assert!(busy(&home).is_empty());
         let _ = std::fs::remove_dir_all(home);
     }
 

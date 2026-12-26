@@ -40,7 +40,7 @@ fn game(name: String, argv: &[&str]) -> App {
 }
 
 /// Steam's own helpers are installed like games.
-fn helper(name: &str) -> bool {
+pub fn helper(name: &str) -> bool {
     ["Proton", "Steam Linux Runtime", "Steamworks Common"].iter().any(|h| name.starts_with(h))
 }
 

@@ -251,6 +251,15 @@ pub async fn busy(root: &Path) -> String {
     out.join("\n")
 }
 
+/// Which versions run here. Read, never guessed: an AI makes these up.
+fn versions(root: &Path) -> String {
+    let kernel = read(root.join("proc/sys/kernel/osrelease")).map_or("I cannot see the kernel's version.".into(), |k| format!("Kernel: {}", k.trim()));
+    let os = read(root.join("etc/os-release")).and_then(|s| s.lines().find_map(|l| Some(l.strip_prefix("PRETTY_NAME=")?.trim_matches('"').to_string())));
+    // The phone's app and this program are released together.
+    let own = include_str!("../../android/app/build.gradle.kts").lines().find_map(|l| l.trim().strip_prefix("versionName = ")).map(|v| v.trim_matches('"'));
+    [Some(kernel), os.map(|o| format!("System: {o}")), own.map(|v| format!("LinkAgent: {v}"))].into_iter().flatten().collect::<Vec<_>>().join("\n")
+}
+
 /// In words, for the conversation.
 pub fn say(v: &Vitals, what: Vital) -> String {
     let heat = || {
@@ -279,6 +288,7 @@ pub fn say(v: &Vitals, what: Vital) -> String {
         Vital::Memory => memory(),
         Vital::Load => load(),
         Vital::Uptime => up(),
+        Vital::Version => versions(Path::new("/")),
         Vital::All | Vital::Busy => [heat(), load(), memory(), up()].join("\n"),
     }
 }
@@ -316,6 +326,9 @@ mod tests {
         put("proc/stat", "cpu  100 0 100 700 100 0 0 0 0 0\n");
         put("proc/meminfo", "MemTotal: 16000000 kB\nMemFree: 1 kB\nMemAvailable: 6000000 kB\n");
         put("proc/uptime", "7300.12 1.0\n");
+        put("proc/sys/kernel/osrelease", "7.4.0-2-test\n");
+        put("etc/os-release", "NAME=\"Test\"\nPRETTY_NAME=\"Test Linux\"\n");
+        assert!(versions(&d).starts_with("Kernel: 7.4.0-2-test\nSystem: Test Linux\nLinkAgent: 1."));
         put("proc/net/wireless", "Inter-| sta\n face | tus\nwlan0: 0000   70.  -40.  -256        0\n");
         BEFORE.set((0, 0));
         let v = look(&d).await;

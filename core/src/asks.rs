@@ -12,6 +12,8 @@ pub enum Vital {
     Memory,
     Load,
     Uptime,
+    /// Kernel, Linux and LinkAgent, and which version of each.
+    Version,
     /// All of them.
     All,
     /// Which programs make it busy, hot or slow.
@@ -156,7 +158,16 @@ fn vital(t: &[&str]) -> Option<Vital> {
     if any(t, &["cpu", "processor", "laptop", "pc"]) && any(t, &["load", "usage", "busy"]) && only(t, &[SMALL, LAPTOP, LOAD, FREE]) {
         return Some(Vital::Load);
     }
+    // "version?", "what kernel am i on", "which linux is this"
+    const SYSTEM: &[&str] = &["kernel", "kernal", "linux", "os", "distro", "distribution", "cachyos", "linkagent", "operating", "plasma", "kde"];
+    const WHICH: &[&str] = &["version", "versions", "verison", "versoin", "release", "which", "am", "running", "using", "use", "installed", "name", "number", "kind", "app", "run", "runs"];
+    let names = any(t, &["version", "versions", "verison", "versoin"]);
+    let asks = names || any(t, &["what", "what's", "whats", "which"]);
+    if only(t, &[SMALL, LAPTOP, SYSTEM, WHICH]) && asks && !any(t, &["open", "show"]) && (names && (t.len() == 1 || any(t, SYSTEM) || any(t, LAPTOP) || only(t, &[SMALL, WHICH])) || any(t, &["kernel", "kernal", "linux", "os", "distro", "distribution"])) {
+        return Some(Vital::Version);
+    }
     match t {
+        ["kernel"] | ["uname"] => Some(Vital::Version),
         ["uptime"] | ["laptop", "uptime"] => Some(Vital::Uptime),
         ["how", "long", ..] if any(t, &["on", "up", "running", "awake"]) && any(t, &["laptop", "pc", "computer"]) && only(t, &[SMALL, LAPTOP, &["long", "has", "been", "up", "running", "awake", "is"]]) => Some(Vital::Uptime),
         ["how", "is" | "are", ..] | ["how's" | "hows", ..] | [.., "status"] | ["status", ..] | [.., "health"]
@@ -539,7 +550,7 @@ mod tests {
             ("ring my laptoo", "Ring"), ("Stop using my phone", "PhoneWindows"), ("close the phone apps", "PhoneWindows"), ("give me my phone back", "PhoneWindows"),
             ("2nd screen brightness to 0", "Glow(Outer, 0, false)"), ("dim the second screen", "Glow(Outer, -20, true)"), ("monitor brightness 40", "Glow(Outer, 40, false)"), ("laptop screen brightness 30", "Glow(Inner, 30, false)"), ("both screens brighter", "Glow(Both, 20, true)"),
             ("Play youtube", r#"Program("YouTube", Media(Play))"#), ("play yt", r#"Program("YouTube", Media(Play))"#), ("play liked songs", r#"Play("liked songs")"#), ("play lofi beats on spotify", r#"Play("lofi beats on spotify")"#),
-            ("list games", "Games"), ("Temprature?", "Vital(Heat)"), ("is my laptop overheating", "Vital(Heat)"), ("how much ram is free", "Vital(Memory)"), ("uptime", "Vital(Uptime)"), ("how is my laptop doing", "Vital(All)"),
+            ("list games", "Games"), ("Temprature?", "Vital(Heat)"), ("is my laptop overheating", "Vital(Heat)"), ("how much ram is free", "Vital(Memory)"), ("Version?", "Vital(Version)"), ("what is the kernel version", "Vital(Version)"), ("kernel verison", "Vital(Version)"), ("which linux am i on", "Vital(Version)"), ("whats my os", "Vital(Version)"), ("linkagent version", "Vital(Version)"), ("uptime", "Vital(Uptime)"), ("how is my laptop doing", "Vital(All)"),
             ("Mail", r#"Look(App("mail"))"#), ("Gmail notifications", r#"Look(App("mail"))"#), ("show my whatsapp messages", r#"Look(App("whatsapp"))"#),
             ("what is claudes status", r#"Work("claude")"#), ("whats the status of the build", r#"Work("build")"#), ("is the build done", r#"Work("build")"#), ("what mmodel are u in", "Who"),
             ("what files do i havve in my downloads", r#"Folder("downloads")"#), ("cancel sleep", "After(None)"), ("Close", "CloseLast"),

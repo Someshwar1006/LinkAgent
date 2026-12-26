@@ -208,6 +208,61 @@ fn downloads_pause_and_go_on() {
 }
 
 #[test]
+fn a_download_that_does_not_fit() {
+    let (l, home) = with_home("chat-full");
+    let port = server(1 << 60, Duration::from_millis(100));
+    let mut p = Phone::new(&l, "Phone");
+    let r = p.say(&format!("download http://127.0.0.1:{port}/slow.bin"));
+    assert_eq!(r, (true, "slow.bin does not fit there.".into()));
+    let m = p.line(|l| l.text.starts_with("slow.bin needs "));
+    assert!(m.text.contains("No connected drive has enough room.") && m.text.contains("this laptop: "), "{}", m.text);
+    assert_eq!(m.buttons.last().unwrap().say, "cancel the download slow.bin");
+    let (ok, msg) = p.say("save it on this laptop");
+    assert!(!ok && msg.contains("not enough room on this laptop"), "{msg}");
+    assert!(p.say("save it on the moon").1.starts_with("I see no drive \"the moon\"."));
+    assert!(p.say("cancel the download slow.bin").0);
+    assert_eq!(std::fs::read_dir(home.join("Downloads")).unwrap().count(), 0, "nothing left behind");
+}
+
+#[test]
+fn a_magnet_link() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let ready = Command::new("/usr/bin/python3").args(["-I", "-c", "import libtorrent"]).stderr(Stdio::null()).status();
+    if !ready.is_ok_and(|s| s.success()) {
+        return eprintln!("no libtorrent here");
+    }
+    let (l, home) = with_home("chat-magnet");
+    let from = home.join("elsewhere");
+    std::fs::create_dir_all(&from).unwrap();
+    let code = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/seed.py");
+    let mut seed = Command::new("/usr/bin/python3").arg("-I").arg(code).arg(&from).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut link = String::new();
+    BufReader::new(seed.stdout.take().unwrap()).read_line(&mut link).unwrap();
+    let load = home.join("Downloads");
+    let mut p = Phone::new(&l, "Phone");
+    assert_eq!(p.say("magnet:?xt=urn:btih:12&dn=x"), (false, "That magnet link is not complete. Copy it again as a whole.".into()));
+    let (ok, msg) = p.say(&format!("download {}", link.trim()));
+    assert!(ok && msg.starts_with("Looking for Two files."), "{msg}");
+    assert!(p.say(link.trim()).1.contains("on the list already"));
+    assert!(p.say("save it on this laptop").1.contains("No download is waiting"));
+    let part = || std::fs::read_dir(&load).unwrap().flatten().map(|f| f.path()).find(|f| f.extension().is_some_and(|e| e == "part"));
+    until("some of it", || part().is_some_and(|d| d.join("files/Two files/a.bin").exists()));
+    assert_eq!(p.say("pause the download"), (true, "Paused Two files.".into()));
+    assert!(!load.join("Two files").exists());
+    // It is not written over.
+    std::fs::create_dir(load.join("Two files")).unwrap();
+    assert!(p.say("resume the download").0);
+    p.line(|l| l.text == "Two files (2) is finished.");
+    for n in ["a.bin", "b.txt"] {
+        assert_eq!(std::fs::read(load.join("Two files (2)").join(n)).unwrap(), std::fs::read(from.join("Two files").join(n)).unwrap());
+    }
+    until("tidy", || part().is_none());
+    drop(seed.stdin.take());
+    let _ = seed.wait();
+}
+
+#[test]
 fn a_picture_of_the_screen() {
     let l = Laptop::start("chat-screen");
     let mut p = Phone::new(&l, "Phone");

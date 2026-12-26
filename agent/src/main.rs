@@ -46,6 +46,7 @@ mod seen;
 mod sound;
 mod spot;
 mod steps;
+mod torrent;
 mod transfer;
 mod triggers;
 mod vitals;

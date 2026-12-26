@@ -1,6 +1,7 @@
 //! Things that take a while: downloads and copies that KDE knows about (its own list, told by the widget), downloads
 //! started here, and programs somebody waits for. Nothing polls unless something is running.
 use crate::exec::{user_env, Res};
+use crate::torrent::{self, Torrent};
 use linkagent_core::chat::{Job, JobAct, Phase};
 use linkagent_core::intent::Power;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -26,6 +27,7 @@ enum Kind {
     /// KDE's, with its number there.
     Desk(u32),
     Fetch(Box<Fetch>),
+    Torrent(Box<Torrent>),
     /// A program, by a descriptor that becomes readable when it ends. A script may also just rest after its last piece of work.
     Watch(OwnedFd, Option<Pulse>),
     /// A session of Claude Code, by its log and when that was last looked at.
@@ -77,6 +79,8 @@ pub struct Jobs {
     /// Keeps the laptop awake while something runs.
     pub awake: Option<OwnedFd>,
     next: u32,
+    /// Where the torrents are written down, so that they go on after a restart.
+    pub book: Option<PathBuf>,
 }
 
 /// Claude writes all the time while it works. After so many seconds without a word it needs somebody.
@@ -89,6 +93,8 @@ const LOST: &str = "The desktop restarted, so I can't tell whether it finished."
 pub enum Event {
     Done(Job),
     Failed(Job),
+    /// It waits, because its drive has less room than it needs. Free and needed bytes.
+    Full(Job, u64, u64),
 }
 
 fn percent(done: u64, total: u64) -> Option<u8> {
@@ -128,7 +134,17 @@ fn name_of(url: &str) -> String {
     let whole = url.split(['?', '#']).next().unwrap_or_default();
     let path = whole.split_once("://").map_or(whole, |x| x.1).split_once('/').map_or("", |x| x.1);
     let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-    let (mut out, b) = (Vec::new(), last.as_bytes());
+    let clean = crate::transfer::safe(&plain(last));
+    if last.is_empty() || clean == "file" {
+        "download".into()
+    } else {
+        clean
+    }
+}
+
+/// Without the %20 of addresses.
+pub fn plain(text: &str) -> String {
+    let (mut out, b) = (Vec::new(), text.as_bytes());
     let mut i = 0;
     while i < b.len() {
         let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok());
@@ -143,16 +159,11 @@ fn name_of(url: &str) -> String {
             }
         }
     }
-    let clean = crate::transfer::safe(&String::from_utf8_lossy(&out));
-    if last.is_empty() || clean == "file" {
-        "download".into()
-    } else {
-        clean
-    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A name that is not taken, also not by an unfinished download.
-fn free(dir: &Path, name: &str, unfinished: bool) -> PathBuf {
+pub fn free(dir: &Path, name: &str, unfinished: bool) -> PathBuf {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && e.len() < 12 => (s.to_string(), format!(".{e}")),
         _ => (name.to_string(), String::new()),
@@ -257,13 +268,113 @@ impl Jobs {
         // Made here, so that two downloads cannot pick the same name.
         std::fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(|e| format!("Could not save it: {e}"))?;
         let mut f = Fetch { url: s.url, part, child: None, seen: Vec::new() };
-        f.run()?;
+        // One that does not fit waits until somebody says where to.
+        let full = !torrent::fits(dir, s.total).0 && s.total > 0;
+        if !full {
+            f.run()?;
+        }
         let id = self.id();
         let percent = percent(0, s.total);
         let by = "LinkAgent".into();
-        let job = Job { id, name, by, total: s.total, percent, can_pause: true, can_cancel: true, ..Default::default() };
+        let phase = if full { Phase::Paused } else { Phase::Running };
+        let job = Job { id, name, by, phase, total: s.total, percent, can_pause: true, can_cancel: true, ..Default::default() };
         self.add(job.clone(), Kind::Fetch(Box::new(f)));
         Ok(job)
+    }
+
+    /// Starts with a magnet link, or finds the one that is at it already.
+    pub fn magnet(&mut self, link: &str, dir: &Path) -> Res<Job> {
+        if !dir.is_dir() {
+            return Err(format!("There is no folder {}.", dir.display()));
+        }
+        let has = |e: &&Entry| e.job.active() && matches!(&e.kind, Kind::Torrent(t) if torrent::same(&t.link, link));
+        if let Some(e) = self.list.iter().find(has) {
+            return Err(format!("{} That one is on the list already.", describe(&e.job)));
+        }
+        let t = Torrent::new(link.into(), dir)?;
+        let job = Job { id: self.id(), name: torrent::title(link), by: "LinkAgent".into(), can_pause: true, can_cancel: true, ..Default::default() };
+        self.add(job.clone(), Kind::Torrent(Box::new(t)));
+        self.keep();
+        Ok(job)
+    }
+
+    /// The one that waits for a drive with more room: its id and how much it needs.
+    pub fn homeless(&self) -> Option<(String, u64)> {
+        let e = self.list.iter().rev().find(|e| {
+            let to = match &e.kind {
+                Kind::Torrent(t) => &t.to,
+                Kind::Fetch(f) => f.part.parent().unwrap_or(Path::new("/")),
+                _ => return false,
+            };
+            e.job.phase == Phase::Paused && e.job.total > 0 && !torrent::fits(to, e.job.total - e.job.done.min(e.job.total)).0
+        })?;
+        Some((e.job.id.clone(), e.job.total))
+    }
+
+    /// Puts it into this folder instead, and goes on.
+    pub fn place(&mut self, id: &str, dir: &Path) -> Res<Job> {
+        let e = self.list.iter_mut().find(|e| e.job.id == id).ok_or("That one is gone.")?;
+        match &mut e.kind {
+            Kind::Torrent(t) => t.place(dir)?,
+            Kind::Fetch(f) => {
+                f.child = None;
+                let part = free(dir, &e.job.name, true);
+                let part = part.with_file_name(format!("{}.part", part.file_name().unwrap().to_string_lossy()));
+                std::fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(|e| format!("Could not save it: {e}"))?;
+                let _ = std::fs::remove_file(&f.part);
+                f.part = part;
+                f.run()?;
+            }
+            _ => return Err("That one stays where it is.".into()),
+        }
+        (e.job.phase, e.job.done, e.ended) = (Phase::Running, 0, None);
+        e.job.note.clear();
+        let j = e.job.clone();
+        self.keep();
+        Ok(j)
+    }
+
+    /// Writes the unfinished torrents down.
+    fn keep(&self) {
+        let Some(at) = &self.book else { return };
+        let l: Vec<torrent::Kept> = self
+            .list
+            .iter()
+            .filter(|e| e.job.phase != Phase::Done)
+            .filter_map(|e| match &e.kind {
+                Kind::Torrent(t) => Some(torrent::Kept {
+                    link: t.link.clone(),
+                    to: t.to.clone(),
+                    part: t.part.clone(),
+                    name: e.job.name.clone(),
+                    total: e.job.total,
+                    done: e.job.done,
+                    paused: e.job.phase != Phase::Running,
+                }),
+                _ => None,
+            })
+            .collect();
+        let new = at.with_extension("new");
+        let r = serde_json::to_vec(&l).map_err(std::io::Error::other).and_then(|b| std::fs::write(&new, b)).and_then(|()| std::fs::rename(&new, at));
+        if let Err(e) = r {
+            eprintln!("torrents: {e}");
+        }
+    }
+
+    /// Goes on with those from before a restart.
+    pub fn restore(&mut self, book: PathBuf) {
+        let l: Vec<torrent::Kept> = std::fs::read(&book).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        self.book = Some(book);
+        for k in l {
+            let mut t = Torrent::kept(k.link, k.to, k.part);
+            let mut job = Job { id: self.id(), name: k.name, by: "LinkAgent".into(), total: k.total, done: k.done, percent: percent(k.done, k.total), can_pause: true, can_cancel: true, ..Default::default() };
+            if k.paused {
+                job.phase = Phase::Paused;
+            } else if let Err(e) = t.run() {
+                (job.phase, job.note) = (Phase::Paused, e);
+            }
+            self.add(job, Kind::Torrent(Box::new(t)));
+        }
     }
 
     /// Waits for whatever that means: Claude, a program of this name, or a build or a script that is at work.
@@ -408,6 +519,57 @@ impl Jobs {
                         out.push(Event::Failed(j.clone()));
                     }
                 }
+                Kind::Torrent(t) => {
+                    let s = t.told();
+                    if !s.name.is_empty() {
+                        j.name = crate::transfer::safe(&s.name);
+                    }
+                    if s.size > 0 {
+                        (j.total, j.done, j.speed) = (s.size, s.done.min(s.size), s.speed);
+                        j.percent = percent(j.done, j.total);
+                        j.left = (s.speed > 0).then(|| (j.total - j.done) / s.speed);
+                    }
+                    if s.size > 0 && !t.begun && !s.ended {
+                        let (ok, free) = torrent::fits(&t.to, j.total - j.done);
+                        if ok {
+                            t.go();
+                        } else {
+                            t.stop();
+                            (j.phase, j.speed, j.left) = (Phase::Paused, 0, None);
+                            j.note = "It needs more room.".into();
+                            out.push(Event::Full(j.clone(), free, j.total));
+                        }
+                        continue;
+                    }
+                    let alone = s.size == 0 && t.since.elapsed() > torrent::PATIENCE;
+                    if !s.ended && s.error.is_empty() && !alone {
+                        continue;
+                    }
+                    (j.speed, j.left, e.ended) = (0, None, Some(now));
+                    let r = if s.over {
+                        t.settle()
+                    } else {
+                        t.stop();
+                        Err(if alone {
+                            "Nobody who has it is online right now.".into()
+                        } else if s.error.is_empty() {
+                            "The program that downloads it ended.".into()
+                        } else {
+                            s.error
+                        })
+                    };
+                    match r {
+                        Ok(at) => {
+                            j.name = at.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                            (j.phase, j.percent, j.done, j.note) = (Phase::Done, Some(100), j.total, at.display().to_string());
+                            out.push(Event::Done(j.clone()));
+                        }
+                        Err(why) => {
+                            (j.phase, j.note) = (Phase::Failed, why);
+                            out.push(Event::Failed(j.clone()));
+                        }
+                    }
+                }
                 Kind::Fetch(f) => {
                     j.done = f.size();
                     j.percent = percent(j.done, j.total);
@@ -451,6 +613,9 @@ impl Jobs {
             }
         }
         self.list.retain(|e| e.ended.is_none_or(|t| t > now - SHOW));
+        if !out.is_empty() {
+            self.keep();
+        }
         out
     }
 
@@ -474,6 +639,25 @@ impl Jobs {
         match &mut e.kind {
             Kind::Desk(n) => return Ok(Some(*n)),
             Kind::Watch(..) | Kind::Talk(..) => self.list.retain(|e| e.job.id != id),
+            Kind::Torrent(t) => {
+                (e.job.speed, e.job.left) = (0, None);
+                match what {
+                    JobAct::Pause => {
+                        t.stop();
+                        e.job.phase = Phase::Paused;
+                    }
+                    JobAct::Resume => {
+                        t.run()?;
+                        (e.job.phase, e.ended) = (Phase::Running, None);
+                        e.job.note.clear();
+                    }
+                    JobAct::Cancel => {
+                        t.drop_all();
+                        self.list.retain(|e| e.job.id != id);
+                    }
+                }
+                self.keep();
+            }
             Kind::Fetch(f) => {
                 // Ends curl. What it saved stays.
                 f.child = None;

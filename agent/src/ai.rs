@@ -100,6 +100,7 @@ pub fn allowed(text: &str, now: &Zoned) -> Option<Action> {
             | Action::SendFile(_)
             | Action::Phone(PhoneAct::Answer | PhoneAct::Reject | PhoneAct::Listen | PhoneAct::Launch)
             | Action::Fetch(_)
+            | Action::Place(_)
             | Action::Text(..)
             | Action::Sms(..)
             | Action::Call(..)

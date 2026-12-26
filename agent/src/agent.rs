@@ -181,6 +181,7 @@ pub enum Next {
     Job(JobAct, String),
     After(Option<Power>),
     Fetch(String),
+    Place(String),
     /// Say when that is done, and then perhaps turn off.
     Watch(String, Option<Power>),
     Level(String, u8),
@@ -1059,6 +1060,7 @@ impl Agent {
             Action::Job(what, words) => Next::Job(what, words),
             Action::After(p) => Next::After(p),
             Action::Fetch(url) => Next::Fetch(url),
+            Action::Place(d) => Next::Place(d),
             Action::Watch(name) => Next::Watch(name, None),
             Action::Once(name, p) => Next::Watch(name, Some(p)),
             Action::Level(who, n) => Next::Level(who, n),
@@ -1349,6 +1351,7 @@ impl Agent {
             | Action::Job(..)
             | Action::After(_)
             | Action::Fetch(_)
+            | Action::Place(_)
             | Action::Watch(_)
             | Action::Once(..)
             | Action::Level(..)

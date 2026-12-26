@@ -93,6 +93,8 @@ pub enum Action {
     After(Option<Power>),
     /// Download this address.
     Fetch(String),
+    /// Puts the download that waits for room on this drive.
+    Place(String),
     /// Say when this is done: a program, "render", "build", "claude", or empty for whatever runs.
     Watch(String),
     /// The same, and then turn the laptop off or let it sleep.
@@ -291,7 +293,7 @@ impl Action {
             Ring => "Ringing",
             Jobs | Job(..) | After(_) => "Looking at the downloads",
             Watch(_) | Once(..) => "Looking at what is running",
-            Fetch(_) => "Starting the download",
+            Fetch(_) | Place(_) => "Starting the download",
             Web(_) => "Opening the page",
             Net(_) => "Looking at the network",
             Find(_) => "Looking for the file",
@@ -345,6 +347,9 @@ fn told(input: &str) -> Option<&str> {
 
 /// Like `parse`, and also reads what was typed in a hurry. For what people type; steps that are kept use `parse`.
 pub fn understand(input: &str, now: &Zoned) -> Intent {
+    if let Some(i) = exact(input) {
+        return i;
+    }
     let plain = place(input);
     match gist(plain.as_deref().unwrap_or(input), now) {
         // "text mom asking when she comes" is the question itself.
@@ -479,9 +484,22 @@ fn gist(input: &str, now: &Zoned) -> Intent {
     }
 }
 
+/// What must not be read as words: a magnet link, and the name of a drive.
+fn exact(input: &str) -> Option<Intent> {
+    if let Some(l) = input.split_whitespace().find(|w| w.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("magnet:?"))) {
+        return Some(Intent::Do(Action::Fetch(l.into())));
+    }
+    let low = input.trim().to_lowercase();
+    let on = ["save it on ", "download it on ", "download it to ", "save it to ", "store it on "];
+    on.iter().find_map(|s| low.strip_prefix(s)).map(|d| Intent::Do(Action::Place(d.trim().into())))
+}
+
 /// One order, written without mistakes. For what is kept, such as the steps of a routine.
 pub fn parse(input: &str, now: &Zoned) -> Intent {
     use crate::ways::{read, When};
+    if let Some(i) = exact(input) {
+        return i;
+    }
     let one = |i: Option<Intent>| i.filter(|i| !matches!(i, Intent::Do(Action::Plan(_))));
     if let Some(i) = one(read(input, now, When::Before)) {
         return i;

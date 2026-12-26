@@ -2059,6 +2059,25 @@ impl Phones {
                 };
                 set(&mut a, r);
             }
+            Next::Fetch(url) if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("magnet:")) => {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                let dir = crate::files::locate(&home, "Downloads");
+                let r = crate::torrent::link(&url).ok_or("That magnet link is not complete. Copy it again as a whole.".to_string());
+                let r = r.and_then(|l| self.jobs.magnet(&l, &dir)).map(|j| {
+                    a.card = Some(Card::Jobs { ids: vec![j.id] });
+                    format!("Looking for {}. It starts once I know how large it is.", j.name)
+                });
+                self.jobs_rev = self.chat.touch();
+                set(&mut a, r);
+            }
+            Next::Place(name) => {
+                let r = self.place(&name).map(|j| {
+                    let said = format!("Downloading {} to {name}.", j.name);
+                    a.card = Some(Card::Jobs { ids: vec![j.id] });
+                    said
+                });
+                set(&mut a, r);
+            }
             Next::Fetch(url) => {
                 let tx = self.tx.clone();
                 tokio::task::spawn_local(async move {
@@ -2270,9 +2289,51 @@ impl Phones {
     }
 
     /// Tells about finished jobs, and turns the laptop off after the last one if that was asked for.
+    /// Puts the download that waits for room on the drive with this name.
+    fn place(&mut self, name: &str) -> Result<Task, String> {
+        let (id, need) = self.jobs.homeless().ok_or("No download is waiting for a drive.")?;
+        let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "the" | "this" | "my" | "drive")).map(String::from).collect::<Vec<_>>();
+        let want = words(name);
+        let rooms = crate::files::Shelf::new(&self.agent.paths.root).rooms();
+        let r = rooms.iter().find(|r| {
+            let has = words(&r.name);
+            !want.is_empty() && want.iter().all(|w| has.contains(w))
+        });
+        let r = r.ok_or_else(|| format!("I see no drive \"{name}\". There is {}.", rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+        if !crate::torrent::fits(&r.dir.parent().unwrap_or(&r.dir), need).0 {
+            return Err(format!("There is not enough room on {} either.", r.name));
+        }
+        std::fs::create_dir_all(&r.dir).map_err(|e| format!("I cannot save on {}: {e}", r.name))?;
+        let j = self.jobs.place(&id, &r.dir)?;
+        self.jobs_rev = self.chat.touch();
+        Ok(j)
+    }
+
+    /// Says that a download does not fit, and on which drives it would.
+    fn full(&mut self, j: &Task, free: u64, need: u64) {
+        use crate::transfer::size;
+        let rooms = crate::files::Shelf::new(&self.agent.paths.root).rooms();
+        let good: Vec<_> = rooms.iter().filter(|r| crate::torrent::fits(r.dir.parent().unwrap_or(&r.dir), need).0).collect();
+        let mut text = format!("{} needs {}, but only {} is free where it would go.", j.name, size(need), size(free));
+        let mut buttons: Vec<Button> = good.iter().take(3).map(|r| button(&format!("{} ({} free)", r.name, size(r.free)), &format!("save it on {}", r.name))).collect();
+        if good.is_empty() {
+            let l: Vec<_> = rooms.iter().map(|r| format!("{}: {} free", r.name, size(r.free))).collect();
+            text += &format!(" No connected drive has enough room.\n{}\nMake room or connect another drive, then try again.", l.join("\n"));
+            buttons.push(button("Try again", &format!("resume the download {}", j.name)));
+        } else {
+            text += " Where do you want it?";
+        }
+        buttons.push(button("Forget it", &format!("cancel the download {}", j.name)));
+        self.alert(&text, State::Failed, buttons);
+    }
+
     async fn events(&mut self, l: Vec<Event>) {
         for e in &l {
             let (j, ok) = match e {
+                Event::Full(j, free, need) => {
+                    self.full(j, *free, *need);
+                    continue;
+                }
                 Event::Done(j) => (j, true),
                 Event::Failed(j) => (j, false),
             };
@@ -2280,7 +2341,7 @@ impl Phones {
             self.agent.log("jobs", &j.name, ok, &text);
             let state = if ok { State::Done } else { State::Failed };
             let mut buttons = Vec::new();
-            if ok && j.by != "Program" && j.total > 0 {
+            if ok && j.by != "Program" && j.total > 0 && !std::path::Path::new(&j.note).is_dir() {
                 buttons.push(button("Send to phone", &format!("send {} to my phone", j.name)));
             }
             if !ok && j.by == "LinkAgent" {
@@ -3256,6 +3317,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     };
     // An app that was updated asks only for what is new, and may not know the switches yet.
     p.auto_rev = p.chat.touch();
+    p.jobs.restore(p.agent.paths.root.join("data/torrents.json"));
     let tz = TzWatch::new();
     let alarm = Alarm::new()?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
@@ -3586,6 +3648,11 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         match r {
                             Ok(j) => {
                                 a.reply.msg = format!("Downloading {} to the laptop.", j.name);
+                                if j.phase == Phase::Paused {
+                                    a.reply.msg = format!("{} does not fit there.", j.name);
+                                    let free = crate::torrent::fits(&crate::files::locate(&home, "Downloads"), 0).1;
+                                    p.full(&j, free, j.total);
+                                }
                                 a.card = Some(Card::Jobs { ids: vec![j.id] });
                             }
                             Err(e) => (a.reply.ok, a.reply.msg) = (false, e),

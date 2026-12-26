@@ -224,7 +224,36 @@ fn drive_name(p: &Path) -> String {
     }
 }
 
+/// A drive that something can be saved on.
+pub struct Room {
+    pub name: String,
+    pub free: u64,
+    /// Where downloads go there.
+    pub dir: PathBuf,
+}
+
 impl Shelf {
+    /// The laptop's own Downloads and every connected drive that lets itself be written to, the one with the most room first.
+    pub fn rooms(&self) -> Vec<Room> {
+        use std::os::unix::fs::MetadataExt;
+        let free = |p: &Path| crate::alerts::space(p).map_or(0, |s| s.0);
+        let own = locate(&self.home, "Downloads");
+        let mut l = vec![Room { name: "this laptop".into(), free: free(&own), dir: own }];
+        for d in &self.drives {
+            let Ok(base) = std::fs::metadata(d) else { continue };
+            for p in std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()) {
+                let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
+                // SAFETY: a valid path.
+                let open = unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;
+                if open && p.is_dir() && std::fs::metadata(&p).is_ok_and(|m| m.dev() != base.dev()) {
+                    l.push(Room { name: drive_name(&p), free: free(&p), dir: p.join("Downloads") });
+                }
+            }
+        }
+        l.sort_by_key(|r| std::cmp::Reverse(r.free));
+        l
+    }
+
     pub fn new(root: &Path) -> Shelf {
         let user = std::env::var("USER").unwrap_or_default();
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();

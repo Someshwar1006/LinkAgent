@@ -137,8 +137,8 @@ fn vital(t: &[&str]) -> Option<Vital> {
 /// How far a build or another program's work is: "whats the status of the build", "is claude done", "my agents"
 fn work(t: &[&str]) -> Option<String> {
     const AGENT: &[&str] = &["claude", "claude's", "claudes", "agent", "agents", "agent's", "codex"];
-    const BUILD: &[&str] = &["build", "builds", "compile", "compiling", "compilation", "tests", "test", "render", "rendering", "training", "script", "job", "jobs", "gradle", "cargo", "task", "tasks", "project", "process"];
-    const ASK: &[&str] = &["status", "doing", "done", "finished", "ready", "going", "progress", "far", "working", "running", "complete", "completed", "up", "happening", "update", "updates", "still", "over", "long", "passed", "failed", "fail", "pass", "did", "has", "when", "will", "be", "finish", "building", "coming", "along", "stuck", "waiting", "need", "needs", "which", "code", "cli", "other", "sessions", "session", "background", "or", "not", "yet"];
+    const BUILD: &[&str] = &["build", "builds", "compile", "compiling", "compilation", "tests", "test", "render", "rendering", "training", "script", "job", "jobs", "gradle", "cargo", "task", "tasks", "project", "process", "backup", "backups", "export", "upload", "encoding", "conversion"];
+    const ASK: &[&str] = &["status", "doing", "done", "finished", "ready", "going", "progress", "far", "working", "running", "complete", "completed", "up", "happening", "update", "updates", "still", "over", "long", "passed", "failed", "fail", "pass", "did", "has", "when", "will", "be", "finish", "building", "coming", "along", "stuck", "waiting", "need", "needs", "which", "code", "cli", "other", "sessions", "session", "background", "or", "not", "yet", "app"];
     let (agent, build) = (any(t, AGENT), any(t, BUILD));
     if !agent && !build || !only(t, &[SMALL, AGENT, BUILD, ASK, &["laptop", "pc"]]) {
         return None;
@@ -281,7 +281,7 @@ fn call(raw: &[&str], t: &[&str]) -> Option<Action> {
             }
         }
     }
-    let from = 1 + usize::from(t[1] == "my" && end > 2);
+    let from = 1 + usize::from(matches!(t[1], "my" | "the") && end > 2);
     let name = t.get(from..end)?;
     let bad = ["me", "phone", "laptop", "laptop's", "pc", "computer", "back", "off", "it", "is", "alarm", "the", "bell", "them", "him", "her", "a", "again", "when", "my", "you", "this", "that", "now", "and", "someone", "somebody"];
     if name.is_empty() || name.len() > 3 || name.iter().any(|w| bad.contains(w)) {

@@ -525,6 +525,10 @@ fn corrected<'a>(t: &[&'a str]) -> Option<Vec<&'a str>> {
 
 /// Downloads and other jobs that take a while.
 fn jobs(t: &[&str]) -> Option<Action> {
+    // "cancel the reminder to check the download"
+    if t.iter().any(|w| matches!(*w, "reminder" | "reminders" | "remind")) {
+        return None;
+    }
     let job = |w: &str| matches!(w, "download" | "downloads" | "copy" | "copying" | "job" | "jobs" | "render" | "rendering");
     let small = |w: &str| {
         matches!(
@@ -560,6 +564,7 @@ fn jobs(t: &[&str]) -> Option<Action> {
                     return Some(Action::After(Some(Power::Shutdown)))
                 }
                 ["sleep" | "suspend"] | ["go", "sleep"] => return Some(Action::After(Some(Power::Sleep))),
+                ["restart" | "reboot"] => return Some(Action::After(Some(Power::Restart))),
                 _ => {}
             }
         }
@@ -680,7 +685,7 @@ fn plainly(t: &[&str]) -> Intent {
         | ["what", "are", "reminders"] => return Intent::Do(Action::ListReminders),
         _ => {}
     }
-    if let Some(a) = jobs(t).or_else(|| spot(t)).or_else(|| notices(t)).or_else(|| mirror(t)).or_else(|| quiet(t)).or_else(|| auto(t)).or_else(|| look(t).map(Action::Look)) {
+    if let Some(a) = jobs(t).or_else(|| spot(t)).or_else(|| notices(t)).or_else(|| mirror(t)).or_else(|| quiet(t)).or_else(|| bridge(t)).or_else(|| auto(t)).or_else(|| look(t).map(Action::Look)) {
         return Intent::Do(a);
     }
     if let Some(m) = seek(t) {
@@ -783,6 +788,32 @@ fn auto(t: &[&str]) -> Option<Action> {
         (None, None) if t.len() <= 9 && t.iter().any(|w| matches!(*w, "what" | "show" | "list" | "things" | "features" | "automations" | "which")) => Some(Action::Auto(None)),
         _ => None,
     }
+}
+
+/// "laptop to phone", "hear the laptop on my phone", "stop the soundbridge". The other direction is mostly in `whole`.
+fn bridge(t: &[&str]) -> Option<Action> {
+    let laptop = |w: &&str| matches!(*w, "laptop" | "laptop's" | "laptops" | "computer" | "computer's" | "pc" | "pc's");
+    let phone = |w: &&str| matches!(*w, "phone" | "phones" | "headphones" | "headphone" | "earphones" | "earbuds" | "buds" | "headset");
+    let sound = |w: &&str| matches!(*w, "sound" | "sounds" | "audio" | "music" | "speaker" | "speakers" | "soundbridge" | "bridge");
+    let small = |w: &&str| matches!(*w, "the" | "my" | "a" | "on" | "to" | "through" | "over" | "from" | "with" | "in" | "of" | "it" | "is" | "and" | "please" | "now" | "bluetooth" | "via" | "me" | "let" | "i" | "want" | "wanna" | "can" | "off" | "back" | "sharing" | "streaming");
+    let verb = |w: &&str| matches!(*w, "play" | "put" | "hear" | "listen" | "stream" | "send" | "cast" | "start" | "stop" | "end" | "turn" | "move" | "route");
+    if t.len() > 12 || !t.iter().all(|w| laptop(w) || phone(w) || sound(w) || small(w) || verb(w)) {
+        return None;
+    }
+    let ends = t.iter().any(|w| matches!(*w, "stop" | "end" | "off"));
+    if t.contains(&"soundbridge") && !t.iter().any(|w| laptop(w) || phone(w)) {
+        return ends.then_some(Action::Tune(false));
+    }
+    let (l, p) = (t.iter().position(|w| laptop(&w))?, t.iter().rposition(|w| phone(&w))?);
+    let about = t.iter().any(|w| sound(&w) || matches!(*w, "hear" | "listen")) || matches!(t, ["laptop", "to", "phone"] | ["phone", "to", "laptop"]);
+    if !about {
+        return None;
+    }
+    // "laptop sound on my phone", but not "phone sound on the laptop".
+    if l < p {
+        return Some(Action::Phone(if ends { PhoneAct::Unhear } else { PhoneAct::Hear }));
+    }
+    matches!(t, ["phone", "to", "laptop", ..]).then_some(Action::Tune(!ends))
 }
 
 /// "do not disturb for 2 hours", "dnd off"

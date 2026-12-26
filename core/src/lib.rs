@@ -19,6 +19,7 @@ pub mod programs;
 pub mod remind;
 pub mod seek;
 pub mod timeparse;
+pub mod tools;
 
 pub use code::PairCode;
 use remind::{Change, Reminder};
@@ -538,6 +539,10 @@ pub enum PhoneAct {
     /// For so many seconds as `text` says the phone does not go to sleep, because one of its apps is in a window on the
     /// laptop. Its screen gets dim as usual, and nothing else about it changes.
     Awake,
+    /// The laptop's sound comes out of the phone.
+    Hear,
+    /// Ends that.
+    Unhear,
 }
 
 /// Somebody in the phone's contacts.

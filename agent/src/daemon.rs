@@ -1550,6 +1550,16 @@ impl Phones {
         if what == PhoneAct::Unlisten {
             return fail("No sound is shared right now.");
         }
+        if matches!(what, PhoneAct::Hear | PhoneAct::Unhear) {
+            return match self.able(NEW) {
+                Err(e) => fail(&e),
+                Ok(d) => {
+                    self.order(&d, what, "", "");
+                    let msg = if what == PhoneAct::Hear { "Your phone plays the laptop's sound now, in your headphones if they are connected." } else { "The laptop's sound no longer goes to your phone." };
+                    Reply { ask: None, ok: true, msg: msg.into() }
+                }
+            };
+        }
         let near: Vec<&Device> = list.iter().filter(|d| self.follows.iter().any(|f| f.device.id == d.id) || self.hears(&d.id)).collect();
         if !near.is_empty() {
             let names = near.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
@@ -1782,6 +1792,10 @@ impl Phones {
                 set(&mut a, r);
             }
             Next::Tune(on) => {
+                // "Off" is meant for both directions.
+                if let (false, Ok(d)) = (on, self.able(NEW)) {
+                    self.order(&d, PhoneAct::Unhear, "", "");
+                }
                 let r = if self.agent.exec.dry { Ok(format!("would play the phone's sound here: {on}")) } else { crate::blue::tune("", on).await };
                 set(&mut a, r);
             }

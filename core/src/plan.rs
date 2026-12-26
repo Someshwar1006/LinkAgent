@@ -72,6 +72,8 @@ fn whither(raw: &[&str], t: &[&str]) -> Option<(usize, To)> {
     let to = match rest.as_slice() {
         [w] if laptop(w) => To::Laptop,
         [w] if phone(w) => To::Phone,
+        // Things are no people.
+        [.., "headphones" | "headphone" | "earphones" | "earbuds" | "headset" | "speaker" | "speakers" | "printer" | "tv" | "trash" | "bin" | "sleep"] => return None,
         [_] | [_, _] | [_, _, _] if t[i] != "on" && !rest.iter().any(|w| laptop(w) || phone(w) || crate::seek::Kind::of(w).is_some()) => {
             let from = i + 1 + t[i + 1..end].iter().take_while(|w| matches!(**w, "my" | "the")).count();
             To::Person(raw[from..end].join(" ").trim_matches(['.', '!', ',', '?']).to_string())
@@ -266,7 +268,7 @@ pub(crate) fn find(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Query> {
         return None;
     }
     let web = t.iter().any(|w| matches!(*w, "near" | "nearby" | "recipe" | "restaurant" | "restaurants" | "cheap" | "best" | "how" | "online" | "google" | "youtube" | "flight" | "flights" | "hotel" | "hotels" | "price" | "out" | "commit" | "commits" | "commited" | "committed" | "branch" | "meaning" | "difference"));
-    if web {
+    if web && q.kind.is_none() {
         return None;
     }
     let clear = q.newest || q.from.is_some() || q.downloads;

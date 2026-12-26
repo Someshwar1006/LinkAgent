@@ -27,6 +27,7 @@ Power(Sleep): sleep | put the laptop to sleep | go to sleep
 Power(: shut down | shutdown the laptop | restart my laptop | reboot | turn off the laptop | power off
 Later(: shut down in 30 minutes | sleep in 1 hour | turn off my laptop at 11 pm | restart in 10 min
 After(Some(|asks "sleep when the download is done|asks "shut down when the download is done: shut down when the download is done | turn off the laptop after the downloads finish | sleep when its done downloading
+After(Some(Restart)|asks "restart when the download is done: restart when the download is done
 After(None): keep it on | dont shut down | cancel the shutdown
 Battery: battery | how much battery | whats my laptop battery | battery level | tell me the battery | is it charging
 PhoneBattery: phone battery | how much battery does my phone have | is my phone charged
@@ -50,18 +51,21 @@ Phone(Mute: mute my phone | silence my phone | put my phone on silent
 Alarm: set an alarm for 7 am | wake me up at 6 30 | alarm at 7 tomorrow | timer 10 minutes | set a timer for 5 min | alarm in 20 min | start a 10 minute timer
 ListAlarms: list alarms | show my alarms | what alarms do i have | my alarms
 CancelAlarm(: cancel my alarm | delete the 7 am alarm | remove all alarms
-Remind: remind me in 20 min to stretch | remind me to call mom at 6 | remind me tomorrow at 9 to pay rent | in 10 minutes remind me to check the oven | remnid me to drink water in 1 hr | dont let me forget to buy milk at 5pm
+Remind: remind me in 20 min to stretch | remind me next week to buy milk | remind me this weekend to call mom | remind me to call mom at 6 | remind me tomorrow at 9 to pay rent | in 10 minutes remind me to check the oven | remnid me to drink water in 1 hr | dont let me forget to buy milk at 5pm
 ListReminders: reminders | what are my reminders | list my reminders
-CancelReminder(: cancel the reminder to call mom | delete all reminders
+CancelReminder(: cancel the reminder to call mom | cancel the reminder to check the render | delete all reminders
 Text(: text mom im on my way | text nikhil hi | send hi to ravi | tell mom that dinner is ready | message nikhil whats up | whatsapp mom good night | send a message to ravi saying ill be late | txt mom ok
+Text("priya", "im late"): send priya a message that im late | send priya a text saying im late | write a message to priya saying im late
+Text("plumber", "are you free"): text the plumber are you free
+Sms("ravi", "hi"): send ravi an sms hi | send an sms to ravi saying hi
 Sms(: sms mom im late | text mom im late by sms
-Dial(: call mom | phone nikhil | ring dad | call mom please | can you call ravi
+Dial(: call mom | call the plumber | phone nikhil | ring dad | call mom please | can you call ravi
 Call("mom", true): call mom from the laptop | call mom on my pc
 Call("mom", false): call mom on my phone | call mom from the phone
 Look(: what did i miss | any new messages | any messages from mom | read my messages | did nikhil text me | new mails | show my mails | any important mail | who messaged me | show my whatsapp messages | summarise my notifications | whats new
 Notices(false): laptop notifications | show the laptops notifications
 Ping(: ping "dinner is ready" | ping hello there | ping my phone | send a ping to my laptop | ping my phone saying the render is done | tell my phone im leaving
-Work(: what is claude doing | is claude done | whats the status of the build | is the build done | how far is claude | build status
+Work(: what is claude doing | is the app build done | is the backup done | is the export done | is claude done | whats the status of the build | is the build done | how far is claude | build status
 Find(: find the camera logs i downloaded last tuesday | biggest download | my last download | newest file | recent files | largest video | latest screenshot | last pdf | my latest photo | find my resume | where is my resume pdf | find the latest pdf on my phone | search for budget.xlsx | show me the last thing i downloaded | find photos from yesterday | whats my biggest download | find the invoice from last week
 Plan(: find the latest pdf on my phone, send it to the laptop and open it | send my resume to nikhil | send the latest screenshot to my phone | open the last file i downloaded | take a screenshot and send it to my phone | find my ticket and share it with ravi
 Folder(: whats in my downloads | list my downloads folder | show the files in documents
@@ -71,6 +75,10 @@ Spot(Some(true))|asks "hotspot on: hotspot on | turn on the hotspot | turn on my
 Spot(Some(false)): hotspot off | turn off the hotspot
 SpotAuto(: hotspot auto off | hotspot auto on
 Tune(true)|asks "play my phone's sound here: play my phones sound here | phone sound on the laptop | play the phone on the laptop speakers
+Phone(Hear): play the laptops sound on my phone | hear the laptop on my phone | laptop to phone | send the pc audio to my headphones | listen to the laptop through my phone | laptop sound on my phone
+Phone(Unhear): stop the laptop sound on my phone
+Tune(true)|asks "play my phone's sound here: phone to laptop
+Tune(false): stop the soundbridge | soundbridge off
 Handoff: continue this on my phone | send this page to my phone | open this on my phone
 Quiet(: do not disturb | dnd on | dnd for 1 hour | be quiet for 2 hours | turn off do not disturb
 Games: list games | what games do i have | show my games

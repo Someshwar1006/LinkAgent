@@ -74,6 +74,18 @@ object Ringing {
         if (!ok || what == "mute" || what == "unmute") say(c, text)
     }
 
+    /** The laptop's sound comes out here. Android may want a tap first while the app is not on the screen. */
+    private fun hear(c: Context): Pair<Boolean, String> {
+        if (!Laptop.get(c).near()) return false to "The laptop's sound needs the same Wi-Fi or the cable."
+        return try {
+            HearService.start(c)
+            true to c.getString(R.string.done)
+        } catch (e: IllegalStateException) {
+            Handoff.show(c, "Hear the laptop here", "Tap to start", Intent(c, MainActivity::class.java).putExtra("act", "listen"))
+            true to c.getString(R.string.done)
+        }
+    }
+
     /** An app that was asked for in the conversation. While LinkAgent is on the screen it may open one, otherwise a tap does. */
     private fun launch(c: Context, app: String, name: String) {
         val i = c.packageManager.getLaunchIntentForPackage(app) ?: return say(c, "$name is not on this phone any more.")
@@ -93,6 +105,8 @@ object Ringing {
             "quieton", "quietoff" -> if (AlarmListener.quiet(what == "quieton")) true to c.getString(R.string.done) else false to c.getString(R.string.quiet_access)
             // Only asks. Nothing is heard until somebody here says yes.
             "listen" -> { SoundService.ask(c); true to c.getString(R.string.sound_asked) }
+            "hear" -> hear(c)
+            "unhear" -> { HearService.stop(c); true to c.getString(R.string.stopped) }
             "unlisten" -> if (SoundService.stop(c)) true to c.getString(R.string.stopped) else false to c.getString(R.string.sound_none)
             // "Vibrate" is allowed without a permission; full silence would need access to Do Not Disturb.
             "mute", "unmute" -> try {

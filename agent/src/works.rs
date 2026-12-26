@@ -65,8 +65,24 @@ const BUILDS: &[(&str, &str)] = &[
     ("webpack", "webpack"), ("ffmpeg", "ffmpeg"), ("blender", "blender"), ("makepkg", "makepkg"), ("docker", "docker"), ("pytest", "pytest"), ("rsync", "rsync"), ("hashcat", "hashcat"), ("go", "go"), ("dotnet", "dotnet"),
 ];
 
+/// The name of a script that is some work with an end: it has such a word in it, or the one that was asked about.
+fn script(args: &[String], asked: &str) -> Option<String> {
+    const WORK: [&str; 12] = ["build", "compile", "render", "train", "test", "deploy", "export", "convert", "encode", "backup", "finetune", "benchmark"];
+    let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
+    let runs = base(args.first()?);
+    if !["bash", "sh", "zsh", "python", "node", "bun", "deno", "perl", "ruby"].contains(&runs.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')) {
+        return None;
+    }
+    // Not "-c", where a whole program stands in place of a name.
+    let at = args.iter().skip(1).position(|a| !a.starts_with('-') || a == "-c")? + 1;
+    let name = base(&args[at]);
+    let (low, module) = (name.to_lowercase(), args[at - 1] == "-m");
+    let file = module || [".sh", ".py", ".js", ".ts", ".mjs", ".pl", ".rb"].iter().any(|e| low.ends_with(e));
+    (file && name.len() < 60 && low.split(|c: char| !c.is_alphanumeric()).any(|w| WORK.iter().any(|x| w.starts_with(x)) || asked.len() > 3 && w.starts_with(asked))).then_some(name)
+}
+
 /// A command that runs: its name with the word that says what it does, its folder, and for how many seconds.
-fn running(proc: &Path) -> Vec<(String, String, u64)> {
+fn running(proc: &Path, asked: &str) -> Vec<(String, String, u64)> {
     let up: f64 = std::fs::read_to_string(proc.join("uptime")).ok().and_then(|s| s.split(' ').next()?.parse().ok()).unwrap_or(0.0);
     let me = format!("Uid:\t{}\t", unsafe { libc::getuid() });
     let mut l: Vec<(String, String, u64)> = Vec::new();
@@ -78,7 +94,10 @@ fn running(proc: &Path) -> Vec<(String, String, u64)> {
         let args: Vec<String> = all.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
         let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_string();
         // Scripts are run by another program: "node /usr/bin/npm run build".
-        let Some((i, name)) = args.iter().take(2).enumerate().find_map(|(i, a)| BUILDS.iter().find(|b| b.0 == base(a)).map(|b| (i, b.1))) else { continue };
+        let known = args.iter().take(2).enumerate().find_map(|(i, a)| BUILDS.iter().find(|b| b.0 == base(a)).map(|b| (i, b.1.to_string())));
+        // Gradle is a Java program, and "tools/build-app.sh" or "python render.py" say by their names what they are for.
+        let known = known.or_else(|| args.iter().position(|a| a.starts_with("org.gradle.launcher.GradleMain") || a.starts_with("org.gradle.wrapper")).map(|i| (i, "gradle".into())));
+        let Some((i, name)) = known.or_else(|| script(&args, asked).map(|n| (args.len(), n))) else { continue };
         if !std::fs::read_to_string(p.join("status")).is_ok_and(|s| s.contains(&me)) {
             continue;
         }
@@ -87,7 +106,7 @@ fn running(proc: &Path) -> Vec<(String, String, u64)> {
         let stat = std::fs::read_to_string(p.join("stat")).unwrap_or_default();
         let start: f64 = stat.rsplit(')').next().and_then(|s| s.split_whitespace().nth(19)?.parse().ok()).unwrap_or(0.0);
         let secs = (up - start / 100.0).max(0.0) as u64;
-        let name = if what.is_empty() { name.to_string() } else { format!("{name} {what}") };
+        let name = if what.is_empty() { name } else { format!("{name} {what}") };
         // Many start copies of themselves. The one that runs longest is the one somebody started.
         match l.iter_mut().find(|x| x.0 == name && x.1 == dir) {
             Some(x) => x.2 = x.2.max(secs),
@@ -161,7 +180,7 @@ fn sessions(home: &Path, now: i64) -> Vec<Session> {
 pub fn say(reports: &Works, what: &str, home: &Path, now: i64) -> String {
     let agent = what == "claude" || what == "agent";
     let mut out: Vec<String> = reports.0.iter().take(6).map(|r| format!("\u{2022} {}", line(r, now))).collect();
-    let runs = running(Path::new("/proc"));
+    let runs = running(Path::new("/proc"), what);
     for (name, dir, secs) in &runs {
         let dir = if dir.is_empty() { String::new() } else { format!(" in {dir}") };
         out.push(format!("\u{2022} {name}{dir}, for {} now", crate::care::long(*secs as i64)));
@@ -184,6 +203,16 @@ pub fn say(reports: &Works, what: &str, home: &Path, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_by_their_names() {
+        let s = |line: &str, asked: &str| script(&line.split(' ').map(String::from).collect::<Vec<_>>(), asked);
+        assert_eq!(s("/bin/bash tools/build-app.sh", "build").as_deref(), Some("build-app.sh"));
+        assert_eq!(s("python3.12 -u /home/a/video/render_scene.py --all", "build").as_deref(), Some("render_scene.py"));
+        assert_eq!(s("python -m pick.voices", "").as_deref(), None);
+        assert_eq!(s("python3 /x/voice/dubbing.py", "dubbing").as_deref(), Some("dubbing.py"));
+        assert!(s("bash -c build_it", "build").is_none() && s("/usr/bin/chrome build.sh", "build").is_none() && s("bash", "").is_none() && s("zsh -l", "").is_none());
+    }
 
     #[test]
     fn reports_replace_each_other() {

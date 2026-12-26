@@ -148,8 +148,17 @@ fn named(w: &[&str]) -> Option<String> {
 /// "text mum I'm late", "tell ravi that the train is at 6", "reply on my way". The words of the message stay as typed.
 /// The name is the first word, unless something like "that" or a colon shows where it ends.
 pub(crate) fn text(raw: &[&str], t: &[&str]) -> Option<Action> {
+    // "send ravi an sms that im late" is "send an sms to ravi that im late".
+    let kind = |w: &str| matches!(w, "message" | "text" | "msg" | "sms" | "whatsapp" | "txt");
+    if let ["send" | "drop" | "shoot" | "write", ..] = t {
+        if let Some(i) = (2..t.len().min(6)).find(|i| matches!(t[*i], "a" | "an") && t.get(i + 1).is_some_and(|w| kind(w))).filter(|i| t.len() > i + 2 && t[i + 2] != "to") {
+            let turn = |l: &[&str]| -> Vec<String> { ["send", "a"].iter().map(|w| w.to_string()).chain([l[i + 1].to_string(), "to".into()]).chain(l[1..i].iter().map(|w| w.to_string())).chain(["saying".into()]).chain(l[i + 2..].iter().skip(usize::from(matches!(t[i + 2], "saying" | "that"))).map(|w| w.to_string())).collect() };
+            let (raw, low) = (turn(raw), turn(t));
+            return text(&raw.iter().map(String::as_str).collect::<Vec<_>>(), &low.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+    }
     let (skip, weak) = match t {
-        ["send", "a", "message" | "text" | "msg" | "sms" | "whatsapp", "to", _, _, ..] => (4, false),
+        ["send" | "write", "a" | "an", "message" | "text" | "msg" | "sms" | "whatsapp", "to", _, _, ..] => (4, false),
         ["send", "message" | "text" | "msg" | "sms" | "whatsapp", "to", _, _, ..] => (3, false),
         ["text" | "txt" | "message" | "mesage" | "msg" | "sms" | "whatsapp", "to", _, _, ..] => (2, false),
         ["reply" | "answer" | "respond", "to", _, _, ..] => (2, false),
@@ -164,7 +173,7 @@ pub(crate) fn text(raw: &[&str], t: &[&str]) -> Option<Action> {
     let (raw, t) = (&raw[skip..], &t[skip..]);
     // "tell me when it is done", "text messages from mum", "ask the laptop"
     let no = ["me", "us", "him", "her", "them", "you", "the", "a", "an", "it", "this", "laptop", "phone", "from", "messages", "message", "my", "about", "if", "when", "what", "all", "everyone", "gemini", "ai"];
-    let mine = t[0] == "my" && t.len() > 2 && !weak;
+    let mine = matches!(t[0], "my" | "the") && t.len() > 2 && !weak && !no.contains(&t[1]);
     if no.contains(&t[0]) && !mine {
         return None;
     }

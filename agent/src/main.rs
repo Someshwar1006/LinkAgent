@@ -23,6 +23,7 @@ mod devices;
 mod ear;
 mod exec;
 mod files;
+mod films;
 mod games;
 mod hands;
 mod hunt;

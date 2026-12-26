@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity(), Acts {
     })))
 
     override fun file(i: Item) = ask(Ask(i.name, Job.size(i.size), listOfNotNull(
+        if (i.type().startsWith("video/")) "Watch it here" to { watch(i) } else null,
         "Save on this phone" to { Moves.get(this, listOf(i)) },
         if (i.shows) "Open on the laptop" to { later({ laptop.show(i.path) }) { toast(it) } } else null,
     )))
@@ -319,6 +320,13 @@ class MainActivity : ComponentActivity(), Acts {
     override fun open(m: Move) {
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(m.uri ?: return, kind(m.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { startActivity(i) }.onFailure { toast("No app here opens this kind of file.") }
+    }
+
+    override fun watch(i: Item) { view.film = i }
+
+    override fun lend(i: Item) {
+        val go = Intent(Intent.ACTION_VIEW).setDataAndType(FilmProvider.uri(i), kind(i.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(go, null)) }.onFailure { toast("No app here plays this kind of video.") }
     }
 
     override fun update() {

@@ -172,10 +172,10 @@ object Update {
 
     /** What this version brings. */
     val NEWS = listOf(
-        Triple(Draw.SPARK, "Smoother and lighter", "Less work for the phone, and longer battery"),
-        Triple(Draw.LAPTOP, "All of the laptop's health on top", "Temperatures, fans and how long it is on"),
-        Triple(Draw.FILM, "Watch a render fill up", "Videos and builds at the top of Activity"),
-        Triple(Draw.CHAT, "How to use", "In Settings, with sentences to try"),
+        Triple(Draw.FILM, "Cinema", "The laptop's videos, played on this phone"),
+        Triple(Draw.LINK, "Magnet links", "Paste one on the Activity page"),
+        Triple(Draw.DOWN, "Download by name", "Say \u201cdownload ubuntu\u201d and pick a version"),
+        Triple(Draw.FOLDER, "No room?", "It asks which drive to use"),
     )
 }
 

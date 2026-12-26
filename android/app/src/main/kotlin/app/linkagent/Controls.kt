@@ -145,15 +145,16 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         l.chunked(2).forEachIndexed { i, r -> Row(Modifier.rise(3 + i), horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (x in r) Big(x, Modifier.weight(1f)) } }
+        Big(Tile("Cinema", if (near) "The laptop's videos, played here" else "At home, the laptop's videos play here", Draw.FILM, color = Color(0xFFFF9E9E), act = { v.page = Page.CINEMA }) { x, y, now -> Pics.reel(x, y, now, 45, ROWS) }, Modifier.rise(6), 45)
     }
 }
 
 @Composable
-private fun Big(x: Tile, m: Modifier) {
+private fun Big(x: Tile, m: Modifier, columns: Int = COLS) {
     val on by animateFloatAsState(if (x.on) 1f else 0f, tween(300), label = "on")
     val shape = RoundedCornerShape(24.dp)
     Column(m.background(lerp(Ink.card, Ink.button, on), shape).border(1.dp, lerp(Ink.hair, x.color, on), shape).press(x.name, shape, act = x.act).padding(14.dp, 16.dp, 14.dp, 14.dp), Arrangement.spacedBy(14.dp)) {
-        Field(COLS, ROWS, color = x.color, unlit = lerp(Ink.unlit, Ink.line, on), light = x.light)
+        Field(columns, ROWS, color = x.color, unlit = lerp(Ink.unlit, Ink.line, on), light = x.light)
         Column {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(x.icon, color = x.color, size = 18.dp); T(x.name, size = 16f, weight = 650, lines = 1) }
             T(x.sub, size = 13f, color = Ink.dim, lines = 1)

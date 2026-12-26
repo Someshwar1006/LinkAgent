@@ -141,11 +141,18 @@ object Later {
 
 /** Goes on here with what was open on the laptop, or the other way round. */
 object Handoff {
+    /** Those that stand in for YouTube, the preferred one first. */
+    private val TUBES = listOf("app.revanced.android.youtube", "app.rvx.android.youtube")
+    private fun tube(u: Uri) = u.host?.removePrefix("www.")?.removePrefix("m.").let { it == "youtu.be" || it == "youtube.com" }
+    private fun mine(c: Context) = TUBES.firstOrNull { c.packageManager.getLaunchIntentForPackage(it) != null }
+
     /** Android lets no app in the background open another one, so there it is a notification to tap. */
     fun open(c: Context, title: String, url: String) {
         val u = Uri.parse(url)
         if (u.scheme != "https" && u.scheme != "http") return
-        show(c, "Continue on this phone", title.ifEmpty { u.host ?: "" }, Intent(Intent.ACTION_VIEW, u))
+        val i = Intent(Intent.ACTION_VIEW, u)
+        if (tube(u)) mine(c)?.let(i::setPackage)
+        show(c, "Continue on this phone", title.ifEmpty { u.host ?: "" }, i)
     }
 
     fun show(c: Context, title: String, text: String, i: Intent) {
@@ -167,7 +174,7 @@ object Handoff {
         val u = Uri.parse(url)
         val host = u.host?.removePrefix("www.")?.removePrefix("m.") ?: return url
         if (host != "youtu.be" && host != "youtube.com" || u.isOpaque || u.getQueryParameter("t") != null) return url
-        val s = session(c, "com.google.android.youtube") ?: return url
+        val s = (TUBES + "com.google.android.youtube").firstNotNullOfOrNull { session(c, it) } ?: return url
         val p = s.playbackState ?: return url
         val at = p.position + if (p.state == PlaybackState.STATE_PLAYING) ((SystemClock.elapsedRealtime() - p.lastPositionUpdateTime) * p.playbackSpeed).toLong() else 0
         runCatching { s.transportControls.pause() }

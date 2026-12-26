@@ -111,6 +111,9 @@ interface Acts {
     /** Asks what to do with a file of the laptop. */
     fun file(i: Item) {}
     fun open(m: Move) {}
+    /** Plays a video of the laptop here, or lends it to another player on this phone. */
+    fun watch(i: Item) {}
+    fun lend(i: Item) {}
     fun again(m: Move) {}
     /** Gets the new version of this app from the laptop, or shows Android's question about it. */
     fun update() {}
@@ -123,7 +126,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -143,6 +146,9 @@ class View {
     var switches by mutableStateOf<Map<More, Boolean>>(emptyMap())
     var locked by mutableStateOf(false)
     var full by mutableStateOf<Shot?>(null)
+    /** The video that plays, and those that were found last. */
+    var film by mutableStateOf<Item?>(null)
+    var films: List<Item>? = null
     /** Where the files page was last. */
     var folder = ""
     /** Goes up to begin again. */
@@ -187,6 +193,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.UPDATE -> UpdatePage(v, a)
             Page.NEWS -> NewsPage(v)
             Page.HELP -> HelpPage(v)
+            Page.CINEMA -> CinemaPage(t, v, a)
             Page.VOICE -> { val c = androidx.compose.ui.platform.LocalContext.current; VoicePage(t, v, a, remember { Hearing(c.applicationContext) }) }
             Page.LIVE -> androidx.compose.runtime.key(v.tries) { LivePage(v, a) }
             Page.PAD -> androidx.compose.runtime.key(v.tries) { PadPage(v, a) }
@@ -194,8 +201,9 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.MAIN -> main.SaveableStateProvider("main") { Main(t, v, a) }
         }
     }
-    BackHandler(v.full != null || v.asks.isNotEmpty() || (v.paired && (v.page != Page.MAIN || v.tab != Tab.CHAT))) {
+    BackHandler(v.film != null || v.full != null || v.asks.isNotEmpty() || (v.paired && (v.page != Page.MAIN || v.tab != Tab.CHAT))) {
         when {
+            v.film != null -> v.film = null
             v.full != null -> v.full = null
             v.asks.isNotEmpty() -> v.asks.removeAt(v.asks.lastIndex).gone()
             v.page == Page.NEWS || v.page == Page.HELP -> v.page = Page.SETTINGS
@@ -205,6 +213,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
     }
     Sheet(v)
     v.full?.let { Full(it) { v.full = null } }
+    v.film?.let { FilmPage(it, a) { v.film = null } }
 }
 
 @Composable

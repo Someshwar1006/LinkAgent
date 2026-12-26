@@ -90,8 +90,8 @@ object Apps {
         val p = c.packageManager
         val list = p.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .map { it.activityInfo }.filter { it.packageName != c.packageName }.distinctBy { it.packageName }.sortedBy { it.packageName }
-        // The number goes up when all of it has to be told again: before 2 the icons did not arrive.
-        val print = "2 " + (list.joinToString { "${it.packageName} ${it.loadLabel(p)}" } + store.laptop?.getString("laptop")).hashCode()
+        // The number goes up when all of it has to be told again: before 2 the icons did not arrive, before 3 there were two YouTubes.
+        val print = "3 " + (list.joinToString { "${it.packageName} ${it.loadLabel(p)}" } + store.laptop?.getString("laptop")).hashCode()
         if (list.isEmpty() || store["apps_told"] == print) return
         // In parts, because a message to the laptop has a limit.
         for ((n, part) in list.chunked(8).withIndex()) {

@@ -32,6 +32,14 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.10", "26 December 2026", "Cinema", listOf(
+        "The laptop's videos play on the phone, straight from the laptop and without filling the phone. It remembers where you stopped",
+        "Magnet links: paste one on the Activity page or in the chat, or tap one in the browser",
+        "\u201cDownload ubuntu\u201d asks which version and gets it from its makers",
+        "A download that does not fit asks which drive you want it on",
+        "YouTube on this phone opens in ReVanced if you have it",
+        "While the app is replaced it says that this is no crash",
+    )),
     Release("1.9", "26 December 2026", "Lighter", listOf(
         "Moving pictures share one beat and are drawn in one go, so pages scroll more smoothly and use less battery",
         "What is out of sight on the Laptop page rests",
@@ -60,6 +68,7 @@ private class Topic(val icon: String, val color: Color, val name: String, val te
 private val TOPICS = listOf(
     Topic(Draw.CHAT, Color(0xFFB9A7F5), "Just say it", "Write as you would to a friend. Typing mistakes are fine. If something is risky, it asks first.", listOf("how hot is my laptop", "what did i miss", "open youtube on laptop and play lofi")),
     Topic(Draw.DOWN, Color(0xFF8FD9C4), "Downloads and files", "Paste a link on the Activity page, or ask. With the plus in the chat you send files to the laptop.", listOf("how is my download going", "find the pdf i downloaded yesterday", "shut down when it's done")),
+    Topic(Draw.FILM, Color(0xFFFF9E9E), "Cinema", "On the Laptop page. Videos play from the laptop while both are in the same Wi-Fi. Tap twice on a side to jump ten seconds. If a video does not play, open it in another player such as VLC.", listOf("download ubuntu", "download blender")),
     Topic(Draw.BELL, Color(0xFFF0925F), "Pings and agents", "Get told when something ends. Claude and other agents write into the chat themselves.", listOf("tell me when the render is done", "what is claude doing", "is the build done")),
     Topic(Draw.HEAD, Color(0xFFFFB87A), "Music and sound", "Soundbridge on the Laptop page plays the laptop here, or this phone there.", listOf("pause spotify", "spotify volume 40", "whats playing")),
     Topic(Draw.SCREEN, Color(0xFF7FD3E6), "Screen and touchpad", "Screen shows the laptop live when it is near, and a picture from far away. Touchpad makes this phone a mouse and keyboard.", listOf("show my screen", "lock my laptop")),

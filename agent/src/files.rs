@@ -209,7 +209,7 @@ pub struct Shelf {
 const MAX_LIST: usize = 55_000;
 const MAX_DEEP: usize = 20_000;
 
-fn entry(p: &Path, name: String, m: &std::fs::Metadata) -> Entry {
+pub fn entry(p: &Path, name: String, m: &std::fs::Metadata) -> Entry {
     let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     Entry { name, path: p.to_string_lossy().into_owned(), dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() }, at }
 }
@@ -311,10 +311,28 @@ impl Shelf {
         }
     }
 
+    /// As many entries as fit into one answer, and whether there are more.
+    fn page(l: &[Entry], from: usize) -> (Vec<Entry>, bool) {
+        let mut room = MAX_LIST;
+        let page: Vec<Entry> = l.iter().skip(from).take_while(|e| {
+            let n = serde_json::to_vec(e).map_or(0, |v| v.len() + 1);
+            let fits = n <= room;
+            room = room.saturating_sub(n);
+            fits
+        }).cloned().collect();
+        let more = from + page.len() < l.len();
+        (page, more)
+    }
+
     /// Name, the folder above, and what is inside: folders first, then the newest files. With `deep` every file below it.
     pub fn list(&self, path: &str, from: usize, deep: bool) -> Result<(String, Option<String>, Vec<Entry>, bool), String> {
         if path.is_empty() {
             return Ok(("Laptop".into(), None, self.places(), false));
+        }
+        if path == crate::films::LIST {
+            let l = crate::films::all(self);
+            let (page, more) = Self::page(&l, from);
+            return Ok(("Videos".into(), None, page, more));
         }
         let top = self.check(path)?;
         let mut l = Vec::new();
@@ -358,14 +376,7 @@ impl Shelf {
         } else {
             l.sort_by_cached_key(|e| (!e.dir, if e.dir { 0 } else { -e.at }, e.name.to_lowercase()));
         }
-        let mut room = MAX_LIST;
-        let page: Vec<Entry> = l.iter().skip(from).take_while(|e| {
-            let n = serde_json::to_vec(e).map_or(0, |v| v.len() + 1);
-            let fits = n <= room;
-            room = room.saturating_sub(n);
-            fits
-        }).cloned().collect();
-        let more = from + page.len() < l.len();
+        let (page, more) = Self::page(&l, from);
         let up = top.parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| self.check(p).is_ok());
         let name = self.places().into_iter().find(|e| Path::new(&e.path).canonicalize().is_ok_and(|p| p == top)).map(|e| e.name);
         Ok((name.unwrap_or_else(|| top.file_name().unwrap_or_default().to_string_lossy().into_owned()), up, page, more))
@@ -373,6 +384,10 @@ impl Shelf {
 
     /// A file the phone wants to have.
     pub fn open(&self, path: &str) -> Result<(std::fs::File, String, u64), String> {
+        if let Some(film) = path.strip_prefix(crate::films::STILL) {
+            let (f, size) = crate::transfer::open(&crate::films::still(self, film)?)?;
+            return Ok((f, "still.jpg".into(), size));
+        }
         let p = self.check(path)?;
         let (f, size) = crate::transfer::open(&p)?;
         Ok((f, crate::transfer::safe(&p.file_name().unwrap_or_default().to_string_lossy()), size))

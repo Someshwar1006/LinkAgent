@@ -105,7 +105,20 @@ fn apps_file(root: &Path) -> PathBuf {
 }
 
 fn known(root: &Path) -> Vec<Known> {
-    std::fs::read(apps_file(root)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    preferred(std::fs::read(apps_file(root)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+}
+
+/// Both are called YouTube. Somebody who has ReVanced means that one.
+fn preferred(mut l: Vec<Known>) -> Vec<Known> {
+    for (usual, own) in [
+        ("com.google.android.youtube", ["app.revanced.android.youtube", "app.rvx.android.youtube"]),
+        ("com.google.android.apps.youtube.music", ["app.revanced.android.apps.youtube.music", "app.rvx.android.apps.youtube.music"]),
+    ] {
+        if l.iter().any(|a| own.contains(&a.package.as_str())) {
+            l.retain(|a| a.package != usual);
+        }
+    }
+    l
 }
 
 /// Removes everything LinkAgent put into the menu. Returns how many entries that were.
@@ -231,7 +244,7 @@ impl PhoneApps {
         if !last {
             return Ok(None);
         }
-        let list = std::mem::take(&mut self.coming);
+        let list = preferred(std::mem::take(&mut self.coming));
         write(&apps_file(&self.root), &serde_json::to_string(&list).unwrap()).map_err(io)?;
         self.menu(&list).map_err(io)?;
         Ok(Some(list.len()))
@@ -859,6 +872,14 @@ mod tests {
         assert_eq!(parse_lock(&text(true, 0)), Lock::Trusted);
         assert_eq!(parse_lock(&text(false, 0)), Lock::Open);
         assert_eq!(parse_lock(""), Lock::Open);
+    }
+
+    #[test]
+    fn one_youtube() {
+        let l = |p: &[&str]| p.iter().map(|p| Known { package: p.to_string(), name: "YouTube".into() }).collect::<Vec<_>>();
+        let left = |p: &[&str]| preferred(l(p)).into_iter().map(|a| a.package).collect::<Vec<_>>();
+        assert_eq!(left(&["com.google.android.youtube", "app.revanced.android.youtube", "com.b"]), ["app.revanced.android.youtube", "com.b"]);
+        assert_eq!(left(&["com.google.android.youtube", "com.b"]), ["com.google.android.youtube", "com.b"]);
     }
 
     #[test]

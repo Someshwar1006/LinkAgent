@@ -92,6 +92,8 @@
             android:name=".ScanActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
+        <!-- Lends one video at a time to the player that the user picks -->
+        <provider android:name=".FilmProvider" android:authorities="app.linkagent.film" android:exported="false" android:grantUriPermissions="true" />
         <receiver android:name=".UpdateReceiver" android:exported="false" />
         <receiver android:name=".PushReceiver" android:exported="false">
             <intent-filter>

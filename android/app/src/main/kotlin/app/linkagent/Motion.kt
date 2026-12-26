@@ -70,6 +70,16 @@ private fun bump(d: Float, width: Float) = exp(-(d * d) / (width * width))
 
 /** The small moving pictures of the control tiles. [n] columns and [m] rows. */
 object Pics {
+    /** A strip of film that runs through, with a beam of light in its pictures. */
+    fun reel(x: Int, y: Int, t: Float, n: Int, m: Int): Float {
+        val run = x + t * 3f
+        if (y == 0 || y == m - 1) return if (run.toInt() % 3 == 0) 0.75f else 0.12f
+        if (y == 1 || y == m - 2) return 0f
+        if (run.toInt() % 11 == 0) return 0f
+        val beam = sin(run * 0.22f + y * 0.35f + t * 0.6f)
+        return (0.3f + 0.45f * beam).coerceIn(0.08f, 0.8f)
+    }
+
     /** A window with lines of text that keep coming. */
     fun screen(x: Int, y: Int, t: Float, n: Int, m: Int): Float {
         if (y == m - 1) return if (x in n / 2 - 2..n / 2 + 1) 0.7f else -1f

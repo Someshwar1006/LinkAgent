@@ -1,0 +1,11 @@
+[Containments][1]
+activityId=11111111-2222-3333-4444-555555555555
+formfactor=0
+immutability=1
+lastScreen=0
+location=0
+plugin=org.kde.plasma.folder
+wallpaperplugin=org.kde.color
+
+[Containments][1][Wallpaper][org.kde.color][General]
+Color=30,30,34

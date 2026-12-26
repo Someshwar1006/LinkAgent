@@ -114,9 +114,9 @@ Numbers are as in the appletsrc file.
 
 | Card on the big screen | Place now |
 |---|---|
-| Weather, apps and Spotify (`local.someshwar.glance`) | x 32, y 48, 416 x 352 (as before) |
+| Weather, apps and Spotify (`local.glance`) | x 32, y 48, 416 x 352 (as before) |
 | **LinkAgent** (`app.linkagent.widget`) | x 32, **y 416**, 416 x 272 (was y 608) |
-| Work mode (`local.someshwar.workmode`) | x 32, y 704, 416 x 80 (was y 896) |
+| Work mode (`local.workmode`) | x 32, y 704, 416 x 80 (was y 896) |
 | **Free for your Phone apps grid** | x 32, y 800, 416 x 176 |
 
 Answers:

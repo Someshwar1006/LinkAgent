@@ -17,8 +17,11 @@ It works on the same Wi-Fi, or from anywhere through a small relay that you host
 
 ## Status
 
-App 1.4 and the agent of 26 December 2026 run on the laptop and the Galaxy Note10. Every sentence and message is tested with a
-simulated phone; what still has to be seen on the real one is listed in `docs/phone-checks.md`.
+App 1.16 and the agent of 27 December 2026 run every day on one laptop (KDE Plasma 6, Wayland) and one Galaxy Note10 (Android 12). It
+was made for that pair, so expect rough edges elsewhere. About 250 tests cover the laptop side with a simulated phone; what still
+has to be seen on a real one is listed in `docs/phone-checks.md`. News of every version: [CHANGELOG.md](CHANGELOG.md).
+
+**Want to change something, alone or with an AI?** Start with [CLAUDE.md](CLAUDE.md): setup, a map of the code, the rules, and testing.
 
 **The short version:** build the agent and start it (next section), build and install the app, allow the port in the firewall,
 and scan the code of `./linkagent pair`. The relay, the AI and starting at login are optional and can come later.
@@ -522,3 +525,13 @@ To only free the space used for building, delete `.toolchain/` and `target/`; th
   ever sent is its effect: off, and what it was before. That is kept in `data/lights.json` while it is dark.
 - The mouse is a Razer DeathAdder Essential (1532:0098). Its lights need a permission once:
   `sudo cp tools/60-linkagent-mouse.rules /etc/udev/rules.d/`, then plug it out and in.
+
+## Credits
+
+Ideas, decisions and daily testing: [Someshwar1006](https://github.com/Someshwar1006).
+Code, tests, sounds and texts were written together with Claude (Opus 5.6) by Anthropic, in Claude Code.
+
+The app's font is Adwaita Sans, under the SIL Open Font License ([text](docs/licenses/Adwaita-Sans-OFL.txt)). The landscape is drawn from
+the owner's own desktop wallpaper.
+
+No licence has been chosen for the code yet. Until there is one, you may read it here, but ask before you use it in something of yours.

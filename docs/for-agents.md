@@ -3,10 +3,11 @@
 LinkAgent runs on this laptop and is paired with its owner's phone. Any program that runs as the same user can use it to
 reach the owner on the phone, ask a question and get the answer back, set reminders, send files and control the laptop.
 
-Use this full path in every command. No key and no setup is needed:
+Use this full path in every command. No key and no setup is needed. (On another computer it is the `linkagent` in the folder where
+it was built.)
 
 ```
-/home/someshwar/LinkAgent/linkagent
+~/LinkAgent/linkagent
 ```
 
 The examples below call it `linkagent`.
@@ -167,7 +168,7 @@ switch them on, in the app under "Finish setting up".
 projects, with this command:
 
 ```
-claude mcp add --scope user linkagent -- /home/someshwar/LinkAgent/linkagent mcp
+claude mcp add --scope user linkagent -- "$HOME/LinkAgent/linkagent" mcp
 ```
 
 After that, a sentence such as "tell LinkAgent when you are done" is enough. Other agents that speak the Model Context
@@ -183,7 +184,7 @@ The same is on the session's D-Bus: service `app.linkagent`, path `/app/linkagen
 
 ```
 You can reach me on my phone through LinkAgent on this laptop. Read
-/run/media/someshwar/cfa75414-6b00-44ce-88a9-f3e4816668a4/LinkAgent/docs/for-agents.md first.
+~/LinkAgent/source/docs/for-agents.md first.
 While a long job runs, keep "linkagent report --from <your name> --task <job>" up to date, and end it with --done or --failed.
 That also notifies my phone. For anything else I should know, use "linkagent ping --from <your name>".
 When you cannot go on without a decision from me, use "linkagent ask --from <your name>" and wait for my answer.

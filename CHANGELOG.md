@@ -2,6 +2,15 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.16: A new voice
+
+27 December 2026
+
+- The laptop's card no longer repeats its own numbers. Swipe it for your next reminder, what is new on the laptop, and something to try.
+- Lights out turns the whole keyboard into a green progress bar while something runs. Its colour and style are yours to choose.
+- A page for the keyboard and the mouse: colours, themes, effects, brightness and pointer speed. It is only there while they are plugged in.
+- Five notification sounds of its own to choose from, in Settings.
+
 ## 1.15.1: Paired is paired
 
 26 December 2026

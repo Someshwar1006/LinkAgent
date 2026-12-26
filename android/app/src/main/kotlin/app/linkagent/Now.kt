@@ -120,6 +120,72 @@ enum class Pic : Form {
             }
         }
     },
+    /** The face of a clock. [level] is the time on it: 0 is twelve, 0.5 is six. */
+    CLOCK {
+        override fun dot(i: Int, t: Float, o: FloatArray) {
+            fun at(turn: Float, r: Float) { val a = (turn - 0.25f) * TURN; o[0] = cos(a) * r; o[1] = sin(a) * r }
+            when {
+                i < 150 -> { at(i / 150f, 0.92f); o[2] = 0.9f; val d = (i / 150f - t / 12f).mod(1f); o[3] = 0.4f + 0.6f * exp(-(1 - d) * 7f) }
+                i < 186 -> { val k = i - 150; at((k / 3) / 12f, 0.8f - (k % 3) * 0.045f); o[2] = 0.8f; o[3] = if (k / 3 % 3 == 0) 1f else if (k % 3 == 0) 0.6f else 0f }
+                i < 246 -> { val k = i - 186; at(level + (k % 2 - 0.5f) * 0.012f, 0.46f * (k / 2) / 30f); o[2] = 1.05f; o[3] = 1f }
+                i < 326 -> { val k = i - 246; at((level * 12f).mod(1f) + (k % 2 - 0.5f) * 0.007f, 0.7f * (k / 2) / 40f); o[2] = 0.95f; o[3] = 0.9f }
+                i < 340 -> { val k = i - 326; at(k / 14f, 0.05f); o[2] = 1.1f; o[3] = 1f }
+                // Dust that turns with the hand of the seconds.
+                else -> { val u = grain(i * 5); at((t / 12f - 0.16f * grain(i)).mod(1f), 0.12f + 0.62f * u); o[2] = 0.6f; o[3] = 0.35f * (1 - grain(i)) }
+            }
+        }
+    },
+    /** A bell that rings now and then. */
+    BELL {
+        override fun dot(i: Int, t: Float, o: FloatArray) {
+            val beat = t % 3.4f
+            val swing = 0.26f * sin(beat * 9f) * exp(-beat * 1.5f)
+            val hang = -0.82f
+            when {
+                i < 320 -> {
+                    val row = i / 20; val v = row / 15f; val x = (i % 20) / 19f * 2 - 1
+                    val wide = 0.1f + 0.44f * sqrt(1 - (1 - (v * 1.35f).coerceAtMost(1f)).pow(2)) + 0.3f * v.pow(6)
+                    o[0] = x * wide; o[1] = -0.7f + 1.2f * v; o[2] = 0.85f
+                    o[3] = if (abs(x) > 0.94f || row == 15) 1f else 0.16f + 0.34f * (1 - abs(x + 0.35f)).coerceAtLeast(0f)
+                }
+                i < 350 -> { val k = i - 320; val r = 0.13f * sqrt((k + 0.5f) / 30f); o[0] = cos(k * 2.4f) * r - swing * 0.5f; o[1] = 0.66f + sin(k * 2.4f) * r; o[2] = 0.85f; o[3] = 1f }
+                else -> {
+                    val k = i - 350; val side = if (k % 2 == 0) 1 else -1; val ring = k / 2 % 2; val a = (k / 4 / 17f - 0.5f) * 1.1f
+                    val r = 0.98f + ring * 0.2f
+                    o[0] = side * cos(a) * r; o[1] = -0.1f + sin(a) * r; o[2] = 0.75f
+                    o[3] = (exp(-(beat - 0.12f - ring * 0.16f).pow(2) * 9f) + 0.7f * exp(-(beat - 0.85f - ring * 0.16f).pow(2) * 9f)).coerceAtMost(1f)
+                    return
+                }
+            }
+            val x = o[0]; val y = o[1] - hang
+            o[0] = x * cos(swing) - y * sin(swing); o[1] = hang + x * sin(swing) + y * cos(swing)
+        }
+    },
+    /** A light bulb, for something to try. */
+    BULB {
+        override fun dot(i: Int, t: Float, o: FloatArray) {
+            val glow = 0.72f + 0.28f * sin(t * 1.9f)
+            when {
+                i < 130 -> {
+                    // The glass: most of a circle, and then the neck on both sides.
+                    val u = i / 129f * 2 - 1; val b = abs(u); val side = if (u < 0) -1 else 1
+                    if (b < 0.82f) { val a = b / 0.82f * 2.45f; o[0] = side * sin(a) * 0.56f; o[1] = -0.26f - cos(a) * 0.56f }
+                    else { val k = (b - 0.82f) / 0.18f; o[0] = side * (0.357f - 0.13f * k); o[1] = 0.171f + 0.23f * k }
+                    o[2] = 0.9f; o[3] = 0.95f
+                }
+                i < 190 -> { val k = i - 130; val row = k / 15; o[0] = ((k % 15) / 14f * 2 - 1) * (0.22f - if (row == 3) 0.1f else 0f); o[1] = 0.5f + row * 0.105f; o[2] = 0.85f; o[3] = 0.75f }
+                i < 240 -> { val u = (i - 190) / 49f; o[0] = (u * 2 - 1) * 0.24f; o[1] = -0.12f - 0.13f * abs(((u * 3) % 1f) * 2 - 1); o[2] = 0.95f; o[3] = glow }
+                i < 320 -> { val k = i - 240; val r = 0.48f * sqrt((k + 0.5f) / 80f); o[0] = cos(k * 2.4f + t * 0.2f) * r; o[1] = -0.26f + sin(k * 2.4f + t * 0.2f) * r; o[2] = 0.6f; o[3] = 0.3f * glow }
+                else -> {
+                    val k = i - 320; val ray = k % 10; val far = k / 10 / 9f
+                    val a = (ray / 9f - 0.5f) * 4.1f
+                    val r = 0.76f + 0.3f * far
+                    o[0] = sin(a) * r; o[1] = -0.26f - cos(a) * r * 0.86f; o[2] = 0.8f
+                    o[3] = (0.15f + 0.85f * sin(t * 2.4f - far * 3f + ray * 0.4f).coerceAtLeast(0f)) * (1 - far * 0.4f)
+                }
+            }
+        }
+    },
     /** All is well: a calm little world. */
     CALM { override fun dot(i: Int, t: Float, o: FloatArray) = ball(i, t, o) },
     /** The same one, hard at work. */
@@ -156,12 +222,43 @@ class Matter(val key: String, val pic: Pic, val color: Color, val title: String,
 private val RED = Color(0xFFFF7A6B)
 private val AMBER = Color(0xFFFFB87A)
 private val MINT = Color(0xFF8FD9C4)
+private val GOLD = Color(0xFFF2D27E)
 private val SKY = Color(0xFF93B4FF)
+
+/** Worth knowing, and safe to try: nothing here changes or sends anything. */
+private val TIPS = listOf(
+    "Find a file by what you remember" to "find the pdf I downloaded last week",
+    "Catch up in one sentence" to "what did i miss",
+    "Your phone's apps, in windows there" to "how do i open my phone apps on the laptop",
+    "Forgot a shortcut?" to "how do i take a screenshot",
+    "Ask how long it takes" to "is my download done",
+    "See what fills the drive" to "show the largest files",
+    "It does things by itself" to "what do you do by yourself",
+    "Ask what is playing there" to "what is playing",
+    "Look at your reminders" to "show my reminders",
+)
+
+/** The reminder that rings next: what, when in words, and where the hands of a clock are then. */
+class Next(val text: String, val due: Long, val time: String, val face: Float) {
+    companion object {
+        fun of(c: android.content.Context): Next? = runCatching {
+            val r = Reminders.get(c).upcoming().firstOrNull() ?: return null
+            val due = r.getLong("due"); val left = due - System.currentTimeMillis() / 1000
+            if (left !in 0..7 * 86_400) return null
+            of(r.getString("text"), due, left, android.text.format.DateUtils.formatDateTime(c, due * 1000, android.text.format.DateUtils.FORMAT_SHOW_TIME or if (left > 43_200) android.text.format.DateUtils.FORMAT_SHOW_WEEKDAY else 0))
+        }.getOrNull()
+
+        fun of(text: String, due: Long, left: Long, at: String): Next {
+            val d = java.util.Calendar.getInstance().apply { timeInMillis = due * 1000 }
+            return Next(text.replaceFirstChar { it.uppercase() }, due, "$at, in ${if (left < 60) "a moment" else if (left < 86_400) lasting((left / 60).toInt()) else long(left)}", (d.get(java.util.Calendar.HOUR) * 60 + d.get(java.util.Calendar.MINUTE)) / 720f)
+        }
+    }
+}
 
 private fun lasting(min: Int) = when { min < 60 -> "$min min"; min % 60 == 0 -> "${min / 60} h"; else -> "${min / 60} h ${min % 60} min" }
 
 /** What is worth knowing about the laptop right now, the most urgent first. Downloads and renders have a page of their own. */
-fun scenes(t: Talk, v: View, a: Acts): List<Matter> {
+fun scenes(t: Talk, v: View, a: Acts, next: Next? = null, tip: Int = 0, another: () -> Unit = {}): List<Matter> {
     val m = t.laptop; val x = m.vitals ?: Vitals()
     if (!t.here) return listOf(Matter("away", Pic.CALM, Ink.dim, "Out of reach", "This is how it was when I last heard from it."))
     val talk = { s: String -> { a.say(s); v.tab = Tab.CHAT } }
@@ -185,18 +282,36 @@ fun scenes(t: Talk, v: View, a: Acts): List<Matter> {
         deeds = listOfNotNull(if (x.saver) null else Deed("Save power", Draw.MOON) { a.quietly("save power") }, Deed("Lights out", Draw.SCREEN) { a.quietly("lights out") }))
     if (x.room != null) l += Matter("room", Pic.DRIVE, AMBER, if (x.room < 1) "The drive is full" else "Only ${x.room} GB free", "Large files are the quickest way to more room.", 0.95f, deeds = listOf(Deed("Show the largest", Draw.FOLDER, talk("biggest files"))))
     if (!hot && (x.load ?: 0) >= 70 && who.isNotEmpty()) l += Matter("busy", Pic.WORK, AMBER, "Hard at work, ${x.load}%", who, deeds = listOf(cool))
+    val soon = next?.let { it.due - System.currentTimeMillis() / 1000 < 3600 }
+    fun remind() { l += Matter("next", Pic.CLOCK, MINT, next!!.text, next.time, next.face, listOf(Deed("All reminders", Draw.CLOCK) { a.more(More.REMINDERS) })) }
+    if (soon == true) remind()
     val live = t.way == Way.LOCAL && t.via != Via.BLUE
     val see = Deed("See screen", Draw.SCREEN) { v.page = if (live) Page.LIVE else Page.SCREEN }
     if (m.front.isNotEmpty()) l += Matter("front", Pic.WINDOW, SKY, m.front, "Open on your laptop right now.", deeds = listOf(see, Deed("Lock", Draw.LOCK) { a.quietly("lock") }))
-    val rest = listOfNotNull(x.cpu?.let { "$it °C" }, if (x.up > 0) "on for ${long(x.up)}" else null, if (m.charging && x.lasts != null) "battery full in ${lasting(x.lasts)}" else null)
-    l += Matter("calm", Pic.CALM, Ink.accent, if (hot || x.room != null) "The rest is fine" else "All good", rest.joinToString(", ").replaceFirstChar { it.uppercase() }, deeds = if (m.front.isEmpty()) listOf(see) else if (x.saver) listOf(cool) else emptyList())
+    if (soon == false) remind()
+    if (t.unread > 0) t.notices.firstOrNull()?.let { n ->
+        val first = listOf(n.app, n.title).filter { it.isNotEmpty() }.distinct().joinToString(": ")
+        l += Matter("missed", Pic.BELL, AMBER, if (t.unread == 1) "1 new notification there" else "${t.unread} new notifications there", first,
+            deeds = listOf(Deed("Read", Draw.BELL) { v.page = Page.NOTICES }, Deed("Seen", Draw.CHECK) { t.looked() }))
+    }
+    if (x.saver && !hot) l += Matter("saver", Pic.CALM, MINT, "Saving power", "Slower, but cooler, quieter and longer.", deeds = listOf(cool))
+    // The numbers are on the card already, so this only says that there is nothing to do.
+    if (l.isEmpty()) l += Matter("calm", Pic.CALM, Ink.accent, "All good", "Nothing needs you right now.", deeds = listOf(see))
+    val (what, say) = TIPS[Math.floorMod(tip, TIPS.size)]
+    l += Matter("tip", Pic.BULB, GOLD, what, "\u201c$say\u201d", deeds = listOf(Deed("Try it", Draw.CHAT, talk(say)), Deed("Another", Draw.AGAIN, another)))
     return l
 }
 
 /** What matters on the laptop right now, in dots, and what can be done about it. A swipe shows the next thing. */
 @Composable
 fun Now(t: Talk, v: View, a: Acts) {
-    Scenes(scenes(t, v, a), t.here)
+    val c = androidx.compose.ui.platform.LocalContext.current
+    val next by androidx.compose.runtime.produceState<Next?>(null) {
+        while (true) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Next.of(c) }; kotlinx.coroutines.delay(20_000) }
+    }
+    // Another one every day.
+    var tip by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf((System.currentTimeMillis() / 86_400_000).toInt()) }
+    Scenes(scenes(t, v, a, next, tip) { tip++ }, t.here)
 }
 
 @Composable

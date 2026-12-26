@@ -48,6 +48,24 @@ fn file(p: &Path) -> Option<PathBuf> {
     l.filter_map(|f| Some((f.metadata().ok()?.len(), f.path()))).max().map(|f| f.1)
 }
 
+/// The wallpaper's colours from left to right, made strong enough for lights.
+pub fn colours(root: &Path, home: &Path) -> Option<Vec<[u8; 3]>> {
+    let (name, _) = look(root, home)?;
+    let o = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(root.join(DIR).join(name))
+        .args(["-frames:v", "1", "-vf", "scale=5:1:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let l: Vec<[u8; 3]> = o.stdout.chunks_exact(3).map(|c| strong([c[0], c[1], c[2]])).collect();
+    (l.len() == 5).then_some(l)
+}
+
+/// A light has no dark grey: the same colour, as bright as it gets, and with less white in it.
+fn strong(c: [u8; 3]) -> [u8; 3] {
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]) as f32, c[0].min(c[1]).min(c[2]) as f32);
+    if hi - lo < 6.0 {
+        return [200; 3];
+    }
+    c.map(|v| (((v as f32 - lo * 0.85) / (hi - lo * 0.85)).clamp(0.0, 1.0).powf(1.4) * 255.0) as u8)
+}
+
 /// Makes the small copy if there is none yet. Returns its name and size.
 pub fn look(root: &Path, home: &Path) -> Option<(String, u64)> {
     let config = std::fs::read_to_string(home.join(".config/plasma-org.kde.plasma.desktop-appletsrc")).ok()?;
@@ -129,6 +147,13 @@ const SENT: &str = "sent-";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_for_lights() {
+        assert_eq!(strong([40, 40, 42]), [200; 3]);
+        let [r, g, b] = strong([60, 40, 90]);
+        assert!(b == 255 && r > g && g < 60, "{r} {g} {b}");
+    }
 
     #[test]
     fn whose_picture() {

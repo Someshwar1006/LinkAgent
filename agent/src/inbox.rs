@@ -283,6 +283,17 @@ impl Inbox {
     }
 
     /// What is new since the user last asked, at most a day.
+    /// How many chats have something new since the user last asked, and in which apps. Nothing of what they say.
+    pub fn fresh(&self, now: i64) -> (usize, Vec<String>) {
+        let since = self.kept.looked.max(now - DAY);
+        let new: Vec<&Talk> = self.kept.talks.iter().filter(|t| t.reply && !t.gone && !t.advert && t.last() > since).collect();
+        let mut apps: Vec<String> = new.iter().map(|t| t.name.clone()).filter(|n| !n.is_empty()).collect();
+        apps.sort();
+        apps.dedup();
+        apps.truncate(3);
+        (new.len(), apps)
+    }
+
     fn missed(&mut self, now: i64) -> (String, Vec<Long>) {
         let since = self.kept.looked.max(now - DAY);
         // Asked twice within a few minutes, it tells the same again.

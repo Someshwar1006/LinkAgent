@@ -187,9 +187,8 @@ class SoundService : Service() {
         /** The laptop would like to listen: a notification that opens the question. */
         fun ask(c: Context) {
             val m = c.getSystemService(NotificationManager::class.java)
-            m.createNotificationChannel(NotificationChannel("laptop", c.getString(R.string.channel), NotificationManager.IMPORTANCE_HIGH))
             val open = PendingIntent.getActivity(c, 8, Intent(c, MainActivity::class.java).setAction(MainActivity.LISTEN), PendingIntent.FLAG_IMMUTABLE)
-            m.notify("listen", 1, Notification.Builder(c, "laptop").setSmallIcon(R.drawable.ic_mic).setColor(c.getColor(R.color.accent))
+            m.notify("listen", 1, Notification.Builder(c, Notes.channel(c)).setSmallIcon(R.drawable.ic_mic).setColor(c.getColor(R.color.accent))
                 .setContentTitle(c.getString(R.string.sound_wish)).setContentText(c.getString(R.string.sound_tap))
                 .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(120_000).build())
         }

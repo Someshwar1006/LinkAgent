@@ -52,7 +52,7 @@ class ScreensTest {
                 Job("c", "Copying videos to the USB drive", "Files", percent = 88, left = 40), Job("d", "backup.tar.gz", "LinkAgent", phase = "done", total = 18_000_000)),
             Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf(
                 Player("Spotify", "Evening Water by Slow Harbour", true, true, 62, false, 214, System.currentTimeMillis() / 1000 - 97),
-                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps(), front = "Blender"), "Shut down", way,
+                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps(keyboard = true, mode = 16, colour = 0x8C00FF, bright = 75, mouse = 80, dpi = 1600), front = "Blender"), "Shut down", way,
         )
         pretend(System.currentTimeMillis() / 1000 - 3, listOf(Report("Claude", "Phone app build", "Compiling, then the tests", "running", 62, at)))
         auto = listOf(Auto("power", "", true), Auto("codes", "", true), Auto("games", "", false))
@@ -90,7 +90,7 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "now" to ::now, "settings" to ::settings,
+        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "lamps" to ::lamps, "now" to ::now, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
@@ -180,12 +180,22 @@ class ScreensTest {
     /** Every picture of the laptop's card. */
     private fun now() {
         RuntimeEnvironment.setQualifiers("w390dp-h844dp-port-hdpi")
+        val due = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DATE, 1); set(java.util.Calendar.HOUR_OF_DAY, 18); set(java.util.Calendar.MINUTE, 30) }.timeInMillis / 1000
+        val all = scenes(talk(), view(), none, Next.of("call mum", due, 7_900, "18:30"), 0)
+        assertTrue(all.map { it.key }.toString(), all.last().key == "tip" && all.any { it.key == "next" } && all.none { "\u00b0" in it.text })
+        for (m in all.filter { it.key != "front" } + Matter("missed", Pic.BELL, Ink.accent, "3 new notifications there", "Discord: Ravi")) shoot("slide-${m.key}") {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(Ink.card).padding(20.dp)) { Scenes(listOf(m)) }
+        }
         val l = listOf(Pic.ASK to 0f, Pic.HOT to 0.7f, Pic.BATTERY to 0.17f, Pic.DRIVE to 0.95f, Pic.WINDOW to 0f, Pic.WORK to 0f)
         for ((p, n) in l) shoot("now-${p.name.lowercase()}") {
             androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize().background(Ink.card).padding(20.dp)) {
                 Scenes(listOf(Matter("a", p, Ink.accent, "Only 8 GB free", "Large files are the quickest way to more room.", n, listOf(Deed("Pause", Draw.PAUSE) {}, Deed("Lights out", Draw.MOON) {})), Matter("b", Pic.CALM, Ink.accent, "All good")))
             }
         }
+    }
+    private fun lamps() {
+        RuntimeEnvironment.setQualifiers("w390dp-h1500dp-port-hdpi")
+        shoot("lamps") { App(talk(), view().also { it.page = Page.LAMPS }, none) }
     }
     private fun controls() { shoot("controls") { App(talk(), view().also { it.tab = Tab.CONTROLS }, none) } }
     /** Long pages from top to bottom. */

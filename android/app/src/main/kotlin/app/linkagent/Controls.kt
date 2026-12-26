@@ -147,6 +147,10 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         l.chunked(2).forEachIndexed { i, r -> Row(Modifier.rise(3 + i), horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (x in r) Big(x, Modifier.weight(1f)) } }
         Big(Tile("Lights out", if (m.lights?.out == true) "Tap to light everything up" else "All dark, still on and unlocked", Draw.MOON, m.lights?.out == true, Color(0xFFB9A7F5), { a.quietly(if (m.lights?.out == true) "lights on" else "lights out") }) { x, y, now -> if (m.lights?.out == true) Pics.night(x, y, now, 45, ROWS) else Lamp.keys(x, y, now) }, Modifier.rise(6), 45)
+        AnimatedVisibility(m.lights?.any == true, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            val k = m.lights
+            Big(Tile(if (k?.keyboard != true) "Mouse" else if (k.mouse != null || k.asks) "Keyboard and mouse" else "Keyboard", "Colours, effects, and progress in the dark", Draw.KEYS, color = Color(0xFF7DE8A0), act = { v.page = Page.LAMPS }) { x, y, now -> Lamp.fill(x, y, now, 45) }, Modifier, 45)
+        }
         Big(Tile("Cinema", if (near) "The laptop's videos, played here" else "At home, the laptop's videos play here", Draw.FILM, color = Color(0xFFFF9E9E), act = { v.page = Page.CINEMA }) { x, y, now -> Pics.reel(x, y, now, 45, ROWS) }, Modifier.rise(6), 45)
     }
 }

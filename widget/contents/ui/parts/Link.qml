@@ -11,6 +11,9 @@ Item {
     property string after: ""
     property var laptop: ({})
     property var phones: []
+    // The reminder that comes next, and how many chats on the phone are new.
+    property var next: null
+    property var missed: null
     property string pictures: ""
     // The phone's newest photos, its apps, and whether sound is shared.
     property var photos: []
@@ -82,6 +85,8 @@ Item {
         if (n.reports) reports = n.reports.slice().sort((a, b) => b.at - a.at)
         phones = s.phones
         pictures = s.pictures
+        if (JSON.stringify(s.next ?? null) !== JSON.stringify(next)) next = s.next ?? null
+        if (JSON.stringify(s.missed ?? null) !== JSON.stringify(missed)) missed = s.missed ?? null
         if (JSON.stringify(s.photos ?? []) !== JSON.stringify(photos)) photos = s.photos ?? []
         sound = s.sound ?? null
         away = s.away

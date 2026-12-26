@@ -132,8 +132,8 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA }
-enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, FILE_SEND, FOLDER_SEND }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS }
+enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, CHIME, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
 class Ask(val title: String, val text: String = "", val options: List<Pair<String, () -> Unit>>, val strong: Boolean = true, val no: String? = "Cancel", val field: String? = null, val typed: (String) -> Unit = {}, val gone: () -> Unit = {})
@@ -192,11 +192,12 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
         when (p) {
             null -> Locked(a)
             Page.PAIR -> WelcomePage(v, a)
-            Page.SETTINGS -> SettingsPage(v, a)
+            Page.SETTINGS -> SettingsPage(t, v, a)
             Page.SOUND -> SoundPage(t, v, a)
             Page.SCREEN -> ScreenPage(v, a)
             Page.NOTICES -> NoticesPage(t, v, a)
             Page.AUTO -> AutoPage(t, v, a)
+            Page.LAMPS -> LampsPage(t, v, a)
             Page.FILES -> FilesPage(v, a)
             Page.UPDATE -> UpdatePage(v, a)
             Page.NEWS -> NewsPage(v)
@@ -527,7 +528,7 @@ fun Option(icon: String, title: String, sub: String? = null, switch: Boolean? = 
     }
 
 @Composable
-private fun SettingsPage(v: View, a: Acts) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().navigationBarsPadding().padding(8.dp, 0.dp, 8.dp, 24.dp), Arrangement.spacedBy(2.dp)) {
+private fun SettingsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().navigationBarsPadding().padding(8.dp, 0.dp, 8.dp, 24.dp), Arrangement.spacedBy(2.dp)) {
     val on = v.switches
     @Composable fun Group(name: String) = T(name, Modifier.padding(12.dp, 18.dp, 12.dp, 4.dp).semantics { heading() }, size = 13f, weight = 600, color = Ink.dim)
     Row(Modifier.padding(start = 2.dp)) { Head("Settings", null) { v.page = Page.MAIN } }
@@ -551,8 +552,10 @@ private fun SettingsPage(v: View, a: Acts) = Column(Modifier.fillMaxSize().verti
     Option(Draw.CLOCK, "Reminders") { a.more(More.REMINDERS) }
     Option(Draw.MOON, "Charger display", "Clock, downloads and music while it charges") { a.more(More.DESK) }
     Option(Draw.IMAGE, "Living wallpaper", "The dotted landscape, with the light of right now") { a.more(More.WALLPAPER) }
+    Option(Draw.VOLUME, "Notification sound", "Five of LinkAgent's own, or the phone's. Tap to hear them") { a.more(More.CHIME) }
     Option(Draw.FINGER, "Lock with fingerprint", "Asked each time the app is opened", on[More.LOCK] == true) { a.more(More.LOCK) }
     Group("Laptop")
+    t.laptop.lights?.takeIf { it.any }?.let { l -> Option(Draw.KEYS, if (!l.keyboard) "Mouse" else if (l.mouse != null || l.asks) "Keyboard and mouse" else "Keyboard", "Colours, effects, and progress in the dark") { v.page = Page.LAMPS } }
     Option(Draw.SPARK, "AI usage", "How much of the free limit is used") { a.more(More.AI) }
     Option(Draw.PHONE, "Paired phones", "Lock out a lost one") { a.more(More.PHONES) }
     Option(Draw.LAPTOP, "Pair another laptop") { a.more(More.PAIR) }

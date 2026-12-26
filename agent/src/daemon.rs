@@ -2537,6 +2537,7 @@ impl Phones {
     }
 
     async fn light(&mut self, l: linkagent_core::glow::Light) -> Result<String, String> {
+        use linkagent_core::chat::BarStyle;
         use linkagent_core::glow::Light::*;
         let rule = if self.mouse_asks() { " The mouse stays lit until you allow it once: see \"Lights out\" in the app's guide." } else { "" };
         match l {
@@ -2550,6 +2551,56 @@ impl Phones {
                 self.lit().await;
                 Ok("Everything is lit again.".into())
             }
+            See => {
+                self.lights.plugged();
+                self.lights.look().await;
+                self.glint();
+                let l = self.lights.seen();
+                Ok(match (l.keyboard, l.mouse, l.dpi) {
+                    (false, None, _) => "I see no keyboard or mouse whose lights I can set.".into(),
+                    (k, m, d) => [k.then(|| format!("The keyboard is at {}% brightness.", l.bright)), m.map(|m| format!("The mouse's light is at {m}%.")), d.map(|d| format!("Its speed is {d} dpi."))].into_iter().flatten().collect::<Vec<_>>().join(" "),
+                })
+            }
+            Bar(on) => self.prefer(|w| w.bar = on, if on { "In lights out the keyboard now shows how far things are." } else { "In lights out the keyboard stays dark." }),
+            BarColour(c) => self.prefer(|w| (w.colour, w.bar) = (c, true), "The progress on the keyboard has that colour now."),
+            BarShape(s) => self.prefer(|w| (w.style, w.bar) = (s, true), match s {
+                BarStyle::Row => "The progress goes along F1 to F12.",
+                BarStyle::Fill => "The progress fills the whole keyboard.",
+                BarStyle::Middle => "The progress grows from the middle.",
+                BarStyle::Rise => "The progress rises from the space bar.",
+            }),
+            MouseStays(lit) => self.prefer(|w| w.mouse_lit = lit, if lit { "The mouse keeps its light in lights out." } else { "The mouse goes dark in lights out." }),
+            Mine | All(_) | Theme(_) | Blend(_) | Wallpaper | Mode(_) | Bright(_) | MouseLight(_) | Dpi(_) => {
+                if let Dpi(n) = l {
+                    let r = crate::keyboard::DPI;
+                    if !r.contains(&n) {
+                        return Err(format!("This mouse goes from {} to {} dpi.", r.start(), r.end()));
+                    }
+                } else if self.lights.out || self.lights.dark {
+                    return Err("The lights are off. Say \"lights on\" first.".into());
+                }
+                if matches!(l, MouseLight(_) | Dpi(_)) && !rule.is_empty() {
+                    return Err("The mouse needs your permission once: see \"Lights out\" in the app's guide.".into());
+                }
+                let said = match &l {
+                    Mine => "The keyboard looks as it did before.".into(),
+                    MouseLight(n) => format!("The mouse's light is at {n}%."),
+                    Dpi(n) => format!("The mouse is at {n} dpi."),
+                    Bright(n) => format!("The keyboard is at {n}% brightness."),
+                    _ => "Done, look at your keyboard.".to_string(),
+                };
+                let l = match l {
+                    Wallpaper => {
+                        let (root, home) = (self.agent.paths.root.clone(), std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default());
+                        let c = tokio::task::spawn_blocking(move || crate::paper::colours(&root, &home)).await.ok().flatten();
+                        Blend(c.ok_or("I could not read the wallpaper's colours.")?)
+                    }
+                    l => l,
+                };
+                self.lights.own(l).await?;
+                self.glint();
+                Ok(said)
+            }
             Dark => {
                 self.lights.dark = true;
                 self.glint();
@@ -2559,6 +2610,13 @@ impl Phones {
                 })
             }
         }
+    }
+
+    /// Keeps a choice for "lights out", and shows it if it is dark right now.
+    fn prefer(&mut self, f: impl FnOnce(&mut crate::lights::Wish), said: &str) -> Result<String, String> {
+        self.lights.choose(f)?;
+        self.glint();
+        Ok(said.into())
     }
 
     /// What to add if the mouse is still lit.
@@ -2580,12 +2638,27 @@ impl Phones {
     /// Does what the user asked for, and tells the app and the widget.
     fn glint(&mut self) {
         self.lights.settle();
-        let l = linkagent_core::chat::Lights { out: self.lights.out, dark: self.lights.dark };
+        let l = self.lights.seen();
         if self.laptop.lights.as_ref() != Some(&l) {
             self.laptop.lights = Some(l);
             self.laptop_rev = self.chat.touch();
             self.urgent = true;
         }
+    }
+
+    /// In "lights out" the keyboard shows how far it is, whatever runs: the one that needs longest.
+    fn keys_tell(&mut self) {
+        if !self.lights.out {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let jobs = self.jobs.list().into_iter().filter(|j| j.phase == Phase::Running).map(|j| j.percent);
+        let works = self.agent.works.borrow();
+        let runs: Vec<Option<u8>> = jobs.chain(works.0.iter().filter(|r| r.phase == Phase::Running && now - r.at < 3600).map(|r| r.percent))
+            .chain(self.chores.list().into_iter().filter(|r| r.phase == Phase::Running).map(|r| r.percent)).collect();
+        drop(works);
+        let far = runs.iter().flatten().min().copied();
+        self.lights.progress((!runs.is_empty()).then_some(far));
     }
 
     /// Keeps the laptop from sleeping on its own while something runs.
@@ -2734,7 +2807,10 @@ impl Phones {
                     .collect();
                 let sound = self.rings.iter().rfind(|r| r.kind == Kind::Sound);
                 let sound = sound.map(|r| serde_json::json!({"phone": r.device.name, "name": r.name, "out": r.out}));
-                let all = serde_json::json!({"news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound, "apps": self.apps_rev, "spot_auto": self.spot.auto(), "spot_busy": self.spot.busy(), "viewer": self.viewer});
+                let now = Zoned::now().timestamp().as_second();
+                let next = self.agent.store.borrow().next(now, now + 43_200).map(|(text, due)| serde_json::json!({"text": text, "due": due}));
+                let (n, apps) = self.inbox.fresh(now);
+                let all = serde_json::json!({"next": next, "missed": {"n": n, "apps": apps}, "news": news, "phones": phones, "pictures": self.agent.paths.root.join("data/screenshots"), "away": self.relay_state() == "connected", "photos": self.photos, "sound": sound, "apps": self.apps_rev, "spot_auto": self.spot.auto(), "spot_busy": self.spot.busy(), "viewer": self.viewer});
                 let _ = back.send(all.to_string());
                 if since == 0 {
                     self.opened = Some(Instant::now());
@@ -3568,6 +3644,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         p.sync_relay(&tx);
         p.share();
         p.stay_awake().await;
+        p.keys_tell();
         p.next_look();
         p.spread().await;
         if presses.is_none() && !(p.rings.is_empty() && p.notes.is_empty()) {
@@ -3900,7 +3977,8 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         l.paper = p.laptop.paper.clone();
                         l.quiet = p.laptop.quiet;
                         l.front = p.laptop.front.clone();
-                        l.lights = p.laptop.lights.clone();
+                        p.lights.plugged();
+                        l.lights = Some(p.lights.seen());
                         if l != p.laptop {
                             p.laptop = l;
                             p.laptop_rev = p.chat.touch();

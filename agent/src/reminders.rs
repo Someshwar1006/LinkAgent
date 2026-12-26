@@ -203,6 +203,11 @@ impl Store {
         Ok(Ok(found))
     }
 
+    /// What rings next, if that is before `until`.
+    pub fn next(&self, now: i64, until: i64) -> Option<(String, i64)> {
+        self.list.iter().filter(|r| r.due > now && r.due < until).min_by_key(|r| r.due).map(|r| (r.text.clone(), r.due))
+    }
+
     pub fn next_due(&self) -> Option<i64> {
         self.list.iter().map(|r| r.due).min()
     }

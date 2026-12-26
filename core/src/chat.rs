@@ -196,11 +196,42 @@ pub struct Laptop {
     pub front: String,
 }
 
-/// Whether everything is dark, or only the keyboard and the mouse.
+/// How the progress grows over the keyboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarStyle {
+    /// All keys, from the left.
+    #[default]
+    Fill,
+    /// F1 to F12.
+    Row,
+    /// From the middle to both sides.
+    Middle,
+    /// From the space bar up.
+    Rise,
+}
+
+/// Whether everything is dark, or only the keyboard and the mouse, and what can be chosen for them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Lights {
     pub out: bool,
     pub dark: bool,
+    /// There is a keyboard whose lights can be set. The rest is only known once somebody asked for it.
+    pub keyboard: bool,
+    pub mode: u8,
+    pub colour: Option<[u8; 3]>,
+    /// Both out of a hundred.
+    pub bright: u8,
+    pub mouse: Option<u8>,
+    pub dpi: Option<u16>,
+    /// There is a mouse that only the administrator may set.
+    pub asks: bool,
+    /// In "lights out" the keyboard shows the progress of what runs, in this colour. None is a rainbow.
+    pub bar: bool,
+    pub bar_colour: Option<[u8; 3]>,
+    pub bar_style: BarStyle,
+    pub mouse_stays: bool,
 }
 
 /// The laptop's own values. Only measured while somebody looks at them.

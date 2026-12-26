@@ -372,6 +372,7 @@ class MainActivity : ComponentActivity(), Acts {
     override fun more(what: More) {
         when (what) {
             More.REMINDERS -> reminders()
+            More.CHIME -> chime()
             More.SOUND -> view.page = Page.SOUND
             More.FILE_SEND -> many.launch(arrayOf("*/*"))
             More.FOLDER_SEND -> tree.launch(null)
@@ -514,6 +515,12 @@ class MainActivity : ComponentActivity(), Acts {
         )
         view.steps = if (store.laptop == null) emptyList() else Step.entries.filter { it.missing(this) }
         Share.look(this)
+    }
+
+    /** Tap one to hear it. It is chosen at once, and the question stays until the last word. */
+    private fun chime() {
+        val now = Notes.sound(this)
+        ask(Ask("Notification sound", "Tap one to hear it. The last one you tap stays.", Notes.SOUNDS.map { (id, name) -> (if (id == now) "$name, chosen" else name) to { Notes.choose(this, id); chime() } }, strong = false, no = "Done"))
     }
 
     /** The reminders this phone knows. Works without a connection. */

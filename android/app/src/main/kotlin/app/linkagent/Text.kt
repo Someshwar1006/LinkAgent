@@ -159,9 +159,8 @@ object Handoff {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Talk.get(c).watchers > 0 && runCatching { c.startActivity(i) }.isSuccess) return
         val notes = c.getSystemService(NotificationManager::class.java)
-        notes.createNotificationChannel(NotificationChannel("laptop", c.getString(R.string.channel), NotificationManager.IMPORTANCE_HIGH))
         val go = PendingIntent.getActivity(c, 41, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        notes.notify("go on", 1, Notification.Builder(c, "laptop").setSmallIcon(R.drawable.ic_note).setColor(Ink.accent.toArgb())
+        notes.notify("go on", 1, Notification.Builder(c, Notes.channel(c)).setSmallIcon(R.drawable.ic_note).setColor(Ink.accent.toArgb())
             .setContentTitle(title).setContentText(text).setContentIntent(go).setAutoCancel(true).build())
     }
 

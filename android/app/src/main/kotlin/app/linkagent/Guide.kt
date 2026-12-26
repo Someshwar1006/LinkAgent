@@ -32,6 +32,11 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.16", "27 December 2026", "A new voice", listOf(
+        "The laptop's card no longer repeats its own numbers. Swipe it for your next reminder, what is new on the laptop, and something to try",
+        "Lights out turns the whole keyboard into a green progress bar while something runs. Its colour and style are yours to choose",
+        "A page for the keyboard and the mouse: colours, themes, effects, brightness and pointer speed. It is only there while they are plugged in",
+        "Five notification sounds of its own to choose from, in Settings")),
     Release("1.15.1", "26 December 2026", "Paired is paired", listOf(
         "Once paired over Bluetooth, the card says so and has no Pair button any more",
         "Starting the pairing over asks first, and works even if only one of the two forgot the other")),
@@ -114,7 +119,7 @@ private class Topic(val icon: String, val color: Color, val name: String, val te
 private val TOPICS = listOf(
     Topic(Draw.CHAT, Color(0xFFB9A7F5), "Just say it", "Write as you would to a friend. Typing mistakes are fine. If something is risky, it asks first.", listOf("how hot is my laptop", "what did i miss", "open youtube on laptop and play lofi")),
     Topic(Draw.DOWN, Color(0xFF8FD9C4), "Downloads and files", "Paste a link on the Activity page, or ask. With the plus in the chat you send files to the laptop.", listOf("how is my download going", "find the pdf i downloaded yesterday", "shut down when it's done")),
-    Topic(Draw.MOON, Color(0xFFB9A7F5), "Lights out", "One switch on the Laptop page. Screens, keyboard and mouse go dark while the laptop stays on and unlocked. Moving the mouse brings everything back. The mouse needs a permission once: run this in the LinkAgent folder on the laptop, then plug the mouse out and in.\n\n$MOUSE_RULE", listOf("lights out", "lights on", "keyboard lights off")),
+    Topic(Draw.MOON, Color(0xFFB9A7F5), "Lights out", "One switch on the Laptop page. Screens, keyboard and mouse go dark while the laptop stays on and unlocked. Moving the mouse brings everything back. While something runs, the keyboard fills up with green; how it does that is on the page Keyboard and mouse. The mouse needs a permission once: run this in the LinkAgent folder on the laptop, then plug the mouse out and in.\n\n$MOUSE_RULE", listOf("lights out", "lights on", "keyboard sunset", "keyboard progress blue")),
     Topic(Draw.FILM, Color(0xFFFF9E9E), "Cinema", "On the Laptop page. Videos play from the laptop while both are in the same Wi-Fi. Tap twice on a side to jump ten seconds. If a video does not play, open it in another player such as VLC.", listOf("download ubuntu", "download blender")),
     Topic(Draw.BELL, Color(0xFFF0925F), "Pings and agents", "Get told when something ends. Claude and other agents write into the chat themselves.", listOf("tell me when the render is done", "what is claude doing", "is the build done")),
     Topic(Draw.HEAD, Color(0xFFFFB87A), "Music and sound", "Soundbridge on the Laptop page plays the laptop here, or this phone there. If this phone is silent, tap \u201cSound back to this phone\u201d.", listOf("pause spotify", "spotify volume 40", "whats playing")),

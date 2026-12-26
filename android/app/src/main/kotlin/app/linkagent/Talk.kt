@@ -170,7 +170,9 @@ class Talk private constructor(private val context: Context) {
         }, o.optBoolean("quiet"), o.optJSONObject("vitals")?.let { v ->
             Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"), v.optString("top"), v.optInt("part"), v.optBoolean("closes"), v.int("lasts"), v.int("room"), v.optBoolean("saver"))
         }, o.optJSONObject("lights")?.let { l ->
-            Lamps(l.optBoolean("out"), l.optBoolean("dark"))
+            fun colour(k: String) = l.optJSONArray(k)?.let { (it.getInt(0) shl 16) or (it.getInt(1) shl 8) or it.getInt(2) }
+            Lamps(l.optBoolean("out"), l.optBoolean("dark"), l.optBoolean("keyboard"), l.optInt("mode"), colour("colour"), l.optInt("bright"), l.int("mouse"), l.int("dpi"), l.optBoolean("asks"),
+                l.optBoolean("bar", true), colour("bar_colour"), l.optString("bar_style", "fill"), l.optBoolean("mouse_stays"))
         }, o.optString("front"))
 
     private fun announced(l: List<JSONObject>, whole: Boolean) {
@@ -472,9 +474,8 @@ object Progress {
 
     /** Something the laptop said while nobody looked. Can be answered right there. */
     fun say(c: Context, l: Line) {
-        c.notes().createNotificationChannel(NotificationChannel("laptop", c.getString(R.string.channel), NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(c, "laptop").setSmallIcon(R.drawable.ic_note).setColor(Who.colour(l.from).toArgb())
+        val n = Notification.Builder(c, Notes.channel(c)).setSmallIcon(R.drawable.ic_note).setColor(Who.colour(l.from).toArgb())
             .setContentTitle(l.from.ifEmpty { Talk.get(c).laptop.name.ifEmpty { "LinkAgent" } }).setContentText(l.text).setStyle(Notification.BigTextStyle().bigText(l.text))
             .setContentIntent(open).setAutoCancel(true).setWhen(l.at * 1000).setShowWhen(true)
         val base = l.id.hashCode() and 0xffff0

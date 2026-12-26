@@ -3,6 +3,7 @@
 use linkagent_core::asks::Vital;
 use linkagent_core::chat::Vitals;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -117,17 +118,98 @@ fn gb(mb: u32) -> String {
     format!("{:.1}", mb as f64 / 1024.0)
 }
 
+fn feels(cpu: i16) -> &'static str {
+    match cpu {
+        ..55 => "That is cool.",
+        55..75 => "That is normal.",
+        75..90 => "That is warm, as it gets under load.",
+        _ => "That is very hot. Give it some air.",
+    }
+}
+
+/// One process: its program, the processor's time it has used, and its own memory in kB.
+type Task = (String, u64, u64);
+
+/// "chrome", or the script where a program only runs scripts.
+fn title(short: &str, exe: Option<String>, line: &str) -> String {
+    if line.is_empty() {
+        return "Linux itself".into();
+    }
+    let file = |p: &str| p.trim_end_matches(" (deleted)").rsplit('/').next().unwrap_or(p).to_string();
+    let name = exe.map_or_else(|| short.to_string(), |e| file(&e));
+    let runs = ["python", "node", "bash", "zsh", "sh", "perl", "ruby", "bun", "deno"].iter().any(|x| name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.') == *x);
+    match line.split('\0').skip(1).find(|a| !a.is_empty() && !a.starts_with('-')) {
+        Some(script) if runs => file(script).chars().take(40).collect(),
+        _ => name,
+    }
+}
+
+fn tasks(proc: &Path) -> HashMap<u32, Task> {
+    let mut all = HashMap::new();
+    for d in std::fs::read_dir(proc).into_iter().flatten().flatten() {
+        let (p, Some(id)) = (d.path(), d.file_name().to_str().and_then(|n| n.parse().ok())) else { continue };
+        let Some(stat) = read(p.join("stat")) else { continue };
+        // The name stands in brackets and may have brackets itself.
+        let Some((head, rest)) = stat.rsplit_once(") ") else { continue };
+        let time = rest.split(' ').skip(11).take(2).filter_map(|n| n.parse::<u64>().ok()).sum();
+        let own = read(p.join("status")).and_then(|s| s.lines().find_map(|l| l.strip_prefix("RssAnon:"))?.trim().trim_end_matches(" kB").parse().ok()).unwrap_or(0);
+        let exe = std::fs::read_link(p.join("exe")).ok().map(|e| e.to_string_lossy().into_owned());
+        let name = title(head.split_once('(').map_or("", |x| x.1), exe, &read(p.join("cmdline")).unwrap_or_default());
+        all.insert(id, (name, time, own));
+    }
+    all
+}
+
+/// Per program: its part of the whole processor in percent, and its memory in MB.
+fn shares(old: &HashMap<u32, Task>, new: &HashMap<u32, Task>, all: u64) -> Vec<(String, u64, u64)> {
+    let mut by: HashMap<&str, (u64, u64)> = HashMap::new();
+    for (id, (name, time, own)) in new {
+        let e = by.entry(name).or_default();
+        e.0 += time.saturating_sub(old.get(id).map_or(0, |o| o.1));
+        e.1 += own;
+    }
+    let mut l: Vec<_> = by.into_iter().map(|(n, (time, own))| (n.to_string(), time * 100 / all.max(1), own / 1024)).collect();
+    l.sort_by(|a, b| (b.1, b.2, &a.0).cmp(&(a.1, a.2, &b.0)));
+    l
+}
+
+/// What the laptop is busy with: "why is my laptop so hot".
+pub async fn busy(root: &Path) -> String {
+    let proc = root.join("proc");
+    let time = || read(proc.join("stat")).and_then(|s| times(&s)).unwrap_or_default();
+    let (was, old) = (time(), tasks(&proc));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let (is, new) = (time(), tasks(&proc));
+    let all = is.1.saturating_sub(was.1).max(1);
+    let load = is.0.saturating_sub(was.0) * 100 / all;
+    let v = look(root).await;
+    let mut l = shares(&old, &new, all);
+    let mut out = vec![match v.cpu {
+        Some(c) => format!("The processor is {load}% busy and at {c} °C. {}", feels(c)),
+        None => format!("The processor is {load}% busy."),
+    }];
+    out.extend(l.iter().filter(|x| x.1 >= 3).take(4).map(|(n, part, _)| format!("\u{2022} {n}: {part}%")));
+    if out.len() == 1 {
+        out.push("No program is working hard right now.".into());
+    }
+    if let Some(g) = v.gpu {
+        let part = tool(&["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]).await;
+        out.push(part.map_or(format!("The graphics card is at {g} °C."), |p| format!("The graphics card is {p}% busy and at {g} °C.")));
+    }
+    l.sort_by_key(|x| std::cmp::Reverse(x.2));
+    let big: Vec<String> = l.iter().filter(|x| x.2 >= 300).take(3).map(|(n, _, mb)| format!("{n} ({} GB)", gb(*mb as u32))).collect();
+    let most = if big.is_empty() { String::new() } else { format!(" The largest: {}.", big.join(", ")) };
+    out.push(format!("Memory: {} of {} GB in use.{most}", gb(v.memory), gb(v.of)));
+    out.join("\n")
+}
+
 /// In words, for the conversation.
 pub fn say(v: &Vitals, what: Vital) -> String {
     let heat = || {
-        let feels = match v.cpu {
-            None => return "I cannot see how hot the laptop is.".to_string(),
-            Some(..55) => "That is cool.",
-            Some(55..75) => "That is normal.",
-            Some(75..90) => "That is warm, as it gets under load.",
-            Some(_) => "That is very hot. Give it some air.",
+        let Some(cpu) = v.cpu else {
+            return "I cannot see how hot the laptop is.".to_string();
         };
-        let mut s = format!("The processor is at {} °C. {feels}", v.cpu.unwrap_or_default());
+        let mut s = format!("The processor is at {cpu} °C. {}", feels(cpu));
         s.push_str(&match v.gpu {
             Some(g) => format!("\nGraphics card: {g} °C"),
             None => "\nThe graphics card is asleep.".into(),
@@ -149,13 +231,24 @@ pub fn say(v: &Vitals, what: Vital) -> String {
         Vital::Memory => memory(),
         Vital::Load => load(),
         Vital::Uptime => up(),
-        Vital::All => [heat(), load(), memory(), up()].join("\n"),
+        Vital::All | Vital::Busy => [heat(), load(), memory(), up()].join("\n"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_is_busy() {
+        assert_eq!(title("chrome", Some("/opt/google/chrome/chrome".into()), "/opt/google/chrome/chrome --type=renderer"), "chrome");
+        assert_eq!(title("python", Some("/usr/bin/python3.12".into()), "python\0-u\0/home/a/voice/pick.py\0--all"), "pick.py");
+        assert_eq!(title("kworker/3:1", None, ""), "Linux itself");
+        let t = |n: &str, time, own| (n.to_string(), time, own);
+        let old = HashMap::from([(1, t("chrome", 100, 1024)), (2, t("chrome", 50, 2048)), (3, t("pick.py", 10, 0))]);
+        let new = HashMap::from([(1, t("chrome", 110, 1024)), (2, t("chrome", 60, 2048)), (4, t("pick.py", 60, 409_600))]);
+        assert_eq!(shares(&old, &new, 200), [t("pick.py", 30, 400), t("chrome", 10, 3)]);
+    }
 
     #[tokio::test]
     async fn from_the_kernels_files() {

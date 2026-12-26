@@ -52,7 +52,7 @@ fn phone(w: &str) -> bool {
     matches!(w, "phone" | "mobile" | "me")
 }
 
-/// Where something is to go: "to my phone", "to the laptop", "with aakash".
+/// Where something is to go: "to my phone", "to the laptop", "with nikhil".
 enum To {
     Laptop,
     Phone,
@@ -118,7 +118,7 @@ fn clause(raw: &[&str], t: &[&str], now: &Zoned, some: Option<bool>) -> Option<V
     if first == "take" && t.iter().any(|w| matches!(*w, "screenshot" | "screnshot")) && t.len() <= 4 || matches!(t, ["screenshot"]) {
         return Some(vec![Step::Shot]);
     }
-    // "send the latest pdf on my phone to the laptop", "send my resume to aakash"
+    // "send the latest pdf on my phone to the laptop", "send my resume to nikhil"
     if send && t.len() > 3 {
         if let Some((n, to)) = whither(raw, t).filter(|w| w.0 > 1) {
             let (q, strong) = seek::read(&raw[1..n], &t[1..n], now);
@@ -190,7 +190,7 @@ pub fn read(input: &str, now: &Zoned) -> Option<Vec<Step>> {
     after(input, now, None)
 }
 
-/// The same, after something was found: "send it to aakash". `some` says whether that is on the phone.
+/// The same, after something was found: "send it to nikhil". `some` says whether that is on the phone.
 pub fn after(input: &str, now: &Zoned, some: Option<bool>) -> Option<Vec<Step>> {
     if input.len() > 400 {
         return None;
@@ -255,11 +255,14 @@ pub(crate) fn find(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Query> {
         ["what's" | "whats", _, ..] => 1,
         ["what", "is" | "was" | "are" | "were" | "did", _, ..] => 2,
         ["which" | "what", _, ..] => 1,
-        ["latest" | "last" | "newest" | "recent", ..] => 0,
+        ["latest" | "last" | "newest" | "recent" | "biggest" | "largest", ..] => 0,
+        ["my", "latest" | "last" | "newest" | "recent" | "biggest" | "largest", _, ..] => 1,
         _ => return None,
     };
     let (q, strong) = seek::read(&raw[skip..], &t[skip..], now);
-    if q.empty() || q.words.len() > 5 {
+    // "newest file" is any file at all.
+    let any = q.newest && t.iter().any(|w| matches!(*w, "file" | "files"));
+    if q.empty() && !any || q.words.len() > 5 {
         return None;
     }
     let web = t.iter().any(|w| matches!(*w, "near" | "nearby" | "recipe" | "restaurant" | "restaurants" | "cheap" | "best" | "how" | "online" | "google" | "youtube" | "flight" | "flights" | "hotel" | "hotels" | "price" | "out" | "commit" | "commits" | "commited" | "committed" | "branch" | "meaning" | "difference"));
@@ -271,7 +274,8 @@ pub(crate) fn find(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Query> {
         "find" | "locate" => true,
         "search" | "look" => strong || t.get(2).is_some_and(|w| matches!(*w, "my" | "the")) || t[1] == "my",
         "where's" | "wheres" | "where" => strong && !q.words.is_empty() || clear && strong,
-        "latest" | "last" | "newest" | "recent" => strong && q.words.len() <= 2 && !t.iter().any(|w| matches!(*w, "song" | "songs" | "video" | "music" | "track")),
+        "biggest" | "largest" => q.words.len() <= 2 && (q.kind.is_some() || q.downloads || any),
+        "latest" | "last" | "newest" | "recent" | "my" => strong && q.words.len() <= 2 && !t.iter().any(|w| matches!(*w, "song" | "songs" | "video" | "music" | "track")),
         // "show my photos" opens the program for them, "what's playing" is something else.
         _ => strong && clear && (q.kind.is_some() || q.downloads || t.iter().any(|w| matches!(*w, "file" | "files"))),
     };
@@ -299,8 +303,8 @@ mod tests {
             ("Find the latest PDF on my phone, send it to the laptop and open it.", "find latest PDF on your phone > bring > open"),
             ("fnd teh latest pdf on my phoen and send it to my laptop then open it", "find latest PDF on your phone > bring > open"),
             ("find my resume and send it to my phone", "find file called \"resume\" > phone"),
-            ("find my cv, send it to aakash", "find file called \"cv\" > to aakash"),
-            ("send my resume to aakash", "find file called \"resume\" > to aakash"),
+            ("find my cv, send it to nikhil", "find file called \"cv\" > to nikhil"),
+            ("send my resume to nikhil", "find file called \"resume\" > to nikhil"),
             ("send the latest pdf to mom on whatsapp", "find latest PDF > to mom"),
             ("send the latest screenshot to my phone", "find latest screenshot > phone"),
             ("open the last file i downloaded", "find latest download > open"),

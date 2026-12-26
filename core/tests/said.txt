@@ -16,7 +16,7 @@ Media(Play): resume | play | continue the music | keep playing | resume the song
 Program("Spotify": play spotify | pause spotify | spotify volume 30 | set the spoty volume to 30 | mute spotify | turn spotify down
 Program("YouTube": play yt | pause youtube | youtube volume 20 | mute youtube | pause the yt video
 Media(Now): what is playing | whats playing | what song is this
-Running: whats running | whats using memory | whats slowing my laptop
+Running: whats running | which apps are running | what is open
 Play(: play despacito | play some lofi | play blinding lights on spotify | put on some jazz
 Open("spotify"): open spotify | launch spotify | opn spotify | start spotify | can you open spotify
 Open(: open firefox | open chrome pls | open steam | open the terminal | open settings
@@ -31,8 +31,9 @@ After(None): keep it on | dont shut down | cancel the shutdown
 Battery: battery | how much battery | whats my laptop battery | battery level | tell me the battery | is it charging
 PhoneBattery: phone battery | how much battery does my phone have | is my phone charged
 Vital(Heat): how hot is my laptop | temperature | cpu temp | temps | whats the temp of my laptop | is the laptop hot | show me the temperatures | gpu temperature | tell me the temperature | fan speed
+Vital(Busy): whats using memory | whats slowing my laptop | why is my laptop so hot | why is my laptop slow | whats eating my ram | what is using my cpu | which app is draining the battery | my laptop is lagging | why are the fans so loud | whats slowing down my laptop | y is my lapto so slow
 Vital(: how much ram is used | cpu usage | uptime | how is my laptop
-Disk: how much space is left | disk space | is my disk full | free space
+Disk: how full is my disk | how full is my drive | is my ssd full | is my storage full | hows my disk space | how much space is left | disk space | is my disk full | free space
 Jobs: hows my download | how is my download going | whats downloading | download status | hows my dowmalods | is my download done | how long is left on the download | downloads
 Job(Pause: pause the download | pause all downloads
 Job(Resume: resume the download | continue the download
@@ -52,17 +53,17 @@ CancelAlarm(: cancel my alarm | delete the 7 am alarm | remove all alarms
 Remind: remind me in 20 min to stretch | remind me to call mom at 6 | remind me tomorrow at 9 to pay rent | in 10 minutes remind me to check the oven | remnid me to drink water in 1 hr | dont let me forget to buy milk at 5pm
 ListReminders: reminders | what are my reminders | list my reminders
 CancelReminder(: cancel the reminder to call mom | delete all reminders
-Text(: text mom im on my way | text aakash hi | send hi to ravi | tell mom that dinner is ready | message aakash whats up | whatsapp mom good night | send a message to ravi saying ill be late | txt mom ok
+Text(: text mom im on my way | text nikhil hi | send hi to ravi | tell mom that dinner is ready | message nikhil whats up | whatsapp mom good night | send a message to ravi saying ill be late | txt mom ok
 Sms(: sms mom im late | text mom im late by sms
-Dial(: call mom | phone aakash | ring dad | call mom please | can you call ravi
+Dial(: call mom | phone nikhil | ring dad | call mom please | can you call ravi
 Call("mom", true): call mom from the laptop | call mom on my pc
 Call("mom", false): call mom on my phone | call mom from the phone
-Look(: what did i miss | any new messages | any messages from mom | read my messages | did aakash text me | new mails | show my mails | any important mail | who messaged me | show my whatsapp messages | summarise my notifications | whats new
+Look(: what did i miss | any new messages | any messages from mom | read my messages | did nikhil text me | new mails | show my mails | any important mail | who messaged me | show my whatsapp messages | summarise my notifications | whats new
 Notices(false): laptop notifications | show the laptops notifications
 Ping(: ping "dinner is ready" | ping hello there | ping my phone | send a ping to my laptop | ping my phone saying the render is done | tell my phone im leaving
 Work(: what is claude doing | is claude done | whats the status of the build | is the build done | how far is claude | build status
-Find(: find the camera logs i downloaded last tuesday | find my resume | where is my resume pdf | find the latest pdf on my phone | search for budget.xlsx | show me the last thing i downloaded | find photos from yesterday | whats my biggest download | find the invoice from last week
-Plan(: find the latest pdf on my phone, send it to the laptop and open it | send my resume to aakash | send the latest screenshot to my phone | open the last file i downloaded | take a screenshot and send it to my phone | find my ticket and share it with ravi
+Find(: find the camera logs i downloaded last tuesday | biggest download | my last download | newest file | recent files | largest video | latest screenshot | last pdf | my latest photo | find my resume | where is my resume pdf | find the latest pdf on my phone | search for budget.xlsx | show me the last thing i downloaded | find photos from yesterday | whats my biggest download | find the invoice from last week
+Plan(: find the latest pdf on my phone, send it to the laptop and open it | send my resume to nikhil | send the latest screenshot to my phone | open the last file i downloaded | take a screenshot and send it to my phone | find my ticket and share it with ravi
 Folder(: whats in my downloads | list my downloads folder | show the files in documents
 SendFile(: send the trip plan to my phone
 Undo: undo | undo that | put the files back

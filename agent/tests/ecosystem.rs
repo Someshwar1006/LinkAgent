@@ -460,17 +460,17 @@ fn people() {
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     orders(&mut c, 25);
     let one = |name: &str, whats| Person { name: name.into(), whats, star: false };
-    let list = vec![one("Aakash Rao", true), one("Priya", true), one("Ravi Kumar", true), one("Ravi Gym", true), one("Plumber", false)];
+    let list = vec![one("Nikhil Rao", true), one("Priya", true), one("Ravi Kumar", true), one("Ravi Gym", true), one("Plumber", false)];
     assert!(result(c.ask(&ToLaptop::People { id: "p".into(), first: true, last: true, list })).0);
-    assert!(!l.log().contains("Aakash"));
+    assert!(!l.log().contains("Nikhil"));
 
     // WhatsApp unless something else was asked for, and never without a yes.
-    let (q, a) = asked(&mut c, "a1", "text aaksh im late");
-    assert_eq!(q, "Send this to Aakash Rao in WhatsApp?\n\u{201c}im late\u{201d}");
+    let (q, a) = asked(&mut c, "a1", "text nikhl im late");
+    assert_eq!(q, "Send this to Nikhil Rao in WhatsApp?\n\u{201c}im late\u{201d}");
     assert!(orders(&mut c, 25).is_empty());
     let r = pick(&mut c, "a2", &a, Some(0));
-    assert!(r.0 && r.1.contains("sends it to Aakash Rao in WhatsApp"), "{}", r.1);
-    assert_eq!(orders(&mut c, 25), [(PhoneAct::Whats, "Aakash Rao".into(), "im late".into())]);
+    assert!(r.0 && r.1.contains("sends it to Nikhil Rao in WhatsApp"), "{}", r.1);
+    assert_eq!(orders(&mut c, 25), [(PhoneAct::Whats, "Nikhil Rao".into(), "im late".into())]);
     assert!(asked(&mut c, "a3", "sms priya hello").0.contains("to Priya as an SMS"));
     assert!(asked(&mut c, "a4", "text plumber the tap drips").0.contains("because they have no WhatsApp"));
 
@@ -486,9 +486,9 @@ fn people() {
     assert_eq!((q.as_str(), a.options.as_slice()), ("Call Priya. Where do you want to speak?", &["On the phone".to_string(), "On the laptop".into()][..]));
     assert!(pick(&mut c, "c2", &a, Some(0)).1.contains("Speak on your phone"));
     assert_eq!(orders(&mut c, 25), [(PhoneAct::Call, "Priya".into(), "".into())]);
-    let (_, a) = asked(&mut c, "c3", "call aakash");
+    let (_, a) = asked(&mut c, "c3", "call nikhil");
     assert!(pick(&mut c, "c4", &a, Some(1)).1.contains("Speak here"));
-    assert_eq!(orders(&mut c, 25), [(PhoneAct::Call, "Aakash Rao".into(), "laptop".into())]);
+    assert_eq!(orders(&mut c, 25), [(PhoneAct::Call, "Nikhil Rao".into(), "laptop".into())]);
     let ToPhone::Result { ok, msg, .. } = c.ask(&ToLaptop::Do { id: "d".into(), text: "call zorbix".into(), at: now(), chat: false }).unwrap() else { panic!() };
     assert!(!ok && msg.contains("nobody called \"zorbix\""), "{msg}");
 

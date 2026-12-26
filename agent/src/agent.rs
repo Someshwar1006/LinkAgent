@@ -18,6 +18,7 @@ use crate::steps::Run;
 use crate::transfer;
 use crate::works::Works;
 use jiff::Zoned;
+use linkagent_core::asks::Vital;
 use linkagent_core::chat::{Button, Card, JobAct};
 use linkagent_core::intent::{Knob, Look, Media, Power};
 use linkagent_core::plan;
@@ -327,7 +328,7 @@ fn small_talk(text: &str) -> Option<&'static str> {
     w.retain(|w| !matches!(*w, "there" | "linkagent" | "bro" | "man" | "dude" | "so" | "very" | "much" | "lol" | "haha"));
     let is = |w: &str, all: &[&str]| all.iter().any(|x| messy::close(w, x) || messy::squash(x) == messy::squash(w));
     Some(match w.as_slice() {
-        [w] if is(w, &["hi", "hey", "heyy", "hello", "helo", "yo", "sup", "wassup", "whatsup", "hii", "hiya"]) => "Hey! What should I do?",
+        [w] if !w.starts_with("whatsa") && is(w, &["hi", "hey", "heyy", "hello", "helo", "yo", "sup", "wassup", "whatsup", "hii", "hiya"]) => "Hey! What should I do?",
         [] if !low.trim().is_empty() => "Ha! What should I do next?",
         ["what's" | "whats" | "wats", "up"] => "Hey! What should I do?",
         ["good", w] if is(w, &["morning", "afternoon", "evening"]) => "Hello! What should I do?",
@@ -432,7 +433,7 @@ impl Agent {
                     let res = bad.map_or(Ok(Outcome::Next(Next::Rule(s), String::new())), Err);
                     return self.answer(res, text, source, &now);
                 }
-                // "open it", "send it to aakash": what was found just now.
+                // "open it", "send it to nikhil": what was found just now.
                 let it = self.it.borrow().as_ref().map(Thing::on_phone);
                 if let Some(steps) = it.and_then(|p| plan::after(&text, &now, Some(p))) {
                     let run = Run::new(steps, self.it.borrow().clone());
@@ -1166,6 +1167,7 @@ impl Agent {
                 }
                 Ok(if l.is_empty() { "No alarm is set.".into() } else { l.join("\n") })
             }
+            Action::Vital(Vital::Busy) => Ok(crate::vitals::busy(Path::new("/")).await),
             Action::Vital(v) => {
                 let l = crate::vitals::look(Path::new("/")).await;
                 Ok(crate::vitals::say(&l, v))

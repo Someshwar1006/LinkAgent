@@ -283,8 +283,8 @@ mod tests {
         // A message is never sent in words that were guessed.
         // The words stay as they were typed, and it is asked before anything is sent.
         assert_eq!(understand("txet mum im laet", &now), Intent::Do(Action::Text("mum".into(), "im laet".into())));
-        assert_eq!(understand("text aakash hi there on whatsapp", &now), Intent::Do(Action::Text("aakash".into(), "hi there".into())));
-        assert_eq!(understand("sms aakash hi", &now), Intent::Do(Action::Sms("aakash".into(), "hi".into())));
-        assert_eq!(understand("text aakash im here by sms", &now), Intent::Do(Action::Sms("aakash".into(), "im here".into())));
+        assert_eq!(understand("text nikhil hi there on whatsapp", &now), Intent::Do(Action::Text("nikhil".into(), "hi there".into())));
+        assert_eq!(understand("sms nikhil hi", &now), Intent::Do(Action::Sms("nikhil".into(), "hi".into())));
+        assert_eq!(understand("text nikhil im here by sms", &now), Intent::Do(Action::Sms("nikhil".into(), "im here".into())));
     }
 }

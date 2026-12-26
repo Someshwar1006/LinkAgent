@@ -164,7 +164,10 @@ pub fn say(reports: &Works, what: &str, home: &Path, now: i64) -> String {
     let runs = running(Path::new("/proc"));
     for (name, dir, secs) in &runs {
         let dir = if dir.is_empty() { String::new() } else { format!(" in {dir}") };
-        out.push(format!("\u{2022} {name}{dir} has been running for {}", crate::care::long(*secs as i64)));
+        out.push(format!("\u{2022} {name}{dir}, for {} now", crate::care::long(*secs as i64)));
+    }
+    if !agent && !runs.is_empty() {
+        out.insert(reports.0.len().min(6), "Still running:".into());
     }
     if !agent && runs.is_empty() {
         out.insert(0, "No build or other long command runs right now.".into());

@@ -918,7 +918,7 @@ fn whole(t: &[&str]) -> Option<Action> {
         ["webcam"] | ["phone", "camera" | "webcam"] | ["use", "phone", "as", "webcam" | "camera"] => {
             Action::Open("phone camera".into())
         }
-        ["what's" | "whats" | "what", "using", "memory" | "ram"] | ["what", "is", "using", "memory" | "ram"] => Action::Running,
+        ["what's" | "whats" | "what", "using", "memory" | "ram"] | ["what", "is", "using", "memory" | "ram"] => Action::Vital(Vital::Busy),
         ["what's" | "whats", "running"] | ["what", "is", "running"] => Action::Running,
         ["clipboard"] | ["send" | "show" | "get" | "copy", "clipboard"] => Action::ClipboardGet,
         ["send", "clipboard", "phone"] | ["send", "clipboard", "me"] => Action::ClipboardGet,
@@ -1181,7 +1181,7 @@ mod tests {
             ("hotspot auto off", "SpotAuto(false)"),
             ("don't turn on the hotspot by yourself", "SpotAuto(false)"),
             ("turn on the hotspot automatically", "SpotAuto(true)"),
-            ("What's using memory?", "Running"),
+            ("What's using memory?", "Vital(Busy)"),
             ("what can you do", "Help"),
         ] {
             assert_eq!(p(s), want, "{s}");

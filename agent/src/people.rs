@@ -1,4 +1,4 @@
-//! Who is in the phone's contacts, by name only, so that "text aakash hi" finds the right person here already.
+//! Who is in the phone's contacts, by name only, so that "text nikhil hi" finds the right person here already.
 //! Kept in data/phone/people.json. Nothing of it leaves this laptop.
 use linkagent_core::messy::slip;
 use linkagent_core::Person;
@@ -122,14 +122,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut p = People::load(dir.join("p.json"));
         let one = |name: &str, whats: bool, star: bool| Person { name: name.into(), whats, star };
-        let l = vec![one("Aakash Rao", true, false), one("Aakash Gym", true, false), one("Amma", true, true), one("Ravi Kumar", true, false), one("Ravi", false, false), one("Priya", true, false), one("Plumber Suresh", false, false)];
+        let l = [one("Nikhil Rao", true, false), one("Nikhil Gym", true, false), one("Amma", true, true), one("Ravi Kumar", true, false), one("Ravi", false, false), one("Priya", true, false), one("Plumber Suresh", false, false)];
         assert_eq!(p.take(true, false, l[..3].to_vec()), Ok(None));
         assert_eq!(p.take(false, true, l[3..].to_vec()), Ok(Some(7)));
         let p = People::load(dir.join("p.json"));
         let who = |s: &str| p.find(s).iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-        assert_eq!(who("aakash"), ["Aakash Rao", "Aakash Gym"]);
-        assert_eq!(who("aakash rao"), ["Aakash Rao"]);
-        assert_eq!(who("akash rao"), ["Aakash Rao"]);
+        assert_eq!(who("nikhil"), ["Nikhil Rao", "Nikhil Gym"]);
+        assert_eq!(who("nikhil rao"), ["Nikhil Rao"]);
+        assert_eq!(who("nikil rao"), ["Nikhil Rao"]);
         assert_eq!(who("mom"), ["Amma"]);
         assert_eq!(who("ravi"), ["Ravi"]);
         assert_eq!(who("ravi kumar"), ["Ravi Kumar"]);

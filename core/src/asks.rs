@@ -14,6 +14,8 @@ pub enum Vital {
     Uptime,
     /// All of them.
     All,
+    /// Which programs make it busy, hot or slow.
+    Busy,
 }
 
 /// Which monitor.
@@ -104,6 +106,15 @@ fn vital(t: &[&str]) -> Option<Vital> {
     const MEMORY: &[&str] = &["ram", "memory"];
     const LOAD: &[&str] = &["load", "usage", "busy", "cpu", "processor"];
     const FREE: &[&str] = &["free", "left", "used", "usage", "available", "full", "use", "being", "using", "high", "getting", "too", "running", "level", "levels", "why", "can't", "cant", "see", "degrees", "celsius"];
+    const WORK: &[&str] = &["slow", "slowing", "slows", "laggy", "lagging", "lag", "lags", "hanging", "hangs", "freezing", "loud", "noisy", "eating", "eats", "using", "uses", "taking", "takes", "hogging", "hogs", "draining", "drains", "heating", "making", "makes"];
+    const ABOUT: &[&str] = &["why", "what", "what's", "whats", "which", "who", "down", "up", "so", "very", "such", "all", "most", "again", "today", "suddenly", "keeps", "keep", "app", "apps", "program", "programs", "process", "processes", "battery", "noise", "are", "going", "getting"];
+    // "why is my laptop so hot", "whats eating my ram", "my laptop is lagging"
+    let why = t.contains(&"why") && (any(t, WORK) || any(t, HEAT) || any(t, LOAD));
+    let what = any(t, &["what", "what's", "whats", "which", "who"]) && any(t, WORK) && (any(t, MEMORY) || any(t, LOAD) || any(t, LAPTOP) || t.contains(&"battery"));
+    let moan = any(t, LAPTOP) && any(t, &["slow", "laggy", "lagging", "hanging", "freezing", "loud", "noisy"]);
+    if (why || what || moan) && any(t, &["laptop", "pc", "computer", "fan", "fans", "ram", "memory", "cpu", "processor", "battery", "it", "system"]) && only(t, &[SMALL, LAPTOP, HEAT, MEMORY, LOAD, WORK, ABOUT]) {
+        return Some(Vital::Busy);
+    }
     if any(t, HEAT) && !matches!(t, ["cool"] | ["speed"] | ["warm"] | ["speed", ..]) && only(t, &[SMALL, LAPTOP, HEAT, FREE]) && !t.contains(&"i") {
         // "it is cool" is no question.
         return (!(any(t, &["cool", "warm"]) && !any(t, LAPTOP))).then_some(Vital::Heat);
@@ -247,9 +258,9 @@ pub(crate) fn alarm(raw: &[&str], t: &[&str], now: &Zoned) -> Option<Intent> {
     act(Action::Alarm { when, text })
 }
 
-/// "call mom", "call aakash from the laptop". Without a place it is asked for.
+/// "call mom", "call nikhil from the laptop". Without a place it is asked for.
 fn call(raw: &[&str], t: &[&str]) -> Option<Action> {
-    // "phone aakash", but not "phone battery"
+    // "phone nikhil", but not "phone battery"
     let phone = t.len() == 2 && t[0] == "phone" && t[1].len() > 2 && !crate::messy::known_word(t[1]) && !crate::messy::plain(t[1]);
     if !(phone || matches!(t.first(), Some(&("call" | "dial" | "ring")))) || t.len() < 2 {
         return None;
@@ -494,8 +505,8 @@ mod tests {
             (r#"pign "msg""#, r#"Ping("msg", Other)"#), (r#"ping my laptop "back in 5""#, r#"Ping("back in 5", Laptop)"#), (r#"ping "back in 5" on my laptop"#, r#"Ping("back in 5", Laptop)"#),
             ("ping both devices saying lunch", r#"Ping("lunch", Both)"#), ("send a ping to my laptop", r#"Ping("", Laptop)"#), ("ping me", r#"Ping("", Other)"#), ("ping me when ffmpeg is done", r#"Watch("ffmpeg")"#), ("ping me the render is done", r#"Ping("the render is done", Other)"#),
             ("send \"look at this\" to my laptop", r#"Ping("look at this", Laptop)"#), ("tell my laptop the kettle is on", r#"Ping("the kettle is on", Laptop)"#),
-            ("text aakash hi", r#"Text("aakash", "hi")"#), ("sned hi to somesh", r#"Text("somesh", "hi")"#), ("send a whatsapp to ravi saying im on my way", r#"Text("ravi", "im on my way")"#), ("text aakash hi on whatsapp", r#"Text("aakash", "hi")"#),
-            ("call mom", r#"Dial("mom")"#), ("call aakash from the laptop", r#"Call("aakash", true)"#), ("call mom on my phone", r#"Call("mom", false)"#), ("ring mom", r#"Dial("mom")"#),
+            ("text nikhil hi", r#"Text("nikhil", "hi")"#), ("sned hi to suresh", r#"Text("suresh", "hi")"#), ("send a whatsapp to ravi saying im on my way", r#"Text("ravi", "im on my way")"#), ("text nikhil hi on whatsapp", r#"Text("nikhil", "hi")"#),
+            ("call mom", r#"Dial("mom")"#), ("call nikhil from the laptop", r#"Call("nikhil", true)"#), ("call mom on my phone", r#"Call("mom", false)"#), ("ring mom", r#"Dial("mom")"#),
             ("wake me up at 10 50 pm", "Alarm 26 22:50 Wake up"), ("set an alarm for 1 min", "Alarm 26 00:41 Alarm"), ("set an alarm for 6 30 tomorrow", "Alarm 27 06:30 Alarm"), ("timer 5 min", "Alarm 26 00:45 Timer"), ("pasta timer 10 min", "Alarm 26 00:50 Timer: pasta"),
             ("list alarmms", "ListAlarms"), ("cancel alarm", r#"CancelAlarm("")"#), ("delete the 7am alarm", r#"CancelAlarm("7am")"#), ("cancel all alarms", r#"CancelAlarm("all")"#),
             ("volume 150", "VolumeSet(150)"), ("set volume to 150%", "VolumeSet(150)"), ("volume up to 130", "VolumeSet(130)"), ("boost the volume", "VolumeStep(20)"),

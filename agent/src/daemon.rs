@@ -2058,6 +2058,13 @@ impl Phones {
                     [j] => describe(j),
                     l => format!("{} are running.\n{}", l.len(), l.iter().map(|j| describe(j)).collect::<Vec<_>>().join("\n")),
                 };
+                // Those in a terminal have no buttons, only words.
+                let typed = self.chores.downloads().join("\n");
+                let msg = match (typed.is_empty(), shown.iter().any(|j| j.active())) {
+                    (true, _) => msg,
+                    (_, true) => format!("{msg}\n{typed}"),
+                    _ => typed,
+                };
                 a.card = (!shown.is_empty()).then(|| Card::Jobs { ids: shown.iter().map(|j| j.id.clone()).collect() });
                 if a.card.is_some() && w.line.is_some() && shown.len() > 1 {
                     // The card has the rest.

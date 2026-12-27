@@ -17,11 +17,12 @@ const SHOW: i64 = 3600;
 const FILES: u32 = 5000;
 pub const FROM: &str = "Terminal";
 
-/// How far it is can be told by what it has written, by how far it has read into a file, or not at all.
+/// How far it is can be told by what it has written, by how far it has read into a file, by the file it downloads, or not at all.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Way {
     Wrote,
     Reads,
+    Gets,
     Time,
 }
 
@@ -130,9 +131,9 @@ fn what(name: &str, args: &[String], dir: &str) -> Option<(String, Way)> {
         },
         "wget" | "curl" | "aria2c" => {
             let out = after(&["-o", "-O", "--output", "--output-document"]).filter(|o| !o.contains("://") && *o != "-");
-            (one("Downloading", out.or(plain.iter().find(|a| a.contains("://")).map(|a| page(a))).unwrap_or("")), Way::Time)
+            (one("Downloading", out.or(plain.iter().find(|a| a.contains("://")).map(|a| page(a))).unwrap_or("")), Way::Gets)
         }
-        "yt-dlp" => ("Downloading a video".into(), Way::Time),
+        "yt-dlp" => ("Downloading a video".into(), Way::Gets),
         "hashcat" => ("hashcat".into(), Way::Time),
         _ => return None,
     })
@@ -281,6 +282,44 @@ fn ahead(p: &Path) -> u64 {
     l.filter(|f| f.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n > 2)).filter_map(one).sum()
 }
 
+/// How much of a download is there, also from an earlier try. aria2c makes the whole file at once, and some write into a pipe.
+fn saved(p: &Path, name: &str) -> Option<u64> {
+    let one = |f: std::fs::DirEntry| {
+        let m = f.path().metadata().ok().filter(|m| m.is_file())?;
+        let info = std::fs::read_to_string(p.join("fdinfo").join(f.file_name())).ok()?;
+        let flags = info.lines().find_map(|l| l.strip_prefix("flags:")).and_then(|f| u32::from_str_radix(f.trim(), 8).ok())?;
+        (flags & 3 != 0).then_some(m.len())
+    };
+    let l = std::fs::read_dir(p.join("fd")).into_iter().flatten().flatten();
+    let file = l.filter(|f| f.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n > 2)).filter_map(one).max();
+    file.filter(|_| name != "aria2c").or_else(|| wrote(p)).filter(|n| *n > 0)
+}
+
+/// The address of a plain download of one whole file, or nothing if asking about it could mean something else.
+fn address<'a>(name: &str, args: &'a [String]) -> Option<&'a str> {
+    let short = |l: &str| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(|c| l.contains(c)));
+    let long = |l: &[&str]| args.iter().any(|a| l.iter().any(|w| a.starts_with(w)));
+    let other = match name {
+        "curl" => short("XdFTrK") || long(&["--data", "--request", "--form", "--upload", "--json", "--range", "--config"]),
+        "wget" => short("rmi") || long(&["--post", "--method", "--body", "--recursive", "--mirror", "--input"]),
+        "aria2c" => false,
+        _ => true,
+    };
+    let mut l = args.iter().filter(|a| a.contains("://"));
+    match (l.next(), l.next()) {
+        (Some(a), None) if !other && (a.starts_with("https://") || a.starts_with("http://")) => Some(a),
+        _ => None,
+    }
+}
+
+/// How large the server says it is. Only its headers are asked for, once. 0 if it does not say.
+fn ask(url: &str) -> u64 {
+    let mut c = std::process::Command::new("curl");
+    c.args(["--fail", "--location", "--silent", "--head", "--globoff", "--max-time", "20", "--proto", "=http,https", "--proto-redir", "=http,https"]);
+    c.args(["--output", "/dev/null", "--write-out", "%header{content-length}", "--", url]).stdin(std::process::Stdio::null());
+    c.output().ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0)
+}
+
 /// How far it, or a program it started, has read into its largest file, and how large that is.
 fn reads(proc: &Path, pid: u32) -> Option<(u64, u64)> {
     let p = proc.join(pid.to_string());
@@ -352,6 +391,12 @@ impl Chores {
                 let total = Arc::new(AtomicU64::new(0));
                 let cwd = std::fs::read_link(p.join("cwd")).unwrap_or_default();
                 match name.as_str() {
+                    "curl" | "wget" | "aria2c" => {
+                        if let Some(url) = address(name, &args).map(String::from) {
+                            let t = total.clone();
+                            std::thread::spawn(move || t.store(ask(&url), Ordering::Relaxed));
+                        }
+                    }
                     "dd" => total.store(dd(&args, &cwd), Ordering::Relaxed),
                     "cp" | "mv" => {
                         let l = sources(&args).0.into_iter().map(|a| cwd.join(a)).collect();
@@ -368,6 +413,7 @@ impl Chores {
             let got = match c.way {
                 Way::Wrote => wrote(&p).map(|w| w + if matches!(name.as_str(), "cp" | "mv") { ahead(&p) } else { 0 }).filter(|w| *w > 0).map(|w| (w, c.total.load(Ordering::Relaxed))),
                 Way::Reads => reads(proc, *pid),
+                Way::Gets => saved(&p, name).map(|n| (n, c.total.load(Ordering::Relaxed))),
                 Way::Time => None,
             };
             let (text, percent) = c.say(got, up);
@@ -377,6 +423,12 @@ impl Chores {
             }
         }
         changed
+    }
+
+    /// What downloads in a terminal right now, in words.
+    pub fn downloads(&self) -> Vec<String> {
+        let l = self.live.values().filter(|c| c.way == Way::Gets);
+        l.map(|c| format!("{}: {}{}.", c.name, c.percent.map(|p| format!("{p}%, ")).unwrap_or_default(), c.text)).collect()
     }
 
     /// For the Activity page, the newest first. No two have the same name, because the app tells them apart by it.
@@ -480,6 +532,43 @@ mod tests {
             assert_eq!(w(line), None, "{line}");
         }
         assert_eq!([amount("4M"), amount("512"), amount("1kB"), amount("2x")], [Some(4 << 20), Some(512), Some(1000), None]);
+    }
+
+    #[test]
+    fn asks_only_about_plain_downloads() {
+        let a = |line: &str| {
+            let l: Vec<String> = line.split(' ').map(String::from).collect();
+            address(&l[0], &l[1..]).map(String::from)
+        };
+        let url = Some("https://x.com/a.zip".to_string());
+        for line in ["curl -sSfL --retry 5 -C - -o a.zip https://x.com/a.zip", "wget -c https://x.com/a.zip", "aria2c -x16 -d /tmp https://x.com/a.zip"] {
+            assert_eq!(a(line), url, "{line}");
+        }
+        for line in ["curl -d a=1 https://x.com/a.zip", "curl -sXPOST https://x.com/a.zip", "curl -r 0-99 https://x.com/a.zip", "curl https://x.com/a https://x.com/b",
+            "wget -r https://x.com/", "curl ftp://x.com/a.zip", "yt-dlp https://x.com/v", "curl --json {} https://x.com/a.zip"] {
+            assert_eq!(a(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_download_has_a_percentage() {
+        let d = std::env::temp_dir().join(format!("la-gets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("11");
+        for f in ["fd", "fdinfo"] {
+            std::fs::create_dir_all(p.join(f)).unwrap();
+        }
+        let part = d.join("a.zip");
+        std::fs::write(&part, vec![0; 3_000_000]).unwrap();
+        std::os::unix::fs::symlink(&part, p.join("fd/6")).unwrap();
+        std::fs::write(p.join("fdinfo/6"), "pos:\t100\nflags:\t0100001\n").unwrap();
+        std::fs::write(p.join("io"), "wchar: 1000000\n").unwrap();
+        // It went on from an earlier try, so the file knows better than the counter.
+        assert_eq!((saved(&p, "curl"), saved(&p, "aria2c")), (Some(3_000_000), Some(1_000_000)));
+        let mut c = Chore { start: 1, way: Way::Gets, name: "Downloading a.zip".into(), total: Default::default(), done: 0, pace: 0.0, seen: 0.0, age: 30.0, text: String::new(), percent: None, at: 0 };
+        assert_eq!(c.say(Some((3_000_000, 4_000_000)), 10.0), ("3.0 MB of 4.0 MB".into(), Some(75)));
+        assert_eq!(c.say(Some((3_000_000, 0)), 10.0), ("3.0 MB so far".into(), None));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

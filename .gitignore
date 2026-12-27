@@ -30,5 +30,5 @@ jniLibs/
 .dev.vars*
 models/
 
-# The recorded line for the car. Its licence does not allow it here; without it the phone reads the line itself.
+# The recorded line for the car. It is private. Without it the phone reads the line itself.
 android/app/src/main/res/raw/car_open.*

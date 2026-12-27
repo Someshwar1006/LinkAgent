@@ -1473,7 +1473,7 @@ impl Phones {
         }
         let ip = self.doors.ip(id).map(|ip| format!("{ip}:"));
         let mine = self.adb.iter().find(|s| ip.as_ref().is_some_and(|ip| s.starts_with(ip)));
-        // With a single phone there is no doubt which one it is.
+        // These are the ways to the paired phone only. With a single one there is no doubt which it is.
         let only = self.agent.devices.borrow().list.len() == 1;
         mine.or(self.adb.first().filter(|_| only)).map(String::as_str)
     }
@@ -3802,7 +3802,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     tokio::task::spawn_local(crate::paths::drives_change(tx.clone()));
     // Tests pretend to be this service, at a port of their own.
     if !p.agent.exec.dry || std::env::var_os("ANDROID_ADB_SERVER_PORT").is_some() {
-        tokio::task::spawn_local(crate::adb::watch(tx.clone()));
+        tokio::task::spawn_local(crate::adb::watch(p.agent.paths.root.clone(), tx.clone()));
     }
     ready();
     p.paper();

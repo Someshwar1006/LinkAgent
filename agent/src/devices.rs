@@ -97,6 +97,10 @@ impl Devices {
         };
         self.list.retain(|x| x.key != d.key);
         self.save()?;
+        // The next one is another phone, perhaps. Its apps are not opened by the old one's number.
+        if self.list.is_empty() {
+            let _ = std::fs::remove_file(self.file.with_file_name("phone").join("serial"));
+        }
         Ok(Ok(d))
     }
 }

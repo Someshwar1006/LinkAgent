@@ -377,13 +377,16 @@ fn phone(root: &Path) -> Res<String> {
     let kept = root.join("data/phone/serial");
     let serial = std::fs::read_to_string(&kept).unwrap_or_default();
     let until = Instant::now() + Duration::from_secs(6);
-    let mut known = Vec::new();
+    let (mut known, mut others) = (Vec::new(), false);
     // Over the Wi-Fi adb finds the phone by itself a moment after it starts.
     while Instant::now() < until {
         known = parse_devices(&adb(&["devices"])?);
-        if let Some((s, true)) = known.first() {
-            return Ok(s.clone());
+        let ready = known.iter().filter(|k| k.1);
+        let said: Vec<(String, String)> = ready.map(|(s, _)| Ok((s.clone(), adb(&["-s", s, "shell", crate::adb::WHO])?))).collect::<Res<_>>()?;
+        if let Some(s) = crate::adb::ours(root, &said).into_iter().next() {
+            return Ok(s);
         }
+        others = !said.is_empty();
         // adb only looks for phones by itself that were paired its own way, so it is told where this one is.
         if let Some(a) = (!serial.is_empty()).then(|| adb(&["mdns", "services"]).ok()).flatten().and_then(|t| announced(&t, serial.trim())) {
             adb(&["connect", &a])?;
@@ -391,7 +394,9 @@ fn phone(root: &Path) -> Res<String> {
         }
         std::thread::sleep(Duration::from_millis(400));
     }
-    Err(if known.is_empty() {
+    Err(if others {
+        "Your paired phone is not connected here. Another phone is, and I leave that one alone.".into()
+    } else if known.is_empty() {
         "Connect the phone with the cable. For the Wi-Fi, switch on \"Phone apps without the cable\" in LinkAgent on the phone.".into()
     } else {
         "Unlock the phone and allow USB debugging for this laptop there.".into()
@@ -641,8 +646,10 @@ fn announced(services: &str, serial: &str) -> Option<String> {
 /// Lets the app on the phone switch on wireless debugging, which Android only allows over the cable, once.
 pub fn without_cable(root: &Path) -> Res<String> {
     let list = parse_devices(&adb(&["devices"])?);
-    let Some((serial, _)) = list.iter().find(|(s, ready)| *ready && !s.contains(':') && !s.contains("._tcp")) else {
-        return Err("Connect the phone with the cable, with USB debugging on, and allow this laptop on the phone.".into());
+    // Of several phones on cables it is the one with the app.
+    let app = |s: &str| adb(&["-s", s, "shell", "pm path app.linkagent"]).is_ok_and(|t| t.starts_with("package:"));
+    let Some((serial, _)) = list.iter().find(|(s, ready)| *ready && !s.contains(':') && !s.contains("._tcp") && app(s)) else {
+        return Err("Connect the phone that has LinkAgent with the cable, with USB debugging on, and allow this laptop on the phone.".into());
     };
     let out = adb(&["-s", serial, "shell", "pm", "grant", "app.linkagent", "android.permission.WRITE_SECURE_SETTINGS", "2>&1"])?;
     if !out.trim().is_empty() {
@@ -918,6 +925,12 @@ impl Exec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "asks the real phones who they are, and changes nothing"]
+    fn the_real_phone() {
+        println!("chosen: {:?}", phone(Path::new(&std::env::var("LINKAGENT_REAL").unwrap())));
+    }
 
     #[test]
     fn devices() {

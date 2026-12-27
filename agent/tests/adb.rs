@@ -19,7 +19,8 @@ fn question(s: &mut TcpStream) -> Option<String> {
     String::from_utf8(t).ok()
 }
 
-/// Pretends to be adb with one phone on the Wi-Fi. Says what is done on the phone.
+/// Pretends to be adb with two phones on the Wi-Fi. Only the second one has the app. Says what is done on that, and the other
+/// one is only ever asked who it is.
 fn adb(said: Sender<String>) -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -29,12 +30,16 @@ fn adb(said: Sender<String>) -> u16 {
             thread::spawn(move || {
                 let what = question(&mut s)?;
                 if what == "host:track-devices" {
-                    let list = "127.0.0.1:4444\tdevice\n";
+                    let list = "127.0.0.1:3333\tdevice\n127.0.0.1:4444\tdevice\n";
                     s.write_all(format!("{:04x}{list}", list.len()).as_bytes()).ok()?;
                     thread::sleep(Duration::from_secs(60));
                 } else {
-                    assert_eq!(what, "host:transport:127.0.0.1:4444");
-                    said.send(question(&mut s)?).ok()?;
+                    let (ask, mine) = (question(&mut s)?, what == "host:transport:127.0.0.1:4444");
+                    if ask.starts_with("shell:getprop ro.serialno") {
+                        s.write_all(if mine { b"MINE\npackage:/data/app/base.apk\n" } else { b"SPARE\n" }).ok()?;
+                        return Some(());
+                    }
+                    said.send(if mine { ask } else { format!("on the wrong phone: {ask}") }).ok()?;
                     s.write_all(b"Broadcast completed").ok()?;
                 }
                 Some(())

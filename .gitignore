@@ -29,3 +29,6 @@ keys/
 jniLibs/
 .dev.vars*
 models/
+
+# The recorded line for the car. Its licence does not allow it here; without it the phone reads the line itself.
+android/app/src/main/res/raw/car_open.*

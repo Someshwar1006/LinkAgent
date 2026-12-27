@@ -315,6 +315,12 @@ pub enum ToLaptop {
     /// Somebody looks at the laptop's screen on the phone. Answered with a new picture, which is not part of the
     /// conversation.
     Look { id: String },
+    /// Asks what the kernel said since the laptop started. Without `all` only warnings and worse.
+    Kernel {
+        id: String,
+        #[serde(default)]
+        all: bool,
+    },
     Ping {
         #[serde(default)]
         id: String,
@@ -655,6 +661,12 @@ pub enum ToPhone {
         size: u64,
         #[serde(default)]
         screens: Vec<chat::Screen>,
+    },
+    /// The kernel's log, the newest line last, and how many lines of the firewall are not in it.
+    Kernel {
+        id: String,
+        list: Vec<chat::KernelLine>,
+        firewall: u32,
     },
     /// `ring` says which ringing is meant; empty means any. Each id counts once.
     Act {

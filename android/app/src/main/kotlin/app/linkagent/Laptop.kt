@@ -258,12 +258,18 @@ class Laptop private constructor(private val context: Context) {
     private val looks = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
 
     /** Lets the laptop make a new picture of its screen: its name, its size and where the monitors are in it. */
-    fun look(): JSONObject {
+    fun look(): JSONObject = fresh("look") {}
+
+    /** What the kernel said since the laptop started. */
+    fun kernel(all: Boolean): JSONObject = fresh("kernel") { put("all", all) }
+
+    /** Asks for something that is only of use right now, and is not part of the conversation. */
+    private fun fresh(what: String, more: JSONObject.() -> Unit): JSONObject {
         val id = UUID.randomUUID().toString()
-        val m = JSONObject().put("t", "look").put("id", id)
+        val m = JSONObject().put("t", what).put("id", id).apply(more)
         val r = direct(id, null, false, m)
         when (r.getString("state")) {
-            "done" -> { said(Way.LOCAL); return r.optJSONObject("look") ?: throw IOException(r.optString("msg")) }
+            "done" -> { said(Way.LOCAL); return r.optJSONObject(what) ?: throw IOException(r.optString("msg")) }
             "refused" -> { said(Way.REFUSED); throw IOException(r.getString("msg")) }
         }
         if (!hasRelay()) throw IOException("The laptop is not near right now.")
@@ -546,7 +552,7 @@ class Laptop private constructor(private val context: Context) {
             "dismiss" -> reminders.dismissed(m.getString("rid"), m.getLong("due"))
             "chat" -> talk.take(m.getJSONObject("news"), m.getString("id").isNotEmpty())
             "part" -> parts[m.getString("id")] = m.getString("data")
-            "look" -> looks[m.getString("id")] = m
+            "look", "kernel" -> looks[m.getString("id")] = m
             "result" -> if (!reminders.settled(m.getString("id"), m.getBoolean("ok"))) {
                 // A repeated or very late answer finds nothing left to settle.
                 val asked = store.entries().find { it.id == m.getString("id") }

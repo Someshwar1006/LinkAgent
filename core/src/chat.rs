@@ -122,6 +122,15 @@ pub struct Job {
     pub can_cancel: bool,
 }
 
+/// One line of the kernel's log. `level` is 0 to 7, the lower the worse, and `n` how often it came in a row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KernelLine {
+    pub level: u8,
+    pub at: i64,
+    pub text: String,
+    pub n: u32,
+}
+
 impl Job {
     pub fn active(&self) -> bool {
         matches!(self.phase, Phase::Running | Phase::Paused)

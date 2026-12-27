@@ -32,6 +32,11 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.20", "27 December 2026", "Kernel log", listOf(
+        "On the Laptop page: what your laptop's kernel says, as dmesg shows it, with problems in colour",
+        "Search in it, and hold a line to copy it",
+        "Go on here takes the video in the browser, also when music plays in Spotify",
+        "Downloads in a terminal show how far they are")),
     Release("1.19", "27 December 2026", "In the car", listOf(
         "While this phone plays through your car, LinkAgent speaks up when your laptop has news or somebody writes to you",
         "The car's next button reads it out, previous leaves it for later. The music goes on, only quieter",

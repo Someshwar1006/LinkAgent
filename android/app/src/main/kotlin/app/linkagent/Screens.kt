@@ -95,6 +95,8 @@ interface Acts {
     fun load(name: String, size: Long): ImageBitmap? = null
     /** What the laptop shows right now. Takes a moment. Nothing if nobody sees the app. */
     fun look(): Shot? = null
+    /** What the laptop's kernel said, all of it or only what went wrong. */
+    fun kernel(all: Boolean, then: (KernelLog?, String) -> Unit) {}
     /** Sideways and without Android's own bars, for the laptop's screen. */
     fun wide(on: Boolean) {}
     fun turn() {}
@@ -134,7 +136,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS, CAR }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS, CAR, KERNEL }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, CHIME, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -201,6 +203,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.AUTO -> AutoPage(t, v, a)
             Page.LAMPS -> LampsPage(t, v, a)
             Page.CAR -> CarPage(v, a)
+            Page.KERNEL -> KernelPage(v, a)
             Page.FILES -> FilesPage(v, a)
             Page.UPDATE -> UpdatePage(v, a)
             Page.NEWS -> NewsPage(v)

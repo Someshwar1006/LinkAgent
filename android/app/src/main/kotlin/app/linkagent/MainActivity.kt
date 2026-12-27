@@ -244,6 +244,10 @@ class MainActivity : ComponentActivity(), Acts {
         return Shot(b?.asImageBitmap() ?: throw IOException("The picture is damaged."), areas(o.optJSONArray("screens")))
     }
 
+    override fun kernel(all: Boolean, then: (KernelLog?, String) -> Unit) = later({
+        runCatching { KernelLog.read(laptop.kernel(all)) to "" }.getOrElse { null to (it.message ?: "The laptop did not answer.") }
+    }) { (l, bad) -> then(l, bad) }
+
     override fun wide(on: Boolean) {
         requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         window.insetsController?.apply {

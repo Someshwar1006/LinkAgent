@@ -256,6 +256,7 @@ fn run(op: Op) -> Result<Value, Error> {
                 Ok(ToPhone::Chat { news, .. }) => json!({"state": "done", "ok": true, "chat": news, "addr": addr}),
                 Ok(ToPhone::Part { data, .. }) => json!({"state": "done", "ok": true, "data": data, "addr": addr}),
                 Ok(m @ ToPhone::Folder { .. }) => json!({"state": "done", "ok": true, "folder": m, "addr": addr}),
+                Ok(m @ ToPhone::Kernel { .. }) => json!({"state": "done", "ok": true, "kernel": m, "addr": addr}),
                 Ok(m @ ToPhone::Look { .. }) => json!({"state": "done", "ok": true, "look": m, "addr": addr}),
                 Ok(m @ ToPhone::Reminders { .. }) => json!({"state": "done", "ok": true, "reminders": m, "addr": addr}),
                 Ok(_) => state("unsure", "Unexpected answer from the laptop."),

@@ -3227,6 +3227,17 @@ impl Phones {
                 });
                 return;
             }
+            ToLaptop::Kernel { id, all } => {
+                let (tx, back) = (self.tx.clone(), back(id.clone()));
+                tokio::task::spawn_local(async move {
+                    let m = match crate::kernel::read(all).await {
+                        Ok((list, firewall)) => ToPhone::Kernel { id, list, firewall },
+                        Err(msg) => ToPhone::Result { id, ok: false, msg, ask: None },
+                    };
+                    let _ = tx.send(Msg::Reply(back, m)).await;
+                });
+                return;
+            }
             ToLaptop::Picture { id, name, at } => {
                 let m = self.picture(id.clone(), &name, at);
                 return self.reply(back(id), m);

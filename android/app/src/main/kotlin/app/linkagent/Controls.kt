@@ -156,7 +156,17 @@ private fun Tiles(t: Talk, v: View, a: Acts) {
             Big(Tile(if (k?.keyboard != true) "Mouse" else if (k.mouse != null || k.asks) "Keyboard and mouse" else "Keyboard", "Colours, effects, and progress in the dark", Draw.KEYS, color = Color(0xFF7DE8A0), act = { v.page = Page.LAMPS }) { x, y, now -> Lamp.fill(x, y, now, 45) }, Modifier, 45)
         }
         Big(Tile("Cinema", if (near) "The laptop's videos, played here" else "At home, the laptop's videos play here", Draw.FILM, color = Color(0xFFFF9E9E), act = { v.page = Page.CINEMA }) { x, y, now -> Pics.reel(x, y, now, 45, ROWS) }, Modifier.rise(6), 45)
+        Big(Tile("Kernel log", "What dmesg says, problems first", Draw.TERM, color = Color(0xFF9BE08A), act = { v.page = Page.KERNEL }) { x, y, now -> typing(x, y, now) }, Modifier.rise(7), 45)
     }
+}
+
+/** Lines that scroll by, one of them a warning. */
+private fun typing(x: Int, y: Int, now: Float): Float {
+    if (y % 2 == 1) return 0f
+    val line = y / 2 + (now * 0.9f).toInt()
+    val end = 12 + line * 37 % 26
+    val typed = if (y >= ROWS - 1) (now * 0.9f % 1f) * end else end.toFloat()
+    return if (x in 2..5) 0.75f else if (x in 7..end && x <= typed && (x + line * 5) % 9 != 0) (if (line % 7 == 3) 0.95f else 0.32f) else 0f
 }
 
 /** Lights out. Held down it offers to leave out even what the keyboard tells. [show] is for the drawings. */

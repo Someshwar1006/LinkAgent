@@ -31,6 +31,7 @@ mod hands;
 mod hunt;
 mod inbox;
 mod jobs;
+mod kernel;
 mod keyboard;
 mod lan;
 mod beacon;

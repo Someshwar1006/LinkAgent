@@ -386,6 +386,12 @@ Wi-Fi. **Phone to laptop** plays the phone's sound on the laptop, over Bluetooth
 volume for each. In the chat: "laptop to phone", "phone to laptop", "stop the soundbridge". Music on the laptop pauses during
 a call and carries on afterwards.
 
+## The laptop's kernel log
+
+"Kernel log" on the Laptop page shows what `dmesg` would: problems first, or everything, with a search. Hold a line to copy it. Lines
+of the firewall are left out and only counted. It is read from the journal, so your user has to be in the group `wheel`, `adm` or
+`systemd-journal`. It works from far away too.
+
 ## In the car
 
 Switch it on in the app's settings under "In the car". While the phone plays through your car over Bluetooth, LinkAgent speaks up

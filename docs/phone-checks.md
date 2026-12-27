@@ -125,3 +125,5 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] In a real car over Bluetooth: the music gets quieter and comes back, next and previous answer, and skip songs again afterwards.
 - [ ] The same with music from the player used most, and with "Also by voice" while the phone is locked in a pocket.
 - [ ] In the car a message says only who wrote. Group chats and codes stay silent, and nothing is said during a call.
+- [ ] "Kernel log" at home and over mobile data: problems, everything, search, and holding a line copies it.
+- [ ] "Go on here" with a paused video in the browser while Spotify plays: the phone gets the video.

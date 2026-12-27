@@ -2,6 +2,15 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.20: Kernel log
+
+27 December 2026
+
+- On the Laptop page: what your laptop's kernel says, as dmesg shows it, with problems in colour.
+- Search in it, and hold a line to copy it.
+- Go on here takes the video in the browser, also when music plays in Spotify.
+- Downloads in a terminal show how far they are.
+
 ## 1.19: In the car
 
 27 December 2026

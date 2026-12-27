@@ -247,6 +247,11 @@ async fn all_of(bus: &Connection, player: &str, interface: &str) -> Option<Map> 
     tokio::time::timeout(QUICK, call).await.ok()?.ok()?.body().deserialize().ok()
 }
 
+/// What the phone goes on with: the page in the browser, also when it is on hold and music plays elsewhere. Then whatever plays.
+fn to_go_on(l: &[Program]) -> Option<&Program> {
+    l.iter().filter(|p| p.url.is_some()).min_by_key(|p| (!p.browser, p.rank))
+}
+
 /// YouTube takes the place in a video from its address.
 fn at_place(url: &str, at: i64) -> String {
     let host = url.split("://").nth(1).and_then(|r| r.split(['/', '?']).next()).unwrap_or_default();
@@ -289,8 +294,7 @@ impl Exec {
             return None;
         }
         let l = self.programs().await.ok()?;
-        // What plays before what is on hold, and videos before music.
-        let p = l.iter().filter(|p| p.url.is_some()).min_by_key(|p| (p.rank, !p.browser))?;
+        let p = to_go_on(&l)?;
         let at = if p.rank == 0 { jiff::Timestamp::now().as_second() - p.show.at } else { p.show.at };
         if p.rank == 0 {
             if let Err(e) = self.tell_player(p, "Pause").await {
@@ -540,6 +544,15 @@ mod tests {
             {"index":5,"corked":true,"mute":false,"volume":{"mono":{"value_percent":"100%"}},"properties":{"application.name":"Something idle"}},
             {"index":6,"corked":false,"mute":false,"volume":{"mono":{"value_percent":"100%"}},"properties":{"application.name":"Chat","media.role":"Notification"}}]"#;
         merge(l, &pids, streams(sounds))
+    }
+
+    #[test]
+    fn a_video_on_hold_goes_before_music_that_plays() {
+        let p = |rank, browser, url: Option<&str>| Program { rank, browser, url: url.map(Into::into), ..Default::default() };
+        let l = [p(0, false, Some("music")), p(1, true, None), p(1, true, Some("video"))];
+        assert_eq!(to_go_on(&l).unwrap().url.as_deref(), Some("video"));
+        assert_eq!(to_go_on(&l[..2]).unwrap().url.as_deref(), Some("music"));
+        assert_eq!(to_go_on(&[p(1, true, Some("old")), p(0, true, Some("new"))]).unwrap().url.as_deref(), Some("new"));
     }
 
     #[test]

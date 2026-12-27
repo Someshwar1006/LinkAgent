@@ -19,7 +19,7 @@ fn switches_quiet_and_ringing() {
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     let n = news(&mut c, 0);
     let on = |n: &News, p: &str| n.auto.as_ref().unwrap().iter().find(|a| a.name == p).unwrap().on;
-    assert!(on(&n, "codes") && n.auto.as_ref().unwrap().len() == 12);
+    assert!(on(&n, "codes") && n.auto.as_ref().unwrap().len() == 13);
     assert!(news(&mut c, n.rev).auto.is_none());
     // An app that has just started again has no list yet, although it knows the conversation.
     let phone = linkagent_core::chat::Phone { fresh: true, ..Default::default() };

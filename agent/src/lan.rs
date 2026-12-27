@@ -107,6 +107,8 @@ pub enum Msg {
     Air(bool),
     /// Whether the internet answers.
     Probed(bool),
+    /// Nobody has been at the laptop since well before the screensaver.
+    Nobody,
     /// The laptop goes to sleep, or is back.
     Sleep(bool),
     /// The Bluetooth door is open, at this address of the laptop. Empty when it is closed.

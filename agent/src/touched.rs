@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-/// After this long without a key or a movement the desktop says that nobody is there.
-const STILL: Duration = Duration::from_millis(500);
+/// After this long without a key or a movement the desktop says that nobody is there, if every moment counts.
+pub const STILL: Duration = Duration::from_millis(500);
 
 const DISPLAY: u32 = 1;
 const REGISTRY: u32 = 2;
@@ -27,6 +27,7 @@ enum Last {
 
 pub struct Touched {
     last: Rc<Cell<Last>>,
+    still: tokio::sync::watch::Receiver<bool>,
     reader: tokio::task::JoinHandle<()>,
 }
 
@@ -37,15 +38,15 @@ impl Drop for Touched {
 }
 
 impl Touched {
-    /// Nothing if this desktop cannot tell.
-    pub async fn watch() -> Option<Self> {
+    /// Nothing if this desktop cannot tell. Nobody is there after `still` without a sign.
+    pub async fn watch(still: Duration) -> Option<Self> {
         let name = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY").unwrap_or("wayland-0".into()));
         let path = if name.is_absolute() { name } else { PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(name) };
         let link = UnixStream::connect(path).await.ok()?;
-        tokio::time::timeout(Duration::from_secs(3), Self::over(link)).await.ok()?
+        tokio::time::timeout(Duration::from_secs(3), Self::over(link, still)).await.ok()?
     }
 
-    async fn over(mut link: UnixStream) -> Option<Self> {
+    async fn over(mut link: UnixStream, still: Duration) -> Option<Self> {
         link.write_all(&[message(DISPLAY, 1, &[Arg::N(REGISTRY)]), message(DISPLAY, 0, &[Arg::N(LISTED)])].concat()).await.ok()?;
         let (mut seat, mut notifier) = (None, None);
         loop {
@@ -68,13 +69,17 @@ impl Touched {
         let ask = [
             message(REGISTRY, 0, &[Arg::N(seat?), Arg::S("wl_seat"), Arg::N(1), Arg::N(SEAT)]),
             message(REGISTRY, 0, &[Arg::N(notifier?), Arg::S("ext_idle_notifier_v1"), Arg::N(2), Arg::N(NOTIFIER)]),
-            message(NOTIFIER, 2, &[Arg::N(NOTICE), Arg::N(STILL.as_millis() as u32), Arg::N(SEAT)]),
+            message(NOTIFIER, 2, &[Arg::N(NOTICE), Arg::N(still.as_millis() as u32), Arg::N(SEAT)]),
         ];
         link.write_all(&ask.concat()).await.ok()?;
         let last = Rc::new(Cell::new(Last::Never));
         let kept = last.clone();
+        let (tell, still) = tokio::sync::watch::channel(false);
         let reader = tokio::task::spawn_local(async move {
             while let Some((from, what, _)) = next(&mut link).await {
+                if from == NOTICE {
+                    let _ = tell.send(what == 0);
+                }
                 match (from, what) {
                     (DISPLAY, 0) => break,
                     // The first silence only says that it listens now.
@@ -84,7 +89,12 @@ impl Touched {
                 }
             }
         });
-        Some(Self { last, reader })
+        Some(Self { last, still, reader })
+    }
+
+    /// Waits until nobody is there, or somebody is. False if the desktop no longer tells.
+    pub async fn turn(&self, still: bool) -> bool {
+        self.still.clone().wait_for(|s| *s == still).await.is_ok()
     }
 
     /// Something was pressed or moved within this time. Nothing if the desktop no longer tells.
@@ -153,7 +163,7 @@ mod tests {
                 }
                 (desk, got)
             };
-            let (t, (mut desk, got)) = tokio::join!(Touched::over(us), desktop);
+            let (t, (mut desk, got)) = tokio::join!(Touched::over(us, STILL), desktop);
             let t = t.unwrap();
             assert_eq!(global(&got[2].2).map(|g| (g.0, g.1)), Some((3, "wl_seat".into())));
             assert_eq!((got[4].0, got[4].1, got[4].2.len()), (NOTIFIER, 2, 12));
@@ -164,6 +174,7 @@ mod tests {
             };
             say(0).await;
             assert_eq!(t.within(long), Some(false), "silence is nobody");
+            assert!(t.turn(true).await);
             say(1).await;
             assert_eq!(t.within(Duration::ZERO), Some(true));
             say(0).await;
@@ -172,6 +183,7 @@ mod tests {
             drop(desk);
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert_eq!(t.within(long), None, "the desktop is gone");
+            assert!(!t.turn(false).await);
         };
         tokio::task::LocalSet::new().run_until(work).await;
     }
@@ -180,7 +192,7 @@ mod tests {
     #[ignore = "asks the real desktop, and changes nothing"]
     async fn the_real_desktop_tells() {
         let work = async {
-            let t = Touched::watch().await.expect("this desktop tells");
+            let t = Touched::watch(STILL).await.expect("this desktop tells");
             for _ in 0..8 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 println!("touched in the last second: {:?}", t.within(Duration::from_secs(1)));

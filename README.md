@@ -131,6 +131,8 @@ music`. "my automations" lists them, "auto rule 2 off" pauses one and "delete au
 - **Codes:** a one-time code from the phone is copied on the laptop, ready to paste.
 - **Phone battery:** almost empty or full is told on the laptop.
 - **Games:** notifications stay quiet while one runs.
+- **Lights out:** five minutes after the screensaver came, or would have come, the screens and lights go off if nobody has touched
+  the laptop. The keyboard still shows how far things are. Films, calls and games keep it lit. "auto saver off" ends it.
 - **Morning brief and nudges:** see the next section.
 
 The conversation also tells you when the laptop's battery is low, its disk is almost full, or it has been very hot for some

@@ -466,7 +466,7 @@ fn patience(times: u32) -> Duration {
 
 /// Waits until somebody is back after all screens were switched off. Screens that come on without a key or a movement go off again.
 async fn woken(agent: Rc<Agent>, tx: mpsc::Sender<Msg>) {
-    let touched = crate::touched::Touched::watch().await;
+    let touched = crate::touched::Touched::watch(crate::touched::STILL).await;
     let lit = || {
         let l = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
         l.filter_map(|c| std::fs::read_to_string(c.path().join("dpms")).ok()).any(|s| s.trim() == "On")
@@ -2587,13 +2587,20 @@ impl Phones {
         self.look = Some(self.look.map_or(at, |t| t.min(at)));
     }
 
-    /// Every light and screen off. The laptop goes on, awake and unlocked.
-    async fn blackout(&mut self, total: bool) -> Result<String, String> {
-        if self.blackout.is_none() {
-            let open = self.agent.exec.stay_open().await;
+    /// Every light and screen off. The laptop goes on, and if the user asked for it, awake and unlocked.
+    async fn blackout(&mut self, total: bool, asked: bool) -> Result<String, String> {
+        let holds = self.blackout.as_ref().is_some_and(|b| b.0.is_some());
+        let (mut open, mut awake) = (None, None);
+        if asked && !holds {
             // A dark laptop that locks itself is not what was asked for.
-            let open = Some(open.map_err(|e| format!("I left the lights on, because I could not keep the laptop from locking: {e}"))?);
-            let awake = if self.agent.exec.dry { None } else { crate::exec::stay_awake().await };
+            open = Some(self.agent.exec.stay_open().await.map_err(|e| format!("I left the lights on, because I could not keep the laptop from locking: {e}"))?);
+            awake = if self.agent.exec.dry { None } else { crate::exec::stay_awake().await };
+        }
+        if let Some(b) = self.blackout.as_mut() {
+            if asked && !holds {
+                (b.0, b.1) = (open, awake);
+            }
+        } else {
             // On disk before it goes dark: a restart in the dark must not take "off" for how it was.
             let file = self.agent.paths.root.join(KEYS);
             let keys = keys_were(kept_keys(&file), self.agent.exec.key_light(None).await);
@@ -2655,11 +2662,11 @@ impl Phones {
         let rule = if self.mouse_asks() { " The mouse stays lit until you allow it once: see \"Lights out\" in the app's guide." } else { "" };
         match l {
             Out => {
-                let s = self.blackout(false).await?;
+                let s = self.blackout(false, true).await?;
                 Ok(s + self.mouse_word(rule).await)
             }
             Total => {
-                self.blackout(true).await?;
+                self.blackout(true, true).await?;
                 Ok(format!("No lights at all, not even progress or heat. The laptop is still on and unlocked. Moving its mouse or saying \"lights on\" brings everything back.{}", self.mouse_word(rule).await))
             }
             Screens => self.agent.exec.screens_lit(false).await.map(|_| "The screens are off. Moving the mouse wakes them.".into()),
@@ -3656,6 +3663,9 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     crate::paths::keep_late();
     let chat_rev = chat.rev;
     let agent = Rc::new(Agent::new(paths)?);
+    if !agent.exec.dry {
+        tokio::task::spawn_local(crate::nobody::watch(agent.clone(), tx.clone()));
+    }
     // The parser learns what is installed, once the start is over.
     tokio::task::spawn_local(async {
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -4157,6 +4167,14 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         if p.lights.out {
                             p.lit().await;
                             p.agent.log("lights", "somebody is here, everything is lit again", true, "");
+                        }
+                        continue;
+                    }
+                    Msg::Nobody => {
+                        // Somebody who looks at the screen from the phone is there, too.
+                        if p.care.on("saver") && !p.lights.out && p.viewer.is_none() {
+                            let r = p.blackout(false, false).await;
+                            p.agent.log("lights", "nobody is here, lights out", r.is_ok(), &r.err().unwrap_or_default());
                         }
                         continue;
                     }

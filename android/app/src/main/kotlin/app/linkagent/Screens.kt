@@ -355,6 +355,8 @@ private fun part(p: Auto) = when (p.name) {
     "brief" -> Triple(Draw.CLOCK, "Morning overview", "Bills, parcels and reminders at a glance")
     "nudges" -> Triple(Draw.CHAT, "Waiting for you", "Reminds you of people you have not answered")
     "summaries" -> Triple(Draw.SPARK, "Short versions", "Long chats in a sentence, made on the laptop only")
+    "commands" -> Triple(Draw.TERM, "Long commands", "Copying, building and the like on the Activity page")
+    "saver" -> Triple(Draw.MOON, "Dark when nobody is there", "Lights out 5 minutes after the screensaver, only the keyboard shows progress")
     "updates" -> Triple(Draw.AGAIN, "App updates", "This app gets new versions from the laptop")
     else -> Triple(Draw.SPARK, p.text, "")
 }

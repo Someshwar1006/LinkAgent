@@ -977,7 +977,7 @@ fn spot(t: &[&str]) -> Option<Action> {
 
 /// "auto codes off", "what do you do by yourself"
 fn auto(t: &[&str]) -> Option<Action> {
-    const PARTS: [(&str, &[&str]); 11] = [
+    const PARTS: [(&str, &[&str]); 13] = [
         ("power", &["power", "cut"]),
         ("data", &["data", "downloads", "download"]),
         ("codes", &["codes", "code", "otp", "otps"]),
@@ -989,6 +989,8 @@ fn auto(t: &[&str]) -> Option<Action> {
         ("nudges", &["nudges", "nudge"]),
         ("summaries", &["summaries", "summary", "summarize"]),
         ("updates", &["updates", "update"]),
+        ("commands", &["commands", "command"]),
+        ("saver", &["saver", "screensaver", "dark"]),
     ];
     let itself = t.iter().any(|w| matches!(*w, "auto" | "automatic" | "automatically" | "automations" | "automation"));
     let own = t.windows(2).any(|w| w == ["by", "yourself"] || w == ["by", "itself"] || w == ["your", "own"]);
@@ -1435,6 +1437,8 @@ mod tests {
             ("full speed", "Saver(false)"),
             ("what do you do by yourself", "Auto(None)"),
             ("auto codes off", "Auto(Some((\"codes\", false)))"),
+            ("auto saver off", "Auto(Some((\"saver\", false)))"),
+            ("auto commands on", "Auto(Some((\"commands\", true)))"),
             ("turn on the automatic brief", "Auto(Some((\"brief\", true)))"),
             ("laptop notifications", "Notices(false)"),
             ("what notifications did i get on my laptop", "Notices(false)"),

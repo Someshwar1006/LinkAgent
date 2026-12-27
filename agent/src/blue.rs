@@ -35,6 +35,11 @@ const PIECE: usize = 4096;
 /// How long the laptop answers a phone that wants to pair over Bluetooth.
 const PAIR_FOR: Duration = Duration::from_secs(180);
 
+/// A phone that sleeps answers late. Giving up earlier leaves BlueZ busy. The app itself waits for 20 seconds.
+const REACH: Duration = Duration::from_secs(17);
+/// Between two tries.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1200 });
+
 /// What of the phone's sound was asked for here. The rest stays on the phone.
 static MUSIC: AtomicBool = AtomicBool::new(false);
 static CALL: AtomicBool = AtomicBool::new(false);
@@ -206,6 +211,16 @@ async fn watch(shared: &Rc<Shared>) -> zbus::Result<()> {
             _ = sleep(Duration::from_secs(left.first().copied().unwrap_or(0))), if !left.is_empty() => {
                 left = &left[1..];
                 calm(&c, shared).await?;
+                // What broke off on the way is over by now, and must not keep the next one out.
+                if left.is_empty() {
+                    let all = objects(&c).await?;
+                    for (path, _) in ours(&all, shared) {
+                        let is = |k: &str| all.get(&path).and_then(|i| i.get(DEVICE)?.get(k)?.downcast_ref::<bool>().ok()).unwrap_or(false);
+                        if is("Paired") && !is("Connected") {
+                            free(&c, &path).await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -259,22 +274,44 @@ pub async fn tune(name: &str, on: bool) -> Result<String, String> {
     r
 }
 
+/// BlueZ has two names for it.
+fn is_busy(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(n, m, _) if n.ends_with(".InProgress") || m.as_deref().is_some_and(|m| m.contains("connection-busy")))
+}
+
+/// Tries again while BlueZ is busy. An attempt that broke off can leave it busy for good, although nothing is connected:
+/// then only `free` ends that.
+async fn patient(ask: impl AsyncFn(&'static str) -> zbus::Result<()>, free: impl AsyncFn(), method: &'static str) -> zbus::Result<()> {
+    for n in 0..6 {
+        match ask(method).await {
+            Err(e) if is_busy(&e) => {
+                if n == 2 {
+                    eprintln!("bluetooth: stuck, so it starts over");
+                    free().await;
+                }
+                sleep(PATIENCE).await;
+            }
+            r => return r,
+        }
+    }
+    Err(io::Error::other("Bluetooth stays busy.").into())
+}
+
+/// Ends every connection to one device, and every attempt at one.
+async fn free(c: &Connection, path: &OwnedObjectPath) {
+    let _ = c.call_method(Some(BLUEZ), path, Some(DEVICE), "Disconnect", &()).await;
+}
+
 async fn switch(name: &str, on: bool) -> Result<String, String> {
     let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
-    let c = crate::exec::connect(true).await.map_err(bad)?;
+    let c = crate::exec::connect_for(true, REACH).await.map_err(bad)?;
     let (path, name) = phone(objects(&c).await.map_err(bad)?, name)
         .ok_or("No phone is paired with this laptop over Bluetooth yet. In the app: Settings, then \"Bluetooth, for when there is no Wi-Fi\".")?;
-    let all = async {
-        // Busy with what was asked for a moment ago.
-        for _ in 0..6 {
-            match c.call_method(Some(BLUEZ), &path, Some(DEVICE), if on { "ConnectProfile" } else { "DisconnectProfile" }, &(SOURCE,)).await {
-                Err(zbus::Error::MethodError(n, ..)) if n.ends_with(".InProgress") => sleep(Duration::from_millis(1500)).await,
-                r => return r,
-            }
-        }
-        Err(io::Error::other("Bluetooth stays busy.").into())
+    let all = patient(async |method| c.call_method(Some(BLUEZ), &path, Some(DEVICE), method, &(SOURCE,)).await.map(drop), async || free(&c, &path).await, if on { "ConnectProfile" } else { "DisconnectProfile" });
+    let Ok(r) = tokio::time::timeout(REACH, all).await else {
+        free(&c, &path).await;
+        return Err(format!("{name} does not answer over Bluetooth."));
     };
-    let r = tokio::time::timeout(Duration::from_secs(20), all).await.map_err(|_| format!("{name} does not answer over Bluetooth."))?;
     match r {
         Ok(_) => {}
         Err(zbus::Error::MethodError(n, ..)) if n.ends_with(".AlreadyConnected") || !on && n.ends_with(".NotConnected") => {}
@@ -298,11 +335,14 @@ pub async fn speak(name: &str) -> Result<(), String> {
 
 async fn headset(name: &str) -> Result<(), String> {
     let bad = |e: zbus::Error| format!("Bluetooth on the laptop does not answer: {e}");
-    let c = crate::exec::connect(true).await.map_err(bad)?;
+    let c = crate::exec::connect_for(true, REACH).await.map_err(bad)?;
     let (path, name) = phone(objects(&c).await.map_err(bad)?, name).ok_or("Your phone is not paired with this laptop over Bluetooth yet. In the app: Settings, then \"Bluetooth\".")?;
-    let call = c.call_method(Some(BLUEZ), &path, Some(DEVICE), "ConnectProfile", &(GATEWAY,));
-    match tokio::time::timeout(Duration::from_secs(12), call).await {
-        Err(_) => Err(format!("{name} does not answer over Bluetooth.")),
+    let call = patient(async |method| c.call_method(Some(BLUEZ), &path, Some(DEVICE), method, &(GATEWAY,)).await.map(drop), async || free(&c, &path).await, "ConnectProfile");
+    match tokio::time::timeout(REACH, call).await {
+        Err(_) => {
+            free(&c, &path).await;
+            Err(format!("{name} does not answer over Bluetooth."))
+        }
         Ok(Ok(_)) => Ok(()),
         Ok(Err(zbus::Error::MethodError(n, ..))) if n.ends_with(".AlreadyConnected") => Ok(()),
         Ok(Err(e)) => {
@@ -475,6 +515,24 @@ mod tests {
         assert_eq!(phone(all(), "").unwrap().1, "Tab");
         assert_eq!(phone(all(), "Old laptop").unwrap().1, "Old laptop");
         assert!(phone(all().into_iter().filter(|(p, _)| ["/a", "/b", "/e"].contains(&p.as_str())).collect(), "").is_none());
+    }
+
+    #[test]
+    fn a_stuck_bluetooth_is_freed() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let error = |name: &'static str, text: Option<&str>| zbus::Error::MethodError(name.try_into().unwrap(), text.map(Into::into), zbus::Message::method_call("/", "X").unwrap().build(&()).unwrap());
+        let busy = || error("org.bluez.Error.Failed", Some("br-connection-busy"));
+        assert!(is_busy(&error("org.bluez.Error.InProgress", None)) && !is_busy(&error("org.bluez.Error.Failed", Some("br-connection-page-timeout"))));
+        // How many tries it takes, and how often it was freed: busy for a moment, stuck until freed, stuck for good.
+        for (until, helps, tries, freed, ok) in [(1, false, 2, 0, true), (99, true, 4, 1, true), (99, false, 6, 1, false)] {
+            let (n, f) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let ask = async |_| {
+                n.set(n.get() + 1);
+                if n.get() > until || helps && f.get() > 0 { Ok(()) } else { Err(busy()) }
+            };
+            let r = rt.block_on(patient(ask, async || f.set(f.get() + 1), "ConnectProfile"));
+            assert_eq!((n.get(), f.get(), r.is_ok()), (tries, freed, ok));
+        }
     }
 
     #[test]

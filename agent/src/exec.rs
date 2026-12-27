@@ -42,8 +42,13 @@ pub async fn turn<'a>(m: &'a Mutex<()>, what: &str) -> Res<MutexGuard<'a, ()>> {
 
 /// A connection to the desktop's bus or to the system's, on which no call waits forever.
 pub async fn connect(system: bool) -> zbus::Result<Connection> {
+    connect_for(system, PATIENCE).await
+}
+
+/// The same for what takes its time.
+pub async fn connect_for(system: bool, patience: Duration) -> zbus::Result<Connection> {
     let b = if system { Builder::system()? } else { Builder::session()? };
-    match tokio::time::timeout(PATIENCE, b.method_timeout(PATIENCE).build()).await {
+    match tokio::time::timeout(PATIENCE, b.method_timeout(patience).build()).await {
         Ok(c) => c,
         Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
     }

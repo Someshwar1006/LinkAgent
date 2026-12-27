@@ -18,6 +18,8 @@ const WHICH: usize = 2;
 const BRIGHT: usize = 3;
 /// The keyboard's memory wears out. The bar moves in steps of so many percent, and rests this long after each.
 const STEP: u8 = 5;
+/// What has only just begun shows as much as this, the first keys on the left. Nothing at all would look as if nothing runs.
+const BEGUN: u8 = 10;
 const REST: Duration = Duration::from_secs(20);
 /// What is over sooner needs no bar.
 const SETTLED: Duration = Duration::from_secs(8);
@@ -530,7 +532,7 @@ impl Lights {
             Some(_) if self.since.is_none() => self.since = Some(now),
             _ => {}
         }
-        let want = runs.filter(|_| self.since.is_some_and(|s| now - s >= SETTLED || self.shown.is_some())).map(|p| Bar { percent: p.map(|p| p.min(100) / STEP * STEP), colour: self.wish.colour, style: self.wish.style });
+        let want = runs.filter(|_| self.since.is_some_and(|s| now - s >= SETTLED || self.shown.is_some())).map(|p| Bar { percent: p.map(|p| (p.min(100) / STEP * STEP).max(BEGUN)), colour: self.wish.colour, style: self.wish.style });
         // Going dark, and a new wish, need not wait.
         let same = |a: &Bar, b: &Bar| (a.colour, a.style) == (b.colour, b.style);
         let hurry = match (&self.shown, &want) {
@@ -731,6 +733,13 @@ mod tests {
         assert_eq!(sent(&rx).len(), 1);
         l.tell(None);
         assert_eq!(sent(&rx), [Order::Scene(None)]);
+        // A new one has only just begun, and is seen all the same.
+        l.since = Instant::now().checked_sub(SETTLED);
+        l.tell(Some(Some(3)));
+        let [Order::Scene(Some(s))] = &sent(&rx)[..] else { panic!() };
+        assert_eq!(s.colours()[..3], [0, 255, 0]);
+        l.tell(None);
+        sent(&rx);
         // No lights at all means none, whatever runs or waits.
         l.gauge.over = true;
         l.wish.heat = true;

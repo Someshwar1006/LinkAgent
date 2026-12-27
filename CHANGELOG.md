@@ -2,6 +2,14 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.21: Only your phone
+
+27 December 2026
+
+- The laptop opens apps only from the phone that is paired, also when another one is connected to it.
+- Five minutes after the screensaver the laptop goes dark by itself, with a switch in “By itself”.
+- In lights out only a key or the mouse wakes the screens, and the keyboard shows a task from its very start.
+
 ## 1.20: Kernel log
 
 27 December 2026

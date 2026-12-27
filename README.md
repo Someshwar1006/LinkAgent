@@ -1,30 +1,75 @@
+<div align="center">
+
 # LinkAgent
 
-Your laptop and your phone in one conversation. Write what you want done, on the phone or in a widget on the KDE desktop,
-typos and all. LinkAgent shows at once that it has your message, does it, and answers. Everything lives in this folder.
+**Your Linux laptop and your Android phone in one chat. Typos and all.**
 
-- **From the phone:** see how downloads are going, pause them, turn the laptop off when they are done, see its screen,
-  control music, volume and brightness, open apps and games, send files.
-- **On the laptop:** read and answer the phone's notifications, write to people in WhatsApp and call them, copy one-time
-  codes, open phone apps in windows of their own, use the phone as a webcam, and stop its alarms.
-- **Together:** reminders ring on both, headphones on either one can play the sound of both, `ping "dinner is ready"` pops
-  up on the other device, and a page or video goes on where you left it.
-- **By itself:** a morning brief, a nudge when somebody waits for your answer, the phone's hotspot in a power cut, and your
-  own rules such as "when my headphones connect, play music".
-- **For other programs:** Claude and other AI agents can tell your phone how far they are, ping you, and ask you something.
+[**Download**](https://github.com/Someshwar1006/LinkAgent/releases/latest) · [What you can say](#what-you-can-say) · [Is it safe?](#is-it-safe) · [News](CHANGELOG.md)
 
-It works on the same Wi-Fi, or from anywhere through a small relay that you host for free.
+<img src="docs/pictures/demo.gif" width="300" alt="The app: messages with typos, a download that fills up, and the laptop's page">
+
+</div>
+
+Write "plss tunr teh volme up" or "shut it down when thats done", on the phone or in a widget on the KDE desktop. LinkAgent
+understands it, does it, and answers. Ordinary sentences are understood by plain code on your laptop, without any AI.
+
+![Four pages of the app: the chat, the laptop, what is running, and the keyboard's lights](docs/pictures/app.png)
+
+## What it does
+
+| | |
+|---|---|
+| **Control the laptop from the phone** | downloads, music, volume, brightness, apps, games, files, its live screen, shutting down when a download is done |
+| **Use the phone from the laptop** | its apps in windows of their own, messages and calls, one-time codes ready to paste, its camera as a webcam |
+| **Share between both** | clipboard, files of any size, one pair of headphones, a video that goes on where you left it |
+| **See from bed how far it is** | in "lights out" everything goes dark, and the keyboard itself becomes the progress bar |
+| **In the car** | your laptop's news and your messages are read out when you press the next button |
+| **For Claude and other AI agents** | they can show how far they are, ping your phone, and ask you something |
+
+![The widget on the desktop, small and opened](docs/pictures/widget.png)
+
+It works on the same Wi-Fi, or from anywhere through a small relay that you host yourself for free. No account, no ads, and what
+the devices say to each other is encrypted. Messages and mails are never given to an AI service.
+
+## Try it
+
+You need Linux on x86-64 (the widget and some features need KDE Plasma 6 on Wayland) and a phone with Android 11 or newer.
+
+1. Get `LinkAgent-…-linux-x86_64.tar.gz` from the [latest release](https://github.com/Someshwar1006/LinkAgent/releases/latest) and unpack it
+   where it may stay. Everything lives in that folder.
+2. In the folder, start it, and add the widget if you use KDE:
+
+   ```bash
+   ./linkagent start
+   ```
+
+   ```bash
+   tools/widget.sh
+   ```
+
+3. On the phone, open `LinkAgent-….apk` from the same page. Android asks whether you want to install an app from outside the store.
+4. Show the code on the laptop and scan it with the app. Both have to be on the same Wi-Fi:
+
+   ```bash
+   ./linkagent pair
+   ```
+
+If the phone does not find the laptop, a firewall is probably in the way: see [the phone app](#the-phone-app). To try it without
+anything happening, put `LINKAGENT_DRY_RUN=1` in front of a command.
+
+## How is it different from KDE Connect?
+
+KDE Connect is older, better tested and runs on far more devices. If you want a dependable link between many of them, take that one. LinkAgent
+is a conversation: you say what you want in your own words, it plans several steps, tells you when things are done, opens phone
+apps as windows and lets AI agents reach you. Both can be installed side by side.
 
 ## Status
 
-App 1.16 and the agent of 27 December 2026 run every day on one laptop (KDE Plasma 6, Wayland) and one Galaxy Note10 (Android 12). It
-was made for that pair, so expect rough edges elsewhere. About 250 tests cover the laptop side with a simulated phone; what still
-has to be seen on a real one is listed in `docs/phone-checks.md`. News of every version: [CHANGELOG.md](CHANGELOG.md).
+A young project by one person and an AI. It runs every day on one laptop (KDE Plasma 6, Wayland) and one Galaxy Note10 (Android 12), so
+expect rough edges elsewhere, and please [tell me](https://github.com/Someshwar1006/LinkAgent/issues) about them. About 260 tests cover the
+laptop side with a simulated phone; what still has to be seen on a real one is in `docs/phone-checks.md`.
 
 **Want to change something, alone or with an AI?** Start with [CLAUDE.md](CLAUDE.md): setup, a map of the code, the rules, and testing.
-
-**The short version:** build the agent and start it (next section), build and install the app, allow the port in the firewall,
-and scan the code of `./linkagent pair`. The relay, the AI and starting at login are optional and can come later.
 
 ## Build and run
 
@@ -554,4 +599,5 @@ Code, tests, sounds and texts were written together with Claude (Opus 5.6) by An
 The app's font is Adwaita Sans, under the SIL Open Font License ([text](docs/licenses/Adwaita-Sans-OFL.txt)). The landscape is drawn from
 the owner's own desktop wallpaper.
 
-No licence has been chosen for the code yet. Until there is one, you may read it here, but ask before you use it in something of yours.
+The code is under the [MIT licence](LICENSE): use it, change it and share it, as long as the licence stays with it. The programs in
+a release contain other free software, whose licences are in `docs/licenses/built-in.txt` there.

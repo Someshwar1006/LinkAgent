@@ -95,10 +95,50 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "hold" to ::hold, "lamps" to ::lamps, "car" to ::car, "kernel" to ::kernel, "now" to ::now, "settings" to ::settings,
+        val all = listOf("film" to ::film, "chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "hold" to ::hold, "lamps" to ::lamps, "car" to ::car, "kernel" to ::kernel, "now" to ::now, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
+    }
+
+    /** The moving picture in the README: single frames, which tools/dev/pictures.sh puts together. Everything in it is made up. */
+    private fun film() {
+        val t = talk(); val v = view().apply { steps = emptyList() }
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        shadowOf(c.packageManager).addActivityIfNotPresent(ComponentName(c, ComponentActivity::class.java))
+        val made = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val a = made.get()
+        val lines = ArrayList<Line>()
+        var then = ""
+        fun at(done: Int?) = t.pretend(lines.toList(), listOfNotNull(done?.let { iso.copy(percent = it, done = 61_000_000L * it, left = (100L - it) * 15) }), t.laptop, then, Way.LOCAL)
+        at(null)
+        a.setContent { App(t, v, none) }
+        var n = 0
+        val dir = File("build/screens/film").apply { deleteRecursively(); mkdirs() }
+        fun run(frames: Int, keep: Boolean = true, each: (Int) -> Unit = {}) = repeat(frames) { i ->
+            each(i)
+            repeat(3) { Snapshot.sendApplyNotifications(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(33)); Thread.sleep(12) }
+            if (keep) {
+                val w = a.window.decorView
+                val b = Bitmap.createBitmap(w.width, w.height, Bitmap.Config.ARGB_8888); w.draw(Canvas(b))
+                File(dir, "%03d.png".format(n++)).outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+        fun say(id: String, text: String, answer: String, jobs: List<String> = emptyList(), done: Int? = null) {
+            lines += Line(id, this.at, true, text); at(done); run(9)
+            lines += Line("$id-a", this.at + 1, false, answer, jobs = jobs); at(done); run(14)
+        }
+        run(25, keep = false)
+        run(5)
+        say("1", "plss tunr teh volme up", "The volume is at 60% now.")
+        say("2", "downlod ubuntu", "Ubuntu 26.10 is on its way.", listOf("a"), 4)
+        run(20) { at(4 + it * 3) }
+        say("3", "shut it down when thats done", "Okay. It shuts down once the download is finished.", done = 64)
+        then = "Shut down"; at(64)
+        v.tab = Tab.CONTROLS; run(28)
+        v.tab = Tab.DOWNLOADS; run(24)
+        made.pause().stop().destroy()
     }
 
     private fun chat() { shoot("chat") { App(talk(), view(), none) } }

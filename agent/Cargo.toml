@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Ultra-light laptop agent"
 publish = false
+license = "MIT"
 
 [dependencies]
 # Pairing and encryption, shared with the phone app.

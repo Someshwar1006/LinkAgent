@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Pairing, encryption and messages shared by the laptop agent and the phone app"
 publish = false
+license = "MIT"
 
 [dependencies]
 # The Noise protocol framework: key agreement and encryption. Nothing here is home-made.

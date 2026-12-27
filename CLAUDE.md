@@ -76,6 +76,8 @@ These come from the owner, some after bad experiences. Do not trade them for a f
   understands the rest. Then read it in `Talk.kt`.
 - **A new version of the app:** raise `versionCode` and `versionName` in `android/app/build.gradle.kts` and add the news to `RELEASES` in
   `Guide.kt`. `CHANGELOG.md` is made from that. Paired phones are offered the new version.
+- **A release for others:** commit, then `tools/release.sh` (about 10 minutes). It builds a fresh copy into `dist/`. The pictures in the README come from
+  `tools/dev/pictures.sh`, with made-up data.
 - **Style:** `rustfmt.toml` for Rust. Few comments, and those say why. Look at a neighbouring file first.
 - **Commits:** small, one idea each, a sentence that says what changes for the user. Never with personal data: no real names, numbers,
   chats, addresses or device ids, also not in tests.

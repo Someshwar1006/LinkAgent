@@ -32,6 +32,10 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.21", "27 December 2026", "Only your phone", listOf(
+        "The laptop opens apps only from the phone that is paired, also when another one is connected to it",
+        "Five minutes after the screensaver the laptop goes dark by itself, with a switch in \u201cBy itself\u201d",
+        "In lights out only a key or the mouse wakes the screens, and the keyboard shows a task from its very start")),
     Release("1.20", "27 December 2026", "Kernel log", listOf(
         "On the Laptop page: what your laptop's kernel says, as dmesg shows it, with problems in colour",
         "Search in it, and hold a line to copy it",

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Lets the Android app call linkagent-core"
 publish = false
+license = "MIT"
 
 [lib]
 name = "linkagent"

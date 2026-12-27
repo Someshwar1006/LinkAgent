@@ -22,6 +22,8 @@ pub struct Exec {
     pub player: Mutex<()>,
     /// Which players were told to pause, so that the same ones go on.
     pub held: RefCell<Vec<String>>,
+    /// Screens that are on only for a picture.
+    pub peek: std::rc::Rc<crate::peek::Peek>,
 }
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -106,6 +108,7 @@ impl Exec {
             wishes: Cell::new(0),
             player: Mutex::new(()),
             held: RefCell::new(Vec::new()),
+            peek: Default::default(),
         }
     }
 

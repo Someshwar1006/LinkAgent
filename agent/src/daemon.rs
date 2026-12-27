@@ -467,10 +467,7 @@ fn patience(times: u32) -> Duration {
 /// Waits until somebody is back after all screens were switched off. Screens that come on without a key or a movement go off again.
 async fn woken(agent: Rc<Agent>, tx: mpsc::Sender<Msg>) {
     let touched = crate::touched::Touched::watch(crate::touched::STILL).await;
-    let lit = || {
-        let l = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
-        l.filter_map(|c| std::fs::read_to_string(c.path().join("dpms")).ok()).any(|s| s.trim() == "On")
-    };
+    let lit = || crate::peek::lit().unwrap_or(false);
     // They take a moment to go off. If they never do, the lights are not left dark for nothing.
     for _ in 0..10 {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -482,7 +479,9 @@ async fn woken(agent: Rc<Agent>, tx: mpsc::Sender<Msg>) {
     let here = |time| touched.as_ref().and_then(|t| t.within(time)).unwrap_or(true);
     let mut times = 0;
     loop {
-        while !lit() {
+        // They are also on for a picture, and then go off without help.
+        let touch = || touched.as_ref().and_then(|t| t.within(Duration::from_secs(4))) == Some(true);
+        while !lit() || agent.exec.peek.on() && !touch() {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         // The word of a key may come a moment after the light.

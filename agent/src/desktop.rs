@@ -199,6 +199,27 @@ fn height(list: &str, used: &str) -> Option<(f32, f32)> {
     (px > 0.0 && scale > 0.0).then_some((px, scale))
 }
 
+pub async fn switch(on: bool) -> Res<()> {
+    let mut c = std::process::Command::new("kscreen-doctor");
+    c.args(["--dpms", if on { "on" } else { "off" }]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    user_env(&mut c);
+    match tokio::time::timeout(Duration::from_secs(5), Command::from(c).kill_on_drop(true).status()).await {
+        Ok(Ok(s)) if s.success() => Ok(()),
+        _ => Err("The screens could not be switched.".into()),
+    }
+}
+
+pub async fn key_light(to: Option<u32>) -> Option<u32> {
+    const LED: &str = "dell::kbd_backlight";
+    let now = std::fs::read_to_string(format!("/sys/class/leds/{LED}/brightness")).ok()?.trim().parse().ok()?;
+    if let Some(n) = to.filter(|n| *n != now) {
+        let sys = crate::exec::connect(true).await.ok()?;
+        let login = Some("org.freedesktop.login1.Session");
+        sys.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1/session/auto", login, "SetBrightness", &("leds", LED, n)).await.ok()?;
+    }
+    Some(now)
+}
+
 impl Exec {
     /// `change` is a percentage, relative or not.
     pub async fn brightness(&self, change: Option<(i32, bool)>) -> Res<String> {
@@ -484,13 +505,8 @@ impl Exec {
             println!("[dry run] screens {}", if on { "on" } else { "off" });
             return Ok(());
         }
-        let mut c = std::process::Command::new("kscreen-doctor");
-        c.args(["--dpms", if on { "on" } else { "off" }]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        user_env(&mut c);
-        match tokio::time::timeout(Duration::from_secs(5), Command::from(c).kill_on_drop(true).status()).await {
-            Ok(Ok(s)) if s.success() => Ok(()),
-            _ => Err("The screens could not be switched.".into()),
-        }
+        self.peek.forget();
+        switch(on).await
     }
 
     /// Keeps the desktop from locking on its own. Ends with the number it gives back.
@@ -515,17 +531,10 @@ impl Exec {
 
     /// The light under the laptop's own keys: sets it, and tells how it was.
     pub async fn key_light(&self, to: Option<u32>) -> Option<u32> {
-        const LED: &str = "dell::kbd_backlight";
         if self.dry {
             return None;
         }
-        let now = std::fs::read_to_string(format!("/sys/class/leds/{LED}/brightness")).ok()?.trim().parse().ok()?;
-        if let Some(n) = to.filter(|n| *n != now) {
-            let sys = crate::exec::connect(true).await.ok()?;
-            let login = Some("org.freedesktop.login1.Session");
-            sys.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1/session/auto", login, "SetBrightness", &("leds", LED, n)).await.ok()?;
-        }
-        Some(now)
+        key_light(to).await
     }
 
     /// What kscreen-doctor says about the monitors, and the name of the one in use.
@@ -584,6 +593,8 @@ impl Exec {
     /// A picture of the screen for somebody who is looking right now. Those before the last one are of no use any more.
     pub async fn look(&self, root: &Path) -> Res<(String, u64, Vec<Screen>)> {
         let ms = jiff::Timestamp::now().as_millisecond();
+        // The next one comes soon, and the screens must not go off and on in between.
+        let _open = self.opened(Duration::from_secs(4)).await;
         let made = self.picture(root, &format!("{LIVE}{ms}")).await?;
         for f in std::fs::read_dir(root.join("data/screenshots")).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
@@ -607,6 +618,7 @@ impl Exec {
         let screens = match self.dry {
             true => Vec::new(),
             false => {
+                let _open = self.opened(Duration::ZERO).await;
                 let (shot, screens) = tokio::join!(self.shoot(root, &file), self.screens());
                 shot?;
                 screens
@@ -620,8 +632,17 @@ impl Exec {
         if self.dry {
             return Ok(format!("[dry run] screenshot {}", file.display()));
         }
+        let _open = self.opened(Duration::ZERO).await;
         self.shoot(root, &file).await?;
         Ok(format!("Saved {}", file.display()))
+    }
+
+    /// Lights screens that are off, for as long as the result is kept and `hold` after that.
+    async fn opened(&self, hold: Duration) -> Option<crate::peek::Held> {
+        if self.dry {
+            return None;
+        }
+        Some(self.peek.open(hold).await)
     }
 
     async fn shoot(&self, root: &Path, file: &Path) -> Res<()> {

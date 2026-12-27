@@ -92,7 +92,7 @@ fun LinkPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSize().vertical
             Road(Draw.LINK, "Internet, from anywhere", t.way == Way.RELAY, if (roads.relay) "Ready" else "Not set up", roads.relay)
         }
     }
-    BlueCard(a)
+    BlueCard(a, help = true)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         T(if (v.steps.isEmpty()) "Everything is switched on" else "Switched off", Modifier.semantics { heading() }, size = 14f, weight = 600, color = if (v.steps.isEmpty()) Ink.good else Ink.dim)
         if (v.steps.isNotEmpty()) Column(Modifier.background(Ink.card, RoundedCornerShape(22.dp)).padding(4.dp)) { for (s in v.steps) Option(s.icon, s.title, s.text) { a.step(s) } }
@@ -131,16 +131,21 @@ private fun Road(icon: String, name: String, used: Boolean, state: String, on: B
 
 /** Bluetooth with the laptop: how it stands, and the one button that pairs the two. */
 @Composable
-fun BlueCard(a: Acts, said: BlueState? = null) {
+fun BlueCard(a: Acts, said: BlueState? = null, help: Boolean = false) {
     val c = LocalContext.current
     // Pairing happens in windows of Android, so nothing tells this page when it is done.
     val state by produceState(said ?: BlueState.of(c)) { while (said == null) { delay(1500); value = BlueState.of(c) } }
+    // Paired is how it should be, and needs no card.
+    if (state == BlueState.PAIRED) {
+        if (help) Btn("Bluetooth trouble?", kind = Kind.PLAIN, height = 36.dp) { a.pairBlue() }
+        return
+    }
     val shape = RoundedCornerShape(24.dp)
     Column(Modifier.fillMaxWidth().background(Ink.card, shape).border(1.dp, Ink.hair, shape).padding(18.dp), Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            Icon(if (state == BlueState.PAIRED) Draw.CHECK else Draw.BLUE, color = if (state == BlueState.PAIRED) Ink.good else Ink.dim)
+            Icon(Draw.BLUE, color = Ink.dim)
             Column(Modifier.weight(1f)) {
-                T(if (state == BlueState.PAIRED) "Paired over Bluetooth" else "Bluetooth with the laptop", Modifier.semantics { heading() }, size = 16f, weight = 650)
+                T("Bluetooth with the laptop", Modifier.semantics { heading() }, size = 16f, weight = 650)
                 T(state.text, size = 13f, color = Ink.dim)
             }
         }
@@ -151,8 +156,6 @@ fun BlueCard(a: Acts, said: BlueState? = null) {
             }
         when (state) {
             BlueState.NEW, BlueState.OFF -> Btn("Pair", Modifier.fillMaxWidth(), Kind.STRONG, Draw.BLUE) { a.pairBlue() }
-            // Nothing is left to do, so there is nothing that looks like a step.
-            BlueState.PAIRED -> Btn("Having trouble?", kind = Kind.PLAIN, height = 36.dp) { a.pairBlue() }
             else -> {}
         }
     }

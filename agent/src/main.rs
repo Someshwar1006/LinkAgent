@@ -42,6 +42,7 @@ mod mind;
 mod mirror;
 mod near;
 mod nobody;
+mod peek;
 mod notices;
 mod paper;
 mod paths;

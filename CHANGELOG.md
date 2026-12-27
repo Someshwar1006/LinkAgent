@@ -2,6 +2,13 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.22: A look in the dark
+
+28 December 2026
+
+- Show my screen also works in Lights out: the screens come on for the picture and go off again.
+- The Bluetooth card is gone once phone and laptop are paired. It comes back if the pairing is lost.
+
 ## 1.21: Only your phone
 
 27 December 2026

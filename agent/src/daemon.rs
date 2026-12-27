@@ -459,8 +459,14 @@ fn keys_were(kept: Option<u32>, now: Option<u32>) -> Option<u32> {
     now.map(|n| if n == 0 { kept.unwrap_or(0) } else { n })
 }
 
-/// Waits until a screen is on again after all were switched off.
-async fn woken(tx: mpsc::Sender<Msg>) {
+/// How long to wait before screens that came on by themselves go off again. A monitor that wakes from going off must not flicker all night.
+fn patience(times: u32) -> Duration {
+    Duration::from_secs(if times < 3 { 1 } else { (15 << (times - 3).min(5)).min(300) })
+}
+
+/// Waits until somebody is back after all screens were switched off. Screens that come on without a key or a movement go off again.
+async fn woken(agent: Rc<Agent>, tx: mpsc::Sender<Msg>) {
+    let touched = crate::touched::Touched::watch().await;
     let lit = || {
         let l = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
         l.filter_map(|c| std::fs::read_to_string(c.path().join("dpms")).ok()).any(|s| s.trim() == "On")
@@ -472,8 +478,33 @@ async fn woken(tx: mpsc::Sender<Msg>) {
             break;
         }
     }
-    while !lit() {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+    // Without word from the desktop, a lit screen has to do as a sign of somebody.
+    let here = |time| touched.as_ref().and_then(|t| t.within(time)).unwrap_or(true);
+    let mut times = 0;
+    loop {
+        while !lit() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        // The word of a key may come a moment after the light.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let until = Instant::now() + patience(times);
+        while !here(Duration::from_secs(4)) && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        if here(Duration::from_secs(4)) {
+            break;
+        }
+        times += 1;
+        let done = agent.exec.screens_lit(false).await;
+        agent.exec.key_light(Some(0)).await;
+        agent.log("lights", "the screens came on by themselves and are off again", done.is_ok(), &done.err().unwrap_or_default());
+        // They take a moment to go off.
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !lit() || here(Duration::from_secs(4)) {
+                break;
+            }
+        }
     }
     let _ = tx.send(Msg::Woke).await;
 }
@@ -578,6 +609,8 @@ struct Phones {
     lights: crate::lights::Lights,
     /// While everything is dark: what keeps it from locking, from sleeping, and how the laptop's own keys were lit.
     blackout: Option<(Option<u32>, Option<std::os::fd::OwnedFd>, Option<u32>)>,
+    /// Keeps the screens dark until somebody is back.
+    guard: Option<tokio::task::JoinHandle<()>>,
     /// What it decided and what is still to be done.
     todo: Vec<Deed>,
     cared: (u64, bool, bool),
@@ -2577,7 +2610,8 @@ impl Phones {
             return Err(e);
         }
         if !self.agent.exec.dry {
-            tokio::task::spawn_local(woken(self.tx.clone()));
+            self.unguard();
+            self.guard = Some(tokio::task::spawn_local(woken(self.agent.clone(), self.tx.clone())));
         }
         Ok("Lights out. The laptop is still on and unlocked. Moving its mouse or saying \"lights on\" brings everything back.".into())
     }
@@ -2596,8 +2630,15 @@ impl Phones {
         self.agent.log("lights", "the laptop's own keys did not light up again", false, "");
     }
 
+    fn unguard(&mut self) {
+        if let Some(g) = self.guard.take() {
+            g.abort();
+        }
+    }
+
     /// Ends "lights out".
     async fn lit(&mut self) {
+        self.unguard();
         (self.lights.out, self.lights.total, self.lights.dark) = (false, false, false);
         if let Some((open, _, keys)) = self.blackout.take() {
             if let Some(n) = open {
@@ -2623,6 +2664,7 @@ impl Phones {
             }
             Screens => self.agent.exec.screens_lit(false).await.map(|_| "The screens are off. Moving the mouse wakes them.".into()),
             On => {
+                self.unguard();
                 self.agent.exec.screens_lit(true).await?;
                 self.lit().await;
                 Ok("Everything is lit again.".into())
@@ -3649,6 +3691,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         care,
         lights,
         blackout: None,
+        guard: None,
         todo: Vec::new(),
         cared: Default::default(),
         auto_rev: 0,
@@ -4322,6 +4365,12 @@ mod tests {
         assert_eq!(keys_were(None, Some(0)), Some(0));
         assert_eq!(keys_were(Some(2), Some(1)), Some(1));
         assert_eq!(keys_were(Some(2), None), None);
+    }
+
+    #[test]
+    fn a_monitor_that_keeps_waking_is_not_chased() {
+        let l: Vec<u64> = [0, 2, 3, 4, 7, 8, 50].iter().map(|n| patience(*n).as_secs()).collect();
+        assert_eq!(l, [1, 1, 15, 30, 240, 300, 300]);
     }
 
     /// What a program gets back, and what reached the agent's loop.

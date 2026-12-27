@@ -54,6 +54,7 @@ mod sound;
 mod spot;
 mod steps;
 mod torrent;
+mod touched;
 mod transfer;
 mod catalog;
 mod steam;

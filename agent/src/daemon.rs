@@ -447,6 +447,18 @@ struct Senses {
 const LEFT: Duration = Duration::from_secs(900);
 
 /// The parts of the agent that deal with phones.
+/// How brightly the laptop's own keys were lit, while they are dark.
+const KEYS: &str = "data/keys-were";
+
+fn kept_keys(file: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+/// Keys that are off count as off, unless lights out is what darkened them.
+fn keys_were(kept: Option<u32>, now: Option<u32>) -> Option<u32> {
+    now.map(|n| if n == 0 { kept.unwrap_or(0) } else { n })
+}
+
 /// Waits until a screen is on again after all were switched off.
 async fn woken(tx: mpsc::Sender<Msg>) {
     let lit = || {
@@ -2542,7 +2554,14 @@ impl Phones {
             // A dark laptop that locks itself is not what was asked for.
             let open = Some(open.map_err(|e| format!("I left the lights on, because I could not keep the laptop from locking: {e}"))?);
             let awake = if self.agent.exec.dry { None } else { crate::exec::stay_awake().await };
-            self.blackout = Some((open, awake, self.agent.exec.key_light(Some(0)).await));
+            // On disk before it goes dark: a restart in the dark must not take "off" for how it was.
+            let file = self.agent.paths.root.join(KEYS);
+            let keys = keys_were(kept_keys(&file), self.agent.exec.key_light(None).await);
+            if let Some(n) = keys.filter(|n| *n > 0) {
+                let _ = std::fs::write(&file, n.to_string());
+            }
+            self.agent.exec.key_light(Some(0)).await;
+            self.blackout = Some((open, awake, keys));
         }
         (self.lights.out, self.lights.total) = (true, total);
         self.glint();
@@ -2556,6 +2575,20 @@ impl Phones {
         Ok("Lights out. The laptop is still on and unlocked. Moving its mouse or saying \"lights on\" brings everything back.".into())
     }
 
+    /// Lights the laptop's own keys as they were. What could not be done stays on disk for the next start.
+    async fn keys_back(&self, keys: Option<u32>) {
+        let Some(n) = keys.filter(|n| *n > 0) else { return };
+        for _ in 0..3 {
+            self.agent.exec.key_light(Some(n)).await;
+            if self.agent.exec.key_light(None).await == Some(n) {
+                let _ = std::fs::remove_file(self.agent.paths.root.join(KEYS));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        self.agent.log("lights", "the laptop's own keys did not light up again", false, "");
+    }
+
     /// Ends "lights out".
     async fn lit(&mut self) {
         (self.lights.out, self.lights.total, self.lights.dark) = (false, false, false);
@@ -2563,9 +2596,7 @@ impl Phones {
             if let Some(n) = open {
                 self.agent.exec.may_lock(n).await;
             }
-            if keys.is_some() {
-                self.agent.exec.key_light(keys).await;
-            }
+            self.keys_back(keys).await;
         }
         self.glint();
     }
@@ -3672,6 +3703,10 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
     let mut watch = tokio::time::Instant::now() + Duration::from_secs(20);
     let mut plugged = tokio::time::Instant::now();
     if !p.agent.exec.dry {
+        // It was stopped during lights out, which ends with it.
+        if let kept @ Some(_) = kept_keys(&p.agent.paths.root.join(KEYS)) {
+            p.keys_back(keys_were(kept, p.agent.exec.key_light(None).await)).await;
+        }
         tokio::task::spawn_local(near::addresses_change(tx.clone()));
         tokio::task::spawn_local(near::sleeping(tx.clone()));
         tokio::task::spawn_local(spot::watch(tx.clone()));
@@ -4262,6 +4297,14 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_darkened_by_lights_out_do_not_count_as_off() {
+        assert_eq!(keys_were(Some(2), Some(0)), Some(2));
+        assert_eq!(keys_were(None, Some(0)), Some(0));
+        assert_eq!(keys_were(Some(2), Some(1)), Some(1));
+        assert_eq!(keys_were(Some(2), None), None);
+    }
 
     /// What a program gets back, and what reached the agent's loop.
     async fn sent(line: &str, dry: bool) -> (Reply, bool) {

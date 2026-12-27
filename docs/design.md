@@ -65,7 +65,7 @@ The socket is readable by the owner only. Apps are started with the user's own e
 ## The app
 Kotlin with Jetpack Compose. `Look.kt` has the colours, the dots and the landscape, `Screens.kt` the pages. `ScreensTest.kt` draws
 every page on the computer, into `android/app/build/screens`. `Motion.kt` has the animations, `Talk.kt` the conversation, `Link.kt` the
-connection page and `Sound.kt` the Soundbridge. All network and crypto code is the Rust library in `phone/`, reached through one
+connection page and `Sound.kt` the Soundbridge. `Drive.kt` speaks up in the car, and `CarPage.kt` is its page. All network and crypto code is the Rust library in `phone/`, reached through one
 JSON-in, JSON-out function, so the simulated-phone tests in `agent/tests/` exercise what the app really runs.
 While it is open it keeps one connection for news. In the background it only runs while something is going on, such as a
 download you watch or shared sound.

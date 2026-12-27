@@ -56,7 +56,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <!-- Names and icons of the apps, for the laptop's menu -->
-    <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
+    <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent><intent><action android:name="android.speech.RecognitionService" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
     <application
         android:label="LinkAgent"
         android:icon="@mipmap/ic_launcher"
@@ -154,7 +154,7 @@
         <service android:name=".HearService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <!-- Besides the app itself only Android's own debugging shell can start these two: the laptop wakes the app with
              them if Android has put it to sleep -->
-        <service android:name=".LinkService" android:exported="true" android:foregroundServiceType="connectedDevice" android:permission="android.permission.DUMP" />
+        <service android:name=".LinkService" android:exported="true" android:foregroundServiceType="connectedDevice|microphone" android:permission="android.permission.DUMP" />
         <receiver android:name=".WakeReceiver" android:exported="true" android:permission="android.permission.DUMP" />
         <receiver android:name=".LinkReceiver" android:exported="false">
             <intent-filter>

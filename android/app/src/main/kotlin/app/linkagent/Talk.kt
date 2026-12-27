@@ -477,6 +477,7 @@ object Progress {
 
     /** Something the laptop said while nobody looked. Can be answered right there. */
     fun say(c: Context, l: Line) {
+        Drive.tell(c, News(l.from, l.text, true))
         val open = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(c, Notes.channel(c)).setSmallIcon(R.drawable.ic_note).setColor(Who.colour(l.from).toArgb())
             .setContentTitle(l.from.ifEmpty { Talk.get(c).laptop.name.ifEmpty { "LinkAgent" } }).setContentText(l.text).setStyle(Notification.BigTextStyle().bigText(l.text))

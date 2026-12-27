@@ -35,6 +35,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -431,6 +432,21 @@ class MainActivity : ComponentActivity(), Acts {
         val s = view.steps.firstOrNull { it.due(this) } ?: return
         ask(Ask(s.title, s.why, listOf((if (s == Step.AWAKE) "Go on" else getString(R.string.open_settings)) to { step(s) }), no = "Later"))
     }
+
+    override fun car(what: String, on: Boolean) {
+        store[what] = if (on) "1" else "0"
+        if (on && what == "car") {
+            if (!Near.get(this).blue.allowed) blueSeen.launch(Manifest.permission.BLUETOOTH_CONNECT) else Drive.first(this)
+            if (!listening()) store["car_messages"] = "0"
+        }
+        if (on && what == "car_messages" && !listening()) { store[what] = "0"; access("notes", R.string.notes, R.string.notes_text) }
+        if (on && what == "car_voice" && !CallReceiver.allowed(this, Manifest.permission.RECORD_AUDIO)) heard.launch(Manifest.permission.RECORD_AUDIO)
+        LinkService.look(this)
+        Drive.turn++
+    }
+
+    private val blueSeen = registerForActivityResult(RequestPermission()) { Drive.first(this); Drive.turn++ }
+    private val heard = registerForActivityResult(RequestPermission()) { ok -> if (!ok) store["car_voice"] = "0"; LinkService.look(this); Drive.turn++ }
 
     override fun step(s: Step) = when (s) {
         Step.NEW -> { view.page = Page.UPDATE; if (Update.stage != Update.Stage.DONE) update() else Unit }

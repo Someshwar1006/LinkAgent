@@ -32,6 +32,11 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.19", "27 December 2026", "In the car", listOf(
+        "While this phone plays through your car, LinkAgent speaks up when your laptop has news or somebody writes to you",
+        "The car's next button reads it out, previous leaves it for later. The music goes on, only quieter",
+        "First it only says who wrote, in case you are not alone",
+        "Settings, then \u201cIn the car\u201d: choose your car, or try it without one")),
     Release("1.18", "27 December 2026", "No lights at all", listOf(
         "Hold Lights out for a second choice: no lights at all, not even progress or heat",
         "When something is finished, the dark keyboard goes dark again. Only the heat stays",
@@ -139,6 +144,7 @@ private val TOPICS = listOf(
     Topic(Draw.CLIP, Color(0xFFF0A6CA), "Copy and paste", "What you copy on the laptop is here. After copying here, open this app and tap \u201cSend what I copied\u201d. Hold a message to copy it.", listOf("send my clipboard to laptop")),
     Topic(Draw.LINK, Color(0xFF9BE08A), "Links and reels", "In any app tap Share, then LinkAgent. The link comes into the chat with a button to open it on the laptop.", emptyList()),
     Topic(Draw.CLOCK, Color(0xFFF2D27E), "Reminders", "They ring on both devices, also without a connection.", listOf("remind me at 6pm to call home", "show my reminders")),
+    Topic(Draw.CAR, Color(0xFF93B4FF), "In the car", "Switch it on in Settings. When something comes in, press the next button on your car or steering wheel to hear it, or previous for later. After eight seconds it leaves you alone.", emptyList()),
     Topic(Draw.SPARK, Color(0xFF6FE0D2), "Away from home", "It works over mobile data too. The touchpad, the live screen and Soundbridge need the same Wi-Fi.", listOf("hotspot on", "ring my laptop")),
 )
 

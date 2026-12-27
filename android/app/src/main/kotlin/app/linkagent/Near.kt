@@ -370,13 +370,19 @@ class LinkService : Service() {
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         near = Near.get(this)
         talk = Talk.get(this)
-        val placed = runCatching { startForeground(ID, note(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) }
+        val placed = runCatching { startForeground(ID, note(this), type()) }
             .onFailure { Log.w("LinkAgent", "link: $it") }.isSuccess
         if (!placed || !wanted(this)) { stopSelf(); return START_NOT_STICKY }
         if (!on) begin()
         awake(this)
         talk.poke()
         return START_STICKY
+    }
+
+    /** To hear "yeah" in the car with the phone in a pocket, Android wants this said while the app is open. Nothing listens until then. */
+    private fun type(): Int {
+        ear = Drive.hears(this) && (ear || Store.get(this).visible)
+        return ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or if (ear) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
     }
 
     private fun begin() {
@@ -445,6 +451,7 @@ class LinkService : Service() {
     override fun onDestroy() {
         if (on) {
             on = false
+            ear = false
             door = null
             socket?.close()
             runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks) }
@@ -457,6 +464,7 @@ class LinkService : Service() {
         private const val ID = 9
         @Volatile var on = false
             private set
+        @Volatile private var ear = false
         /** Where the laptop can knock. */
         @Volatile var door: Int? = null
             private set
@@ -467,7 +475,7 @@ class LinkService : Service() {
         fun look(c: Context) {
             LinkReceiver.arm(c)
             if (!wanted(c)) { c.stopService(Intent(c, LinkService::class.java)); return }
-            if (!on) runCatching { c.startForegroundService(Intent(c, LinkService::class.java)) }.onFailure { Log.i("LinkAgent", "link later: $it") }
+            if (!on || !ear && Store.get(c).visible && Drive.hears(c)) runCatching { c.startForegroundService(Intent(c, LinkService::class.java)) }.onFailure { Log.i("LinkAgent", "link later: $it") }
         }
 
         private var lock: PowerManager.WakeLock? = null

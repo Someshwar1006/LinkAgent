@@ -121,3 +121,7 @@ Seen on a virtual Android 12 phone: made and dismissed on either side, phone wit
 - [ ] `./linkagent ping "hello"` pops up on the phone with the app closed.
 - [ ] Link page: signal, delay and way are right on Wi-Fi, over the cable and over Bluetooth; "Reconnect" works.
 - [ ] Memory of the app after an hour of use (it was high once: 357 MB while open; 33 MB in the background with 1.4).
+- [ ] "In the car", then "Try it here": knock, sentence, and next on the headphones reads it out. Previous and doing nothing leave it.
+- [ ] In a real car over Bluetooth: the music gets quieter and comes back, next and previous answer, and skip songs again afterwards.
+- [ ] The same with music from the player used most, and with "Also by voice" while the phone is locked in a pocket.
+- [ ] In the car a message says only who wrote. Group chats and codes stay silent, and nothing is said during a call.

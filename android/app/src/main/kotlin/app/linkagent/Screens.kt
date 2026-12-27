@@ -105,6 +105,8 @@ interface Acts {
     fun mic() {}
     fun share(on: Boolean) {}
     fun step(s: Step) {}
+    /** A switch of the car's page. */
+    fun car(what: String, on: Boolean) {}
     /** The welcome is over. */
     fun begin() {}
     /** What is in a folder of the laptop, or what is wrong. */
@@ -132,7 +134,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS, CAR }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, CHIME, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -198,6 +200,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.NOTICES -> NoticesPage(t, v, a)
             Page.AUTO -> AutoPage(t, v, a)
             Page.LAMPS -> LampsPage(t, v, a)
+            Page.CAR -> CarPage(v, a)
             Page.FILES -> FilesPage(v, a)
             Page.UPDATE -> UpdatePage(v, a)
             Page.NEWS -> NewsPage(v)
@@ -545,6 +548,7 @@ private fun SettingsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
     Option(Draw.HEAD, "Soundbridge", "Hear the laptop here, or this phone there") { v.page = Page.SOUND }
     Option(Draw.BELL, "Notifications on the laptop", "Read and answer them there. One-time codes get a copy button", on[More.NOTES] == true) { a.more(More.NOTES) }
     Option(Draw.CALL, "Calls on the laptop", "See who calls, answer or reject. Music pauses", on[More.CALLS] == true) { a.more(More.CALLS) }
+    Option(Draw.CAR, "In the car", "It speaks up, and the next button on your car answers") { v.page = Page.CAR }
     Option(Draw.CLOCK, "Alarms on the laptop", "Stop or snooze them there", on[More.ALARMS] == true) { a.more(More.ALARMS) }
     Option(Draw.SCREEN, "Phone apps without the cable", "They open on the laptop over the Wi-Fi too", on[More.WINDOWS] == true) { a.more(More.WINDOWS) }
     Option(Draw.FILE, "Save files without asking", "What the laptop sends goes straight to Download", on[More.FILE] == true) { a.more(More.FILE) }

@@ -2,6 +2,15 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.19: In the car
+
+27 December 2026
+
+- While this phone plays through your car, LinkAgent speaks up when your laptop has news or somebody writes to you.
+- The car's next button reads it out, previous leaves it for later. The music goes on, only quieter.
+- First it only says who wrote, in case you are not alone.
+- Settings, then “In the car”: choose your car, or try it without one.
+
 ## 1.18: No lights at all
 
 27 December 2026

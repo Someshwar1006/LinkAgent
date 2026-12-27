@@ -95,7 +95,7 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "hold" to ::hold, "lamps" to ::lamps, "now" to ::now, "settings" to ::settings,
+        val all = listOf("chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "hold" to ::hold, "lamps" to ::lamps, "car" to ::car, "now" to ::now, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
@@ -197,6 +197,13 @@ class ScreensTest {
                 Scenes(listOf(Matter("a", p, Ink.accent, "Only 8 GB free", "Large files are the quickest way to more room.", n, listOf(Deed("Pause", Draw.PAUSE) {}, Deed("Lights out", Draw.MOON) {})), Matter("b", Pic.CALM, Ink.accent, "All good")))
             }
         }
+    }
+    private fun car() {
+        RuntimeEnvironment.setQualifiers("w390dp-h1300dp-port-hdpi")
+        val l = listOf(Car("00:00:00:00:00:01", "My car", true), Car("00:00:00:00:00:02", "Family car", true), Car("00:00:00:00:00:03", "Headphones", false))
+        Store.get(c)["car"] = "1"
+        Drive.choose(c, l[0], true)
+        shoot("car") { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().background(Ink.back)) { CarPage(view(), none, l) } }
     }
     private fun lamps() {
         RuntimeEnvironment.setQualifiers("w390dp-h2700dp-port-hdpi")

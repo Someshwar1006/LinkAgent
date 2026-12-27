@@ -386,6 +386,18 @@ Wi-Fi. **Phone to laptop** plays the phone's sound on the laptop, over Bluetooth
 volume for each. In the chat: "laptop to phone", "phone to laptop", "stop the soundbridge". Music on the laptop pauses during
 a call and carries on afterwards.
 
+## In the car
+
+Switch it on in the app's settings under "In the car". While the phone plays through your car over Bluetooth, LinkAgent speaks up
+when the laptop has news or somebody writes to you: the music gets quieter, a soft knock, one sentence. Then the car's own buttons
+answer for eight seconds. **Next** reads it out, **previous** or nothing leaves it for later, and the music goes on.
+
+At first it only says who wrote, never what. Group chats and one-time codes stay silent, it waits until a call is over, and it
+speaks up at most once a minute. The phone's own voice reads, without the internet if it has such a voice. Answering with "yeah" is
+a switch of its own, because it needs the microphone for those seconds. "Try it here" plays all of it without a car.
+
+It has not been tried in a real car yet. Android Auto may handle the buttons differently.
+
 ## The phone's sound on the laptop
 
 **Over Bluetooth**, the usual way: pair the two once, and the laptop is a speaker for the phone. Android asks nothing. Switch it

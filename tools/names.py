@@ -14,6 +14,8 @@ OUT = HERE / "data/voices"
 VOICE = "leah"
 # Raise it to record everything again.
 ROUND = 1
+# Another number gives other takes of what is missing.
+FIRST = int(os.environ.get("SEED", 1))
 LINES = {
     "say_unknown": "Message from someone new.", "say_new": "You have a new message.", "say_more": "And there are more.",
     "say_hint": "Press next to read the message, or press back to mute for this ride.", "say_muted": "Okay. Muted for this ride.",
@@ -76,7 +78,7 @@ def record(todo, put):
             long = .5 + len(text) / 13
             best = None
             # A take that is far too long or too short has babbled or swallowed something.
-            for seed in range(1, 5):
+            for seed in range(FIRST, FIRST + 4):
                 x = v.say(text, VOICE, seed)
                 off = abs(len(x) / orpheus.SR / long - 1)
                 if best is None or off < best[0]: best = off, x
@@ -114,7 +116,7 @@ def main():
 def pack(have):
     """One file with all of them. Its name changes when something in it does."""
     if not have: return
-    to = OUT / f"voices-{hashlib.sha256(json.dumps(have, sort_keys=True).encode()).hexdigest()[:12]}.zip"
+    to = OUT / f"voices-{hashlib.sha256(json.dumps([(k, f, (OUT / f).stat().st_size) for k, f in sorted(have.items())]).encode()).hexdigest()[:12]}.zip"
     if not to.exists():
         with zipfile.ZipFile(OUT / ".new", "w") as z:
             z.writestr("index.json", json.dumps(have))

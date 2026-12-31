@@ -1135,7 +1135,7 @@ impl Agent {
             Action::Screen => {
                 let name = now.strftime("%Y-%m-%d_%H-%M-%S").to_string();
                 let (name, size, screens) = self.exec.picture(&self.paths.root, &name).await?;
-                return Ok(Outcome::Show("Here is your screen, a moment ago.".into(), Card::Picture { name, size, screens }));
+                return Ok(Outcome::Show("Here is your screen, a moment ago.".into(), Card::Picture { name, size, screens, secs: 0.0, wave: Vec::new() }));
             }
             a => return self.act(a, source, now).await.map(Outcome::Done),
         };

@@ -530,6 +530,29 @@ fn pings() {
     let Some(Card::Picture { name, size, .. }) = with.lines.iter().find(|l| l.text == "New page").and_then(|l| l.card.clone()) else { panic!("{:?}", with.lines) };
     assert!(name.starts_with("sent-") && size > 100, "{name} {size}");
     assert!(matches!(c.ask(&ToLaptop::Picture { id: "i".into(), name, at: 0 }), Ok(ToPhone::Part { .. })));
+    // Files that are sent, either way, show up in the conversation. A second of a tone:
+    let tone: Vec<u8> = (0..8000).flat_map(|i| (((i as f32 * 0.35).sin() * 9000.0) as i16).to_le_bytes()).collect();
+    let n = tone.len() as u32;
+    let head = [b"RIFF".as_slice(), &(36 + n).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes(), &8000u32.to_le_bytes(), &16000u32.to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &n.to_le_bytes()].concat();
+    let wav = [head, tone].concat();
+    std::fs::write(l.home.join("tone.wav"), &wav).unwrap();
+    assert!(l.cli(&["send", l.home.join("tone.wav").to_str().unwrap()]).contains("Offered tone.wav"));
+    let put = ToLaptop::Push { id: "aaaabbbb-7".into(), name: "memo.wav".into(), folder: String::new(), size: wav.len() as u64, kind: String::new(), nth: 1, of: 1 };
+    c.push(&put, &mut std::fs::File::open(l.home.join("tone.wav")).unwrap(), &|| true).unwrap().unwrap();
+    for (text, me) in [("tone.wav", false), ("memo.wav", true)] {
+        let mut line = None;
+        for _ in 0..100 {
+            line = news(&mut c, 0).lines.into_iter().find(|l| l.text == text);
+            if line.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let line = line.unwrap_or_else(|| panic!("{text} is not in the conversation"));
+        let Some(Card::Picture { name, secs, wave, .. }) = line.card else { panic!("{text}") };
+        assert!(line.me == me && (secs - 1.0).abs() < 0.01 && wave.len() == 44 && wave[20] > 90, "{text} {secs} {wave:?}");
+        assert!(matches!(c.ask(&ToLaptop::Picture { id: "j".into(), name, at: 0 }), Ok(ToPhone::Part { .. })));
+    }
     std::fs::write(l.home.join("no.txt"), "secret").unwrap();
     assert!(l.cli(&["ping", "--image", l.home.join("no.txt").to_str().unwrap(), "x"]).contains("no picture"));
     // A reel that somebody shares from the phone is shown and can be opened. It is not downloaded.

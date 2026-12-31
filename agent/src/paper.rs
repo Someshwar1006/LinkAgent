@@ -106,20 +106,11 @@ pub fn known(root: &Path, name: &str) -> Option<PathBuf> {
 /// Makes a copy of a program's picture for the conversation, small enough for a phone far away. Returns its name in
 /// data/screenshots and its size. Those that are in no line any more (`used`) go.
 pub fn keep(root: &Path, from: &Path, used: std::collections::HashSet<String>) -> Result<(String, u64), String> {
-    let dir = root.join("data/screenshots");
     let m = from.metadata().map_err(|e| format!("{}: {e}", from.display()))?;
     if !m.is_file() || m.len() > 60 << 20 {
         return Err("That is not a picture, or it is larger than 60 MB.".into());
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let n = f.file_name().to_string_lossy().into_owned();
-        // Not one that is being made for another line right now.
-        let old = f.metadata().ok().and_then(|m| m.modified().ok()?.elapsed().ok()).is_some_and(|t| t.as_secs() > 600);
-        if n.starts_with(SENT) && old && !used.contains(&n) {
-            let _ = std::fs::remove_file(f.path());
-        }
-    }
+    let dir = room(root, &used)?;
     let name = format!("{SENT}{}.jpg", &linkagent_core::hex(&linkagent_core::random())[..16]);
     let to = dir.join(&name);
     let out = Command::new("ffmpeg")
@@ -141,7 +132,75 @@ pub fn keep(root: &Path, from: &Path, used: std::collections::HashSet<String>) -
     }
 }
 
-/// How the names of pictures begin that programs have sent.
+/// The folder for what is in the conversation, without what is in no line any more.
+fn room(root: &Path, used: &std::collections::HashSet<String>) -> Result<PathBuf, String> {
+    let dir = root.join("data/screenshots");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let n = f.file_name().to_string_lossy().into_owned();
+        // Not one that is being made for another line right now.
+        let old = f.metadata().ok().and_then(|m| m.modified().ok()?.elapsed().ok()).is_some_and(|t| t.as_secs() > 600);
+        if n.starts_with(SENT) && old && !used.contains(&n) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    Ok(dir)
+}
+
+/// What a file can be in the conversation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Media {
+    Picture,
+    Sound,
+}
+
+pub fn media(p: &Path) -> Option<Media> {
+    Some(match p.extension()?.to_str()?.to_lowercase().as_str() {
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "heic" | "heif" | "avif" => Media::Picture,
+        "ogg" | "oga" | "opus" | "mp3" | "m4a" | "aac" | "wav" | "flac" | "amr" | "3ga" => Media::Sound,
+        _ => return None,
+    })
+}
+
+/// How many bars a sound is drawn with.
+const BARS: usize = 44;
+/// The longest sound in the conversation, in seconds. A longer one is only a file.
+const LONGEST: usize = 30 * 60;
+const RATE: usize = 8000;
+
+/// Makes a small copy of a sound. Returns its name, its size, how long it plays and its shape.
+pub fn sound(root: &Path, from: &Path, used: std::collections::HashSet<String>) -> Result<(String, u64, f32, Vec<u8>), String> {
+    let ffmpeg = |args: &[&str], to: &std::ffi::OsStr| {
+        let mut c = Command::new("ffmpeg");
+        c.args(["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe", "-i"]).arg(from).args(["-map", "0:a:0", "-map_metadata", "-1"]).args(args).arg(to);
+        c.stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| format!("ffmpeg could not be started: {e}"))
+    };
+    let raw = ffmpeg(&["-t", &(LONGEST + 1).to_string(), "-ac", "1", "-ar", &RATE.to_string(), "-f", "s16le"], "pipe:1".as_ref())?.stdout;
+    let n = raw.len() / 2;
+    if n < RATE / 10 || n > LONGEST * RATE {
+        return Err("That is no sound I can read, or it is longer than half an hour.".into());
+    }
+    let name = format!("{SENT}{}.ogg", &linkagent_core::hex(&linkagent_core::random())[..16]);
+    let to = room(root, &used)?.join(&name);
+    let out = ffmpeg(&["-c:a", "libopus", "-b:a", "64k"], to.as_os_str())?;
+    match to.metadata() {
+        Ok(m) if out.status.success() && m.len() > 0 => Ok((name, m.len(), n as f32 / RATE as f32, shape(&raw))),
+        _ => {
+            let _ = std::fs::remove_file(&to);
+            Err("That is no sound I can read.".into())
+        }
+    }
+}
+
+/// How loud each part is, next to the loudest one.
+fn shape(raw: &[u8]) -> Vec<u8> {
+    let all: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32).collect();
+    let loud: Vec<f32> = all.chunks(all.len().div_ceil(BARS).max(1)).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect();
+    let top = loud.iter().cloned().fold(1.0, f32::max);
+    loud.iter().map(|x| (x / top * 100.0) as u8).collect()
+}
+
+/// How the names of pictures and sounds begin that were sent.
 const SENT: &str = "sent-";
 
 #[cfg(test)]

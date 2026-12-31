@@ -2,6 +2,13 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.25: In the chat
+
+1 January 2027
+
+- Pictures and sounds you send, either way, are in the chat. Tap a picture to see all of it.
+- Sounds play right there: tap the button, or tap the wave to jump.
+
 ## 1.24: Four numbers
 
 31 December 2026

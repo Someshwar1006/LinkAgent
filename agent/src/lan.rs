@@ -146,6 +146,8 @@ pub enum Msg {
     Copied,
     /// A program's message with a picture, which is ready now: text, who, name and size.
     Shown(String, String, Result<(String, u64), String>, oneshot::Sender<crate::agent::Reply>),
+    /// A picture or a sound for the conversation: its name, the phone it came from, and what is shown.
+    Shared(String, Option<String>, linkagent_core::chat::Card),
     /// The picture on the desktop.
     Paper(Option<(String, u64)>),
     /// Whether a game runs.

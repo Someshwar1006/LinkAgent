@@ -93,6 +93,8 @@ interface Acts {
     fun add() {}
     fun more(what: More) {}
     fun load(name: String, size: Long): ImageBitmap? = null
+    /** Plays a sound of the conversation, or pauses it. */
+    fun play(x: Picture) {}
     /** What the laptop shows right now. Takes a moment. Nothing if nobody sees the app. */
     fun look(): Shot? = null
     /** What the laptop's kernel said, all of it or only what went wrong. */

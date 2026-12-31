@@ -113,7 +113,8 @@ private fun JSONArray?.all(): List<JSONObject> = this?.let { a -> List(a.length(
 private fun JSONObject.int(k: String) = if (isNull(k)) null else getInt(k)
 
 /** A picture of the laptop's screen, which is fetched when it is shown. */
-data class Picture(val name: String, val size: Long, val screens: List<Area> = emptyList())
+/** A picture in the conversation, or a sound if [secs] says how long it plays. [wave] is how loud it is, from 0 to 100. */
+data class Picture(val name: String, val size: Long, val screens: List<Area> = emptyList(), val secs: Float = 0f, val wave: List<Int> = emptyList())
 
 fun areas(a: JSONArray?) = a.all().map { Area(it.getString("name"), it.getDouble("x").toFloat(), it.getDouble("y").toFloat(), it.getDouble("w").toFloat(), it.getDouble("h").toFloat()) }
 
@@ -205,7 +206,7 @@ class Talk private constructor(private val context: Context) {
             o.getString("id"), o.getLong("at"), o.optBoolean("me"), o.getString("text"), o.optString("state", "done"), o.optString("from").let { if (it == mine) "" else it },
             o.optJSONObject("ask")?.let(::question), o.optString("picked").ifEmpty { null },
             card?.optJSONArray("ids")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
-            card?.takeIf { it.getString("t") == "picture" }?.let { Picture(it.getString("name"), it.getLong("size"), areas(it.optJSONArray("screens"))) },
+            card?.takeIf { it.getString("t") == "picture" }?.let { Picture(it.getString("name"), it.getLong("size"), areas(it.optJSONArray("screens")), it.optDouble("secs", 0.0).toFloat(), it.optJSONArray("wave")?.let { w -> List(w.length()) { i -> w.getInt(i) } } ?: emptyList()) },
             o.optJSONArray("buttons").all().map { Say(it.getString("label"), it.getString("say")) },
             card?.takeIf { it.getString("t") == "steps" }?.optJSONArray("list").all().map { Stage(it.getString("text"), it.optString("state").ifEmpty { null }, it.optString("note")) },
             o.optBoolean("ping"),
@@ -499,7 +500,7 @@ object Progress {
         if (q == null) n.addAction(Notification.Action.Builder(null, "Reply", p).addRemoteInput(RemoteInput.Builder("text").setLabel(c.getString(R.string.hint)).build()).mine())
         c.notes().notify(l.id, 1, n.build())
         // Its picture takes a moment, and must not hold up the words.
-        l.picture?.let { x -> Laptop.pool.execute {
+        l.picture?.takeIf { it.secs <= 0 }?.let { x -> Laptop.pool.execute {
             val b = runCatching { Laptop.get(c).picture(x.name, x.size)?.let { android.graphics.BitmapFactory.decodeFile(it.path) } }.getOrNull() ?: return@execute
             if (c.notes().activeNotifications.any { it.tag == l.id }) c.notes().notify(l.id, 1, n.setOnlyAlertOnce(true).setLargeIcon(b).setStyle(Notification.BigPictureStyle().bigPicture(b).setSummaryText(l.text)).build())
         } }

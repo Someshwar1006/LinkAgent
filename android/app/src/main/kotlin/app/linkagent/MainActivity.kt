@@ -234,6 +234,8 @@ class MainActivity : ComponentActivity(), Acts {
 
     override fun load(name: String, size: Long): ImageBitmap? = laptop.picture(name, size)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
 
+    override fun play(x: Picture) = Sounds.tap(this, x)
+
     override fun look(): Shot? {
         if (!store.visible) return null
         val o = laptop.look()
@@ -692,6 +694,8 @@ class MainActivity : ComponentActivity(), Acts {
 
     override fun onStop() {
         super.onStop()
+        // Nobody could stop it from outside the app.
+        Sounds.pause()
         Update.show = null
         left = SystemClock.elapsedRealtime()
         store.visible = false

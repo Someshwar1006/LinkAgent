@@ -32,6 +32,12 @@ pub enum Card {
         /// Where each monitor is in it, if there are several.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         screens: Vec<Screen>,
+        /// How long it plays, if it is a sound. An older app takes it for a picture that never comes, and shows the text.
+        #[serde(default, skip_serializing_if = "nothing")]
+        secs: f32,
+        /// How loud a sound is from its start to its end, each from 0 to 100.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        wave: Vec<u8>,
     },
     /// A request with several steps, and how far it is.
     Steps { list: Vec<Step> },
@@ -57,6 +63,10 @@ pub struct Screen {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+
+fn nothing(x: &f32) -> bool {
+    *x <= 0.0
 }
 
 /// One message. It is sent again, with a higher `rev`, whenever something about it changes.

@@ -11,6 +11,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -258,7 +260,9 @@ private fun beside(l: Line) = l.buttons.size == 1 && l.text.length <= 60 && l.st
 
 @Composable
 private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.End) {
-    Box(Modifier.widthIn(max = 300.dp).copies(l.text).background(Brush.linearGradient(if (l.from.isEmpty()) listOf(Ink.bubble, mix(Ink.bubble, Ink.accent, 0.22f)) else Who.colour(l.from).let { listOf(mix(Ink.card, it, 0.2f), mix(Ink.card, it, 0.38f)) }), RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(16.dp, 10.dp)) { Rich(l.text) }
+    val pic = l.picture
+    if (pic != null) Box(Modifier.widthIn(max = 300.dp)) { Shown(pic, l.text, v, a) }
+    else Box(Modifier.widthIn(max = 300.dp).copies(l.text).background(Brush.linearGradient(if (l.from.isEmpty()) listOf(Ink.bubble, mix(Ink.bubble, Ink.accent, 0.22f)) else Who.colour(l.from).let { listOf(mix(Ink.card, it, 0.2f), mix(Ink.card, it, 0.38f)) }), RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).padding(16.dp, 10.dp)) { Rich(l.text) }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         val sending = l.state == "sending"
         Icon(if (sending) Draw.TICK else Draw.TICKS, color = if (sending) Ink.dim else Who.colour(l.from), size = 16.dp, box = 18f, stroke = 1.7f)
@@ -285,7 +289,7 @@ private fun Bubble(l: Line, t: Talk, v: View, a: Acts) = if (l.me) Column(Modifi
     }
     l.picked?.let { T(it, size = 14f, weight = 600, color = Ink.accent) }
     for (j in t.jobs) if (j.id in l.jobs) JobCard(j, a)
-    if (l.from.isEmpty()) l.picture?.let { Shown(it, "The laptop's screen", v, a) }
+    if (l.from.isEmpty()) l.picture?.let { Shown(it, l.text, v, a) }
     if (l.buttons.isNotEmpty() && !beside(l)) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { for (b in l.buttons) Btn(b.label, kind = Kind.OUTLINE, height = 44.dp) { a.say(b.say) } }
 }
 
@@ -293,6 +297,7 @@ private fun mix(a: Color, b: Color, k: Float) = androidx.compose.ui.graphics.ler
 
 @Composable
 private fun Shown(x: Picture, what: String, v: View, a: Acts) {
+    if (x.secs > 0) return Sound(x, a)
     val pic by produceState<ImageBitmap?>(null, x.name) {
         // Far from home it can take a second try.
         for (i in 0 until 3) { value = withContext(Dispatchers.IO) { runCatching { a.load(x.name, x.size) }.getOrNull() }; if (value != null) break; kotlinx.coroutines.delay(2500) }
@@ -303,6 +308,32 @@ private fun Shown(x: Picture, what: String, v: View, a: Acts) {
         if (p == null) Working() else Image(p, what, Modifier.fillMaxSize().press("Open") { v.full = Shot(p, x.screens) }, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
     }
 }
+
+/** A sound: its shape, how far it is, and a button. A tap on the shape goes there. */
+@Composable
+private fun Sound(x: Picture, a: Acts) {
+    val on = Sounds.name == x.name
+    val at = if (on) Sounds.at else 0f
+    val state = when { on && Sounds.failed -> "It did not arrive. Tap to try again"; on && Sounds.loading -> "Getting it"; else -> length(if (at > 0f) at * x.secs else x.secs) }
+    Row(Modifier.widthIn(max = 300.dp).fillMaxWidth().background(Ink.card, RoundedCornerShape(22.dp)).border(1.dp, Ink.hair, RoundedCornerShape(22.dp)).padding(10.dp, 10.dp, 16.dp, 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        val playing = on && Sounds.playing
+        Round(if (playing) Draw.PAUSE else Draw.PLAY, if (playing) "Pause" else "Play", size = 46.dp, back = Ink.accent, ink = Ink.back, solid = !playing) { a.play(x) }
+        Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) {
+            val (done, left) = Ink.accent to Ink.dim.copy(alpha = 0.45f)
+            Canvas(Modifier.fillMaxWidth().height(30.dp).pointerInput(x.name) { detectTapGestures { if (Sounds.name == x.name) Sounds.go(it.x / size.width) } }) {
+                val wave = x.wave.ifEmpty { listOf(30) }
+                val step = size.width / wave.size
+                wave.forEachIndexed { i, w ->
+                    val h = (size.height * w / 100f).coerceAtLeast(3.dp.toPx())
+                    drawRoundRect(if ((i + 0.5f) / wave.size < at) done else left, Offset(i * step + step * 0.2f, (size.height - h) / 2), Size(step * 0.6f, h), CornerRadius(step * 0.3f))
+                }
+            }
+            T(state, size = 12f, color = if (on && Sounds.failed) Ink.bad else Ink.dim, lines = 1)
+        }
+    }
+}
+
+private fun length(s: Float) = s.toInt().coerceAtLeast(1).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
 
 /** What a program on the laptop says, such as Claude, in its own colour. */
 @Composable

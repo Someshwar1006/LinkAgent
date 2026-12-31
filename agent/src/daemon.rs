@@ -1863,13 +1863,18 @@ impl Phones {
 
     /// [from] is the program that says it, or nobody for LinkAgent itself.
     fn put(&mut self, from: &str, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>, ping: bool) {
+        self.line(false, from, text, state, card, buttons, ping);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn line(&mut self, me: bool, from: &str, text: &str, state: State, card: Option<Card>, buttons: Vec<Button>, ping: bool) {
         let mut id = linkagent_core::hex(&linkagent_core::random());
         id.truncate(16);
         self.chat.put(Line {
             id,
             rev: 0,
             at: Zoned::now().timestamp().as_second(),
-            me: false,
+            me,
             from: from.into(),
             text: text.into(),
             state,
@@ -1893,8 +1898,9 @@ impl Phones {
             Next::Send(p) => match &w.device {
                 // Approved on this phone, which now comes and gets it.
                 Some(d) => {
-                    if let Err(e) = self.files.offer(&d.id, &p, true, now) {
-                        set(&mut a, Err(e));
+                    match self.files.offer(&d.id, &p, true, now) {
+                        Ok(_) => self.show_file(&p, None),
+                        Err(e) => set(&mut a, Err(e)),
                     }
                 }
                 None => a.reply = self.offer(&p, None),
@@ -3121,6 +3127,7 @@ impl Phones {
                     (id, true, msg)
                 }
                 Ok(Some(p)) => {
+                    self.show_file(&p, Some(&d.name));
                     let p = p.strip_prefix(&self.agent.paths.root).unwrap_or(&p).display().to_string();
                     let msg = format!("Saved on the laptop as {p}");
                     self.agent.log(&source, "send a file", true, &msg);
@@ -3149,6 +3156,10 @@ impl Phones {
             }
             Ok(p) => {
                 let dir = self.files.dir().to_path_buf();
+                // A whole folder of them would bury the conversation.
+                if kind != "photo" && folder.is_empty() && of <= 12 {
+                    self.show_file(&p, Some(&d.name));
+                }
                 let p = p.strip_prefix(&self.agent.paths.root).unwrap_or(&p).display().to_string();
                 if kind == "photo" {
                     self.photos = self.files.photos(PHOTOS);
@@ -3208,6 +3219,29 @@ impl Phones {
     }
 
     /// Offers a file to all phones, or the one named. They are told through the relay if there is one.
+    /// The names of all pictures and sounds in the conversation.
+    fn pictures(&self) -> std::collections::HashSet<String> {
+        self.chat.lines.iter().filter_map(|l| match &l.card { Some(Card::Picture { name, .. }) => Some(name.clone()), _ => None }).collect()
+    }
+
+    /// Shows a picture or a sound in the conversation too. `from` is the phone it came from, or nothing if it goes to one.
+    fn show_file(&self, path: &std::path::Path, from: Option<&str>) {
+        let Some(kind) = crate::paper::media(path) else { return };
+        let (root, tx, used) = (self.agent.paths.root.clone(), self.tx.clone(), self.pictures());
+        let (path, from) = (root.join(path), from.map(str::to_string));
+        tokio::task::spawn_local(async move {
+            let title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let made = tokio::task::spawn_blocking(move || match kind {
+                crate::paper::Media::Picture => crate::paper::keep(&root, &path, used).map(|(name, size)| Card::Picture { name, size, screens: Vec::new(), secs: 0.0, wave: Vec::new() }),
+                crate::paper::Media::Sound => crate::paper::sound(&root, &path, used).map(|(name, size, secs, wave)| Card::Picture { name, size, screens: Vec::new(), secs, wave }),
+            });
+            // One that cannot be read is still there as a file.
+            if let Ok(Ok(card)) = made.await {
+                let _ = tx.send(Msg::Shared(title, from, card)).await;
+            }
+        });
+    }
+
     fn offer(&mut self, path: &std::path::Path, to: Option<&str>) -> Reply {
         let list = self.agent.devices.borrow().list.clone();
         let list: Vec<_> = list.into_iter().filter(|d| to.is_none_or(|t| d.id == t || d.name.eq_ignore_ascii_case(t))).collect();
@@ -3216,6 +3250,9 @@ impl Phones {
         } else {
             let now = Zoned::now().timestamp().as_second();
             let offers: Result<Vec<_>, _> = list.iter().map(|d| self.files.offer(&d.id, path, false, now)).collect();
+            if offers.is_ok() {
+                self.show_file(path, None);
+            }
             offers.map(|o| {
                 let what = format!("{} ({})", o[0].name, crate::transfer::size(o[0].size));
                 for (d, o) in list.iter().zip(&o) {
@@ -4255,9 +4292,14 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         }
                         continue;
                     }
+                    Msg::Shared(title, from, card) => {
+                        let me = from.is_some();
+                        p.line(me, from.as_deref().unwrap_or_default(), &title, State::Done, Some(card), Vec::new(), false);
+                        continue;
+                    }
                     Msg::Shown(text, from, r, back) => {
                         let _ = back.send(match r {
-                            Ok((name, size)) => p.tell(&text, &from, Some(Card::Picture { name, size, screens: Vec::new() })),
+                            Ok((name, size)) => p.tell(&text, &from, Some(Card::Picture { name, size, screens: Vec::new(), secs: 0.0, wave: Vec::new() })),
                             Err(msg) => Reply { ask: None, ok: false, msg },
                         });
                         continue;
@@ -4301,7 +4343,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                     Request::Stop => Reply { ask: None, ok: true, msg: "Stopped".into() },
                     Request::Tell { text, from, image: None } => p.tell(&text, &from, None),
                     Request::Tell { text, from, image: Some(file) } => {
-                        let used = p.chat.lines.iter().filter_map(|l| match &l.card { Some(Card::Picture { name, .. }) => Some(name.clone()), _ => None }).collect();
+                        let used = p.pictures();
                         let (root, tx) = (p.agent.paths.root.clone(), p.tx.clone());
                         tokio::task::spawn_local(async move {
                             let r = tokio::task::spawn_blocking(move || crate::paper::keep(&root, &file, used)).await;

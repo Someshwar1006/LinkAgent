@@ -331,6 +331,8 @@ fn pressed(button: &str) -> PhoneAct {
     }
 }
 
+/// How often new names are looked for.
+const VOICES: Duration = Duration::from_secs(30 * 60);
 /// How often battery, disk and heat are looked at.
 const ALERTS: Duration = Duration::from_secs(120);
 /// How many of the phone's pictures the widget shows.
@@ -541,6 +543,8 @@ struct Phones {
     spot_seen: (bool, Option<bool>),
     /// When the laptop was last seen on the mains.
     mains: Option<Instant>,
+    /// When names were last given to whoever records them.
+    voiced: Option<Instant>,
     /// The port that the phones were told about, where they were last heard.
     knocked: Option<u16>,
     doors: Doors,
@@ -3043,6 +3047,24 @@ impl Phones {
         id
     }
 
+    /// Has new names recorded, now and then or right away, and tells the phone about a new file with them.
+    fn voices(&mut self, now: bool) {
+        if self.agent.exec.dry {
+            return;
+        }
+        let l = crate::voices::look(&self.agent.paths.root);
+        if self.laptop.voices != l {
+            self.laptop.voices = l;
+            self.laptop_rev = self.chat.touch();
+        }
+        if !on_mains() || self.voiced.is_some_and(|t| t.elapsed() < if now { VOICES / 60 } else { VOICES }) {
+            return;
+        }
+        self.voiced = Some(Instant::now());
+        let heard = self.inbox.people().into_iter().map(|p| p.0).collect();
+        tokio::task::spawn_local(crate::voices::record(self.agent.paths.root.clone(), heard));
+    }
+
     /// Part of a picture of the screen that is in the conversation.
     /// Looks which picture is on the desktop. Making it small takes a moment.
     fn paper(&self) {
@@ -3057,7 +3079,8 @@ impl Phones {
 
     fn picture(&self, id: String, name: &str, at: u64) -> ToPhone {
         let shown = self.chat.lines.iter().any(|l| matches!(&l.card, Some(Card::Picture { name: n, .. }) if n == name));
-        let paper = crate::paper::known(&self.agent.paths.root, name);
+        let root = &self.agent.paths.root;
+        let paper = crate::paper::known(root, name).or_else(|| crate::voices::known(root, name));
         let known = shown || paper.is_some() || crate::desktop::live(name).is_some();
         let read = || -> io::Result<Vec<u8>> {
             use std::os::unix::fs::FileExt;
@@ -3175,6 +3198,7 @@ impl Phones {
                 let r = self.agent.contacts.borrow_mut().take(first, last, list);
                 if let Ok(Some(n)) = r {
                     self.agent.log(&d.source(), "contacts", true, &format!("{n} names"));
+                    self.voices(true);
                 }
                 (id, r.map(|_| ()))
             }
@@ -3737,6 +3761,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         spot,
         spot_seen: (false, None),
         mains: None,
+        voiced: None,
         adb: Vec::new(),
         counted: None,
         apps_rev: 0,
@@ -3955,6 +3980,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                 p.look_after();
                 p.agent.ear.rest();
                 p.paper();
+                p.voices(false);
                 p.app = crate::files::app(&p.agent.paths.root);
                 // Headphones come and go without a word.
                 p.glance();
@@ -4148,6 +4174,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
                         linkagent_core::programs::here(l.players.iter().map(|p| p.name.clone()));
                         l.blue = p.laptop.blue.clone();
                         l.paper = p.laptop.paper.clone();
+                        l.voices = p.laptop.voices.clone();
                         l.quiet = p.laptop.quiet;
                         l.front = p.laptop.front.clone();
                         p.lights.plugged();

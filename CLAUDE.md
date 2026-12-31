@@ -104,6 +104,7 @@ Always look at the pictures after changing something visible. Things worth knowi
 - The release build removes resources it thinks are unused. What is only found by name belongs in `res/raw/keep.xml`.
 - Android never changes the sound of a notification channel that exists. Every sound therefore has a channel of its own.
 - Instagram's messages, banking apps and paid video are black in phone windows. The apps do that, and it cannot be changed.
+- The names for the car and headphones are recorded by `tools/names.py`, started through `data/voice.sh` (sets `SPEECH`, not in git). They are private and stay in `data/voices/`.
 - Samsung phones freeze the app until battery use is set to "Unrestricted".
 - `ai-chat.sh`, `tools/train/` and the summaries in `mind.rs` look for llama.cpp and a Python environment in `../Projects/`. That is how the
   first laptop is set up. Everything else works without them.

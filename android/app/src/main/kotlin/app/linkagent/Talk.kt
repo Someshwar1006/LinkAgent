@@ -253,6 +253,7 @@ class Talk private constructor(private val context: Context) {
             n.optJSONObject("laptop")?.let {
                 laptop = machine(it)
                 it.optJSONArray("paper").let { p -> Wall.take(context, p?.getString(0) ?: "", p?.getLong(1) ?: 0) }
+                if (way == Way.LOCAL) it.optJSONArray("voices")?.let { p -> Voices.take(context, p.getString(0), p.getLong(1)) }
                 it.optString("blue").ifEmpty { null }?.let { b -> if (store["blue"] != b) store["blue"] = b }
             }
             n.optJSONArray("reports")?.let { l -> reports = l.all().map { Report(it.optString("from"), it.optString("task"), it.optString("text"), if (it.optString("phase") == "paused") "waiting" else it.optString("phase"), it.int("percent"), it.optLong("at")) }.sortedByDescending { it.at } }

@@ -32,6 +32,19 @@ class DriveTest {
         assertEquals("Mia says: Hi. Call me?", Lines.full(l[0]))
     }
 
+    @Test fun saysTheAppToo() {
+        fun from(who: String, app: String) = News(who, "secret", false, app)
+        val known = { n: String -> n == "Mia" }
+        val on = Clip.Line(R.raw.say_whatsapp)
+        assertEquals(listOf(Clip.Name("Mia"), on), Lines.clips(listOf(from("Mia", "com.whatsapp"), from("Mia", "com.whatsapp"), news), known))
+        // A number is somebody new, and a name without a recording is not made up.
+        assertEquals(listOf(Clip.Line(R.raw.say_unknown), on), Lines.clips(listOf(from("+91 90000 00000", "com.whatsapp")), known))
+        assertEquals(listOf(Clip.Line(R.raw.say_new), Clip.Line(R.raw.say_teams)), Lines.clips(listOf(from("Tom", "com.microsoft.teams")), known))
+        assertEquals(listOf<Clip>(Clip.Name("Mia")), Lines.clips(listOf(from("Mia", "org.example")), known))
+        assertEquals(Clip.Line(R.raw.say_more), Lines.clips(listOf("a", "b", "c", "d").map { from(it, "") }, known).last())
+        assertEquals("miarossi2", Voices.key("Mia Rossi \ud83c\udf38 2"))
+    }
+
     @Test fun understandsYesAndNo() {
         for (s in listOf("yeah", "Yer", "ok", "yes please", "go on", "read it")) assertEquals(s, true, Lines.yes(s))
         for (s in listOf("no", "not now", "don't read it", "later")) assertEquals(s, false, Lines.yes(s))

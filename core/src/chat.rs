@@ -197,6 +197,9 @@ pub struct Laptop {
     /// The picture on its desktop, by name and size, if it is one. The phone asks for it like for any picture.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paper: Option<(String, u64)>,
+    /// The recorded names of who may write, in one file that is asked for in the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voices: Option<(String, u64)>,
     /// The lights of its keyboard and mouse.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lights: Option<Lights>,

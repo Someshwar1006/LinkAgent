@@ -443,7 +443,8 @@ class MainActivity : ComponentActivity(), Acts {
             if (!Near.get(this).blue.allowed) blueSeen.launch(Manifest.permission.BLUETOOTH_CONNECT) else Drive.first(this)
             if (!listening()) store["car_messages"] = "0"
         }
-        if (on && what == "car_messages" && !listening()) { store[what] = "0"; access("notes", R.string.notes, R.string.notes_text) }
+        if (on && what == "ears" && !Near.get(this).blue.allowed) blueSeen.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        if (on && (what == "car_messages" || what == "ears") && !listening()) { store[what] = "0"; access("notes", R.string.notes, R.string.notes_text) }
         if (on && what == "car_voice" && !CallReceiver.allowed(this, Manifest.permission.RECORD_AUDIO)) heard.launch(Manifest.permission.RECORD_AUDIO)
         LinkService.look(this)
         Drive.turn++

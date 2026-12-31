@@ -32,6 +32,11 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.23", "31 December 2026", "Who wrote", listOf(
+        "In the car and on headphones a good voice says who wrote and in which app. The laptop records the names of your contacts itself",
+        "In the car: next reads the message, back mutes it for this ride",
+        "Headphones only hear the name and the app, and have their own switch",
+    )),
     Release("1.22", "28 December 2026", "A look in the dark", listOf(
         "Show my screen also works in Lights out: the screens come on for the picture and go off again",
         "The Bluetooth card is gone once phone and laptop are paired. It comes back if the pairing is lost",
@@ -157,7 +162,7 @@ private val TOPICS = listOf(
     Topic(Draw.CLIP, Color(0xFFF0A6CA), "Copy and paste", "What you copy on the laptop is here. After copying here, open this app and tap \u201cSend what I copied\u201d. Hold a message to copy it.", listOf("send my clipboard to laptop")),
     Topic(Draw.LINK, Color(0xFF9BE08A), "Links and reels", "In any app tap Share, then LinkAgent. The link comes into the chat with a button to open it on the laptop.", emptyList()),
     Topic(Draw.CLOCK, Color(0xFFF2D27E), "Reminders", "They ring on both devices, also without a connection.", listOf("remind me at 6pm to call home", "show my reminders")),
-    Topic(Draw.CAR, Color(0xFF93B4FF), "In the car", "Switch it on in Settings. When something comes in, press the next button on your car or steering wheel to hear it, or previous for later. After eight seconds it leaves you alone.", emptyList()),
+    Topic(Draw.CAR, Color(0xFF93B4FF), "In the car, on headphones", "Switch it on in Settings. It says who wrote and in which app. In the car, press next to hear the message, or back to mute it for this ride. After eight seconds it leaves you alone.", emptyList()),
     Topic(Draw.SPARK, Color(0xFF6FE0D2), "Away from home", "It works over mobile data too. The touchpad, the live screen and Soundbridge need the same Wi-Fi.", listOf("hotspot on", "ring my laptop")),
 )
 

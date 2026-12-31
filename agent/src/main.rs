@@ -64,6 +64,7 @@ mod links;
 mod triggers;
 mod front;
 mod vitals;
+mod voices;
 mod works;
 
 use agent::{Agent, Reply, Request};

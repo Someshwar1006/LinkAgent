@@ -2,6 +2,14 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.23: Who wrote
+
+31 December 2026
+
+- In the car and on headphones a good voice says who wrote and in which app. The laptop records the names of your contacts itself.
+- In the car: next reads the message, back mutes it for this ride.
+- Headphones only hear the name and the app, and have their own switch.
+
 ## 1.22: A look in the dark
 
 28 December 2026

@@ -77,24 +77,28 @@ fun CarPage(v: View, a: Acts, there: List<Car>? = null) {
     val here by produceState<String?>(null, turn) { while (true) { value = Drive.car(c); delay(2000) } }
     var all by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.padding(8.dp, 0.dp, 20.dp, 0.dp)) { Head("In the car", if (!on) "Switched off" else here?.let { "Connected to $it" } ?: "Waits for your car") { v.page = Page.SETTINGS } }
+        Row(Modifier.padding(8.dp, 0.dp, 20.dp, 0.dp)) { Head("In the car", if (!on) "Switched off" else if (Drive.muted) "Muted for this ride" else here?.let { "Connected to $it" } ?: "Waits for your car") { v.page = Page.SETTINGS } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp, 10.dp, 20.dp, 28.dp), Arrangement.spacedBy(14.dp)) {
             Card("Speak up in the car", 0, "The music gets quieter, and it says that something came in", { Switch(on, "Speak up in the car") { a.car("car", it) } }) {
                 val loud = if (Drive.doing.isEmpty()) 0.15f else 1f
                 Field(44, 17, color = if (on) Ink.accent else Ink.dim) { x, y, t -> road(x, y, if (on) t else 0f, 44, 17, loud) }
                 Btn(Drive.doing.ifEmpty { "Try it here" }, Modifier.fillMaxWidth(), Kind.STRONG, Draw.PLAY, on = Drive.doing.isEmpty()) { Drive.trial(c.applicationContext) }
                 T("It plays on this phone. The next button of your headphones works too.", size = 13f, color = Ink.dim)
+                AnimatedVisibility(Drive.muted) { Btn("Speak up again", Modifier.fillMaxWidth(), Kind.OUTLINE) { Drive.unmute() } }
             }
-            Card("How you answer", 1) {
+            Card("On headphones", 1, "Only who wrote and in which app, never what", { Switch(remember(turn) { Drive.ears(c) }, "On headphones") { a.car("ears", it) } }) {
+                Btn("Hear an example", Modifier.fillMaxWidth(), Kind.OUTLINE, Draw.PLAY, on = Drive.doing.isEmpty()) { Drive.trial(c.applicationContext, true) }
+            }
+            Card("How you answer in the car", 2) {
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Draw.SKIP); Column { T("Next", size = 15f, weight = 600); T("Reads it out. Again: skips to the next one", size = 13f, color = Ink.dim) } }
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Draw.PREV); Column { T("Previous, or nothing", size = 15f, weight = 600); T("Leaves it for later", size = 13f, color = Ink.dim) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Draw.PREV); Column { T("Previous", size = 15f, weight = 600); T("Mutes it for this ride. Pressing nothing leaves it for later", size = 13f, color = Ink.dim) } }
                 Line("Also by voice", "Say yeah or no. This phone's microphone listens for a few seconds, only after it spoke up", store["car_voice"] == "1") { a.car("car_voice", it) }
             }
-            Card("What it tells you", 2, "First only who it is from, in case you are not alone") {
+            Card("What it tells you", 3, "First only who it is from, in case you are not alone") {
                 Line("News from the laptop", "Finished, failed, and what agents write", store["car_laptop"] != "0") { a.car("car_laptop", it) }
                 Line("Messages on this phone", "Groups and one-time codes stay silent", store["car_messages"] != "0") { a.car("car_messages", it) }
             }
-            Card("Your car", 3, if (cars.isEmpty()) "Pair this phone with your car in Android's Bluetooth settings, and it shows up here" else "It only speaks up while this phone plays through one of these") {
+            Card("Your car", 4, if (cars.isEmpty()) "Pair this phone with your car in Android's Bluetooth settings, and it shows up here" else "It only speaks up while this phone plays through one of these") {
                 val few = cars.filter { it.car || it.address in chosen }
                 for (x in if (all || few.isEmpty()) cars else few) Line(x.name, "", x.address in chosen) { Drive.choose(c, x, it) }
                 AnimatedVisibility(!all && few.isNotEmpty() && few.size < cars.size) { Btn("Show all Bluetooth devices", Modifier.fillMaxWidth(), Kind.OUTLINE) { all = true } }

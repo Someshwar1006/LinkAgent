@@ -276,7 +276,7 @@ class AlarmListener : NotificationListenerService() {
     /** With [old] it was already there when this app started, so the laptop only takes note of it. */
     private fun tell(s: StatusBarNotification, old: Boolean) {
         val store = Store.get(this)
-        val car = !old && Drive.messages(this)
+        val car = !old && Drive.wants(this)
         if (store["notes"] != "1" && !car || store.laptop == null || s.packageName == packageName) return
         val n = s.notification
         // What stays, sums up others, or plays music is no news.
@@ -298,7 +298,7 @@ class AlarmListener : NotificationListenerService() {
         val id = was?.id?.ifEmpty { null } ?: UUID.randomUUID().toString().take(12)
         Told.put(this, s.key, Told.One(id, again.hashCode(), chat.lastOrNull()?.first ?: s.postTime))
         // In the car only what people write to its owner, and never a code.
-        if (car && (chat.isNotEmpty() || n.category == Notification.CATEGORY_MESSAGE) && !n.extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION) && code(again) == null) Drive.tell(this, News(title, text, false))
+        if (car && (chat.isNotEmpty() || n.category == Notification.CATEGORY_MESSAGE) && !n.extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION) && code(again) == null) Drive.tell(this, News(title, text, false, s.packageName))
         if (store["notes"] != "1") return
         val name = runCatching { packageManager.run { getApplicationLabel(getApplicationInfo(s.packageName, 0)).toString() } }.getOrDefault(s.packageName)
         val m = JSONObject().put("t", "note").put("id", id).put("app", s.packageName).put("name", name).put("title", title).put("text", text)

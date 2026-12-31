@@ -277,7 +277,8 @@ fn buttons_on_a_real_bus() {
     let wait = Duration::from_secs(5);
     let next = || shown.recv_timeout(wait).unwrap();
     let (key, code) = l.paired("Note");
-    assert!(next().1.starts_with("Phone paired"));
+    let first = next().1;
+    assert!(first.starts_with("Phone paired"), "{first}");
     let mut c = Conn::open(connect(code.port), &key.private, &code.laptop).unwrap();
     // The phone listens for what to do, as the app does after each notification.
     let mut rev = 0;

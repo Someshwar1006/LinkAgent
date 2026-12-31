@@ -131,6 +131,8 @@ pub struct Agent {
     pub it: RefCell<Option<Thing>>,
     /// The program that was opened last, for "close it".
     last: RefCell<String>,
+    /// When messages or notifications were last asked about.
+    looked: std::cell::Cell<Option<std::time::Instant>>,
     /// When the phone's own clock rings next.
     pub clock: Cell<Option<i64>>,
 }
@@ -430,6 +432,7 @@ impl Agent {
             works: Default::default(),
             it: Default::default(),
             last: Default::default(),
+            looked: Default::default(),
             clock: Default::default(),
         })
     }
@@ -558,10 +561,30 @@ impl Agent {
             Intent::Do(Action::CloseLast) => Intent::Ask("Close what? For example: close Chrome.".into()),
             i => i,
         };
+        // What it may be told later about this one, if anything.
+        let open = match &intent {
+            Intent::Do(a) | Intent::Maybe(_, a) => told(a),
+            Intent::Ask(_) => Told::All,
+            // The large AI remembers what it did itself. What the small one did may be private.
+            Intent::Unknown => Told::Nothing,
+        };
+        let look = matches!(intent, Intent::Do(Action::Look(_)));
+        let on = if back(&input) && self.ai.ready() && self.ai.talking() {
+            self.ask_ai(&input, source, &now).await.inspect_err(|e| self.log("ai", &input, false, e)).ok()
+        } else {
+            None
+        };
         let res = match intent {
+            // "Which of these" only makes sense to somebody who was listening.
+            _ if on.is_some() => on.ok_or_else(String::new),
             // An AI says how it is called, without one there is a page for it.
             Intent::Do(Action::Web(page)) if page.contains("q=translate+") && self.ai.ready() => match self.ask_ai(&input, source, &now).await {
                 Err(_) => self.typed(Action::Web(page), &input, source, &now).await,
+                r => r,
+            },
+            // The rules took it for something that is not there. Maybe the AI sees what was meant.
+            Intent::Do(a @ (Action::Open(_) | Action::SendFile(_) | Action::Find(_) | Action::Folder(_) | Action::Play(_))) if self.ai.ready() => match self.typed(a, &input, source, &now).await {
+                Err(e) => self.ask_ai(&input, source, &now).await.map_err(|_| e),
                 r => r,
             },
             Intent::Do(a) => self.typed(a, &input, source, &now).await,
@@ -572,12 +595,26 @@ impl Agent {
                 Ok(Outcome::Ask(q.into(), vec!["Yes".into()], Then::Do(a)))
             }
             Intent::Unknown if small_talk(&input).is_some() => Ok(Outcome::Done(small_talk(&input).unwrap_or_default().into())),
+            // "What 199" after the news is about what came in, and that is looked up here.
+            Intent::Unknown if self.looked.get().is_some_and(|t| t.elapsed().as_secs() < 300) && about(&input).is_some() => {
+                Ok(Outcome::Next(Next::Look(linkagent_core::looks::Look::From(about(&input).unwrap_or_default())), String::new()))
+            }
             Intent::Unknown => match self.app_called(&input).await {
                 Some(app) => self.start(&app, false),
                 None => self.think(&input, source, &now).await,
             },
         };
-        let mut a = self.answer(res, input, source, &now);
+        if look {
+            self.looked.set(Some(std::time::Instant::now()));
+        }
+        let mut a = self.answer(res, input.clone(), source, &now);
+        match open {
+            _ if private => {}
+            Told::Nothing => {}
+            Told::All if a.next.is_none() => self.ai.heard(&input, &a.reply.msg),
+            Told::All => self.ai.heard(&input, "(done)"),
+            Told::That => self.ai.heard("(something private)", "(It was shown or done on the laptop. It is private.)"),
+        }
         a.instead = private.then_some(COPIED);
         a
     }
@@ -621,6 +658,12 @@ impl Agent {
     /// Nothing the rules know. The small AI on this laptop is asked first: it is quick, costs nothing and tells nobody. What it
     /// is not sure about goes to the large one, and is only a question if that cannot be reached.
     async fn think(&self, text: &str, source: &str, now: &Zoned) -> Result<Outcome, String> {
+        // A few words after something else are about that, which the small one knows nothing of.
+        if text.split_whitespace().count() <= 3 && self.ai.talking() {
+            if let Ok(o) = self.ask_ai(text, source, now).await {
+                return Ok(o);
+            }
+        }
         let known = |h: crate::ear::Heard| {
             let one = |s: String| match intent::understand(&s, now) {
                 Intent::Do(a) | Intent::Maybe(_, a) => Some((s, a)),
@@ -828,6 +871,7 @@ impl Agent {
                 (Some(_), Then::Send(mut l)) => {
                     let p = l.swap_remove(n);
                     let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());
+                    self.ai.heard("Yes", &msg);
                     Ok(Outcome::Next(Next::Send(p), msg))
                 }
                 (Some(_), Then::Found(mut l)) => {
@@ -1023,7 +1067,16 @@ impl Agent {
             return self.open(name).await;
         }
         if let Action::SendFile(words) = a {
-            return self.find_file(&words);
+            return match self.find_file(&words) {
+                // "the pdf from my desktop" is no name, but says what it is and where.
+                Err(e) => {
+                    let raw: Vec<&str> = words.split_whitespace().collect();
+                    let low: Vec<String> = raw.iter().map(|w| w.to_lowercase()).collect();
+                    let (q, strong) = linkagent_core::seek::read(&raw, &low.iter().map(String::as_str).collect::<Vec<_>>(), now);
+                    if !strong || q.kind.is_none() { Err(e) } else { self.look_for(&q, now).await.map_err(|_| e) }
+                }
+                r => r,
+            };
         }
         if let Action::Program(name, knob) = a {
             return self.program(&name, knob).await.map(Outcome::Done);
@@ -1242,6 +1295,27 @@ impl Agent {
         }
     }
 
+    /// Writes something down in a file of the owner's, or says what is there. It is a plain file, so any program can open it.
+    fn jot(&self, text: &str, now: &Zoned) -> Result<String, String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+        let file = crate::files::locate(&home, "Documents").join("LinkAgent notes.md");
+        if text.is_empty() {
+            let all = std::fs::read_to_string(&file).unwrap_or_default();
+            let l: Vec<&str> = all.lines().filter(|l| l.starts_with("- ")).collect();
+            if l.is_empty() {
+                return Ok("There are no notes yet. Say \"note\" and what to write down.".into());
+            }
+            return Ok(l.iter().rev().take(10).map(|l| format!("\u{2022} {}", &l[2..])).collect::<Vec<_>>().join("\n"));
+        }
+        if self.exec.dry {
+            return Ok(format!("[dry run] note: {text}"));
+        }
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| format!("I could not write the note: {e}"))?;
+        writeln!(f, "- {}: {}", now.strftime("%-d %b %Y, %H:%M"), text.replace('\n', " ")).map_err(|e| format!("I could not write the note: {e}"))?;
+        Ok("Noted. Say \"my notes\" to see them.".into())
+    }
+
     /// The alarms that wait here, the next one first.
     fn alarms(&self) -> Vec<Reminder> {
         let mut l: Vec<Reminder> = self.store.borrow().list.iter().filter(|r| r.ring).cloned().collect();
@@ -1358,6 +1432,7 @@ impl Agent {
                 let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
                 Ok(crate::works::say(&self.works.borrow(), &what, &home, now.timestamp().as_second()))
             }
+            Action::Note(text) => self.jot(&text, now),
             Action::Who => Ok(self.ai.who(&self.paths.root, self.ear.here())),
             Action::CloseLast => Err("Close what? For example: close Chrome.".into()),
             Action::Open(_)
@@ -1441,9 +1516,60 @@ impl Agent {
     }
 }
 
+/// What the AI in the cloud may hear about later, as part of the conversation.
+enum Told {
+    All,
+    /// Only that there was something.
+    That,
+    Nothing,
+}
+
+/// Messages, calls, notes, what came in and what Claude wrote stay here. Only what is listed is told.
+fn told(a: &Action) -> Told {
+    use Action::*;
+    match a {
+        Remind { .. } | ListReminders | Alarm { .. } | ListAlarms | CancelAlarm(_) | CancelReminder(_) | Open(_) | VolumeGet | VolumeSet(_) | VolumeStep(_) | Mute(_) | BrightnessGet
+        | BrightnessSet(_) | BrightnessStep(_) | Media(_) | Program(..) | Battery | Disk | Running | Screenshot | Power(_) | SendFile(_) | Find(_) | Folder(_) | Quiet(_) | Ring | Handoff | Jobs
+        | Job(..) | After(_) | Install(_) | Games | Vital(_) | Play(_) | Net(_) | Screen | Web(_) | PhoneBattery | Light(_) => Told::All,
+        _ => Told::That,
+    }
+}
+
+/// Whether it points back at what was said before.
+fn back(s: &str) -> bool {
+    let low = s.to_lowercase();
+    let l: Vec<&str> = low.split_whitespace().map(|w| w.trim_matches(['?', '.', ',', '!'])).collect();
+    // "Open Spotify, then play" is one after the other.
+    l.len() > 1 && (l.iter().any(|w| matches!(*w, "these" | "those" | "them")) || l.last() == Some(&"then") || l.windows(2).any(|w| matches!(w, ["that" | "other", "one"])))
+}
+
+/// "What 199?", "which 199": what is asked about, if it is no more than that.
+fn about(s: &str) -> Option<String> {
+    let l: Vec<&str> = s.split_whitespace().map(|w| w.trim_matches(['?', '.', ',', '!'])).filter(|w| !w.is_empty()).collect();
+    let (first, rest) = l.split_first()?;
+    let asks = matches!(first.to_lowercase().as_str(), "what" | "whats" | "what's" | "which" | "who" | "whos" | "who's");
+    let l: Vec<&str> = rest.iter().copied().filter(|w| !matches!(w.to_lowercase().as_str(), "is" | "was" | "the" | "that" | "about" | "rs" | "for" | "are")).collect();
+    (asks && l.len() == 1 && l[0].len() >= 3).then(|| l[0].to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_questions_about_what_came() {
+        assert_eq!(about("What 199").as_deref(), Some("199"));
+        assert_eq!(about("what is the 199 for?").as_deref(), Some("199"));
+        assert_eq!(about("which bank").as_deref(), Some("bank"));
+        for no in ["what", "what can you do", "199", "what is up with my wifi"] {
+            assert_eq!(about(no), None, "{no}");
+        }
+        assert!(matches!(told(&Action::Text("a".into(), "b".into())), Told::That));
+        assert!(matches!(told(&Action::Note("b".into())), Told::That));
+        assert!(matches!(told(&Action::Battery), Told::All));
+        assert!(back("which of these is the hard disk") && back("how long until then?") && back("and the other one"));
+        assert!(!back("open spotify then play") && !back("then") && !back("play that song"));
+    }
 
     #[test]
     fn the_first_video() {

@@ -160,7 +160,9 @@ fn ai_laptop(name: &str, port: u16, more: &str) -> (Laptop, PathBuf) {
     for f in ["holiday.jpg", "tax secret.pdf"] {
         put(&home.join("Downloads").join(f), f);
     }
-    let config = format!(r#"{{"lan_port":0,"ai":{{"url":"http://127.0.0.1:{port}"{more}}}}}"#);
+    // Only the tests about it have a second model that is asked when the first gives up.
+    let strong = if more.contains("strong") { "" } else { r#","strong":"""# };
+    let config = format!(r#"{{"lan_port":0,"ai":{{"url":"http://127.0.0.1:{port}"{strong}{more}}}}}"#);
     let h = home.display().to_string();
     let l = Laptop::with_env(name, &[("config.json", &config)], &[("HOME", &h)]);
     (l, home)
@@ -208,6 +210,31 @@ fn ai_plan_needs_a_yes() {
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
         assert_eq!(p.say("ai usage").1.contains("chmod 600 .env.local"), warns);
     }
+}
+
+/// It knows what was said before, but nothing that is private, and what is too hard goes to a better model.
+#[test]
+fn ai_follows_the_conversation() {
+    let gives_up = r#"[{"do":"answer","text":"I cannot do that."}]"#;
+    let words = |t: &str| says(&format!(r#"[{{"do":"answer","text":"{t}"}}]"#));
+    let (port, asked) = gemini(vec![words("It is at 35."), says(gives_up), words("Here is a way."), words("Do you mean the tax file?")]);
+    let (l, _home) = ai_laptop("cmd-ai-talk", port, r#","strong":"clever-one""#);
+    set_key(&l);
+    let mut p = Phone::new(&l, "Phone");
+    p.say("volume 35");
+    p.say("text zelda the surprise party is at nine");
+    p.say("messages from zelda");
+    assert_eq!(p.say("and why so quiet").1, "It is at 35.");
+    let sent = asked.recv().unwrap();
+    assert!(sent.contains("volume 35") && sent.contains("volume 0.35"), "{sent}");
+    assert!(!sent.contains("zelda") && !sent.contains("surprise"), "messages and names stay here: {sent}");
+    assert_eq!(p.say("paint the moon in a nicer shade").1, "Here is a way.");
+    assert!(!asked.recv().unwrap().contains("clever-one"), "the quick one is first");
+    assert!(asked.recv().unwrap().contains("clever-one"));
+    // The rules look for a file of that name and find none.
+    assert_eq!(p.say("send me the quarterly zebra overview").1, "Do you mean the tax file?");
+    let msg = p.say("send me the pdf from my downloads").1;
+    assert!(msg.contains("tax secret.pdf"), "{msg}");
 }
 
 /// Scenario 7.

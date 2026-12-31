@@ -386,7 +386,13 @@ impl Inbox {
     fn from(&self, who: &str, now: i64) -> String {
         let low = who.to_lowercase();
         let l: Vec<&Talk> = self.kept.talks.iter().filter(|t| t.who.to_lowercase().contains(&low) || t.name.to_lowercase() == low).collect();
-        let Some(t) = l.last() else { return format!("I have no messages from {who} of the last three days.") };
+        let Some(t) = l.last() else {
+            // Not who, but what: "what 199".
+            let flat = |s: &str| s.to_lowercase().replace(',', "");
+            let said = self.kept.talks.iter().rev().flat_map(|t| t.said.iter().rev().filter(|s| flat(&s.1).contains(&flat(who))).map(move |s| format!("• {}, {}: {}", t.who, t.name, cut(&s.1, 300))));
+            let l: Vec<String> = said.take(5).collect();
+            return if l.is_empty() { format!("I have no messages from {who} of the last three days, and none that says so.") } else { l.join("\n") };
+        };
         let said = t.said.iter().rev().take(8).rev().map(|s| format!("• {}", cut(&s.1, 200))).collect::<Vec<_>>().join("\n");
         format!("{}, {} ({}):\n{said}", t.who, t.name, ago(now - t.last()))
     }

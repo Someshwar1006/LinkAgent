@@ -55,7 +55,8 @@ These come from the owner, some after bad experiences. Do not trade them for a f
    `aapt2 dump xmltree --file AndroidManifest.xml bin/linkagent.apk`.
 2. **Rules before AI.** Sentences are understood by code, typos included. AI is only for what is left over: first the tiny local model, then
    Gemini if there is a key. A new sentence starts as a line in `core/tests/said.txt`, not as a prompt.
-3. **Messages and mails stay on the two devices.** They are never sent to an AI service.
+3. **Messages and mails stay on the two devices.** They are never sent to an AI service. `told()` in
+   `agent.rs` lists what Gemini may hear about later in the conversation; everything else is only "something private".
 4. **Ask before anything that costs something:** sending, closing, deleting, shutting down. A guess from a misspelt sentence asks too.
 5. **Nothing by itself that annoys.** Keyboard and mouse lights only change on request. The exceptions are the progress bar and the heat colours in "lights out".
    They never blink: the keyboard stores every change in memory that wears out.

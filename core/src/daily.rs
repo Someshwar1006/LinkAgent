@@ -372,6 +372,11 @@ fn net(t: &[&str]) -> Option<Intent> {
     })))
 }
 
+/// Enough to be a note, and not "note 10 battery".
+fn n_words(t: &[&str]) -> bool {
+    t.len() >= 3 && !t.contains(&"phone")
+}
+
 fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
     let act = |a| Some(Intent::Do(a));
     let rest = |from: usize| raw[from..].join(" ").trim_matches([',', '.', '?', '!', '"', ' ']).to_string();
@@ -380,6 +385,13 @@ fn wants(raw: &[&str], t: &[&str]) -> Option<Intent> {
     match t {
         _ if matches!(bare.as_slice(), ["weather"] | ["rain"] | ["raining"] | ["temperature", "outside"] | ["weather", "forecast"]) => act(Action::Web("https://www.google.com/search?q=weather".into())),
         ["translate", _, ..] => act(Action::Web(format!("https://www.google.com/search?q={}", escape(&raw.join(" "))))),
+        ["status"] => act(Action::Vital(crate::asks::Vital::All)),
+        ["notes"] | ["my" | "show" | "list" | "open", "notes"] | ["show" | "list" | "open", "my", "notes"] => act(Action::Note(String::new())),
+        ["note", "down", _, ..] => act(Action::Note(rest(2))),
+        ["note", w, ..] if !matches!(*w, "that" | "10" | "battery") && n_words(t) => act(Action::Note(rest(1))),
+        ["note", "that", _, ..] => act(Action::Note(rest(2))),
+        ["make" | "take" | "write" | "add", "a", "note", "to" | "that" | "of" | "about", _, ..] => act(Action::Note(rest(4))),
+        ["make" | "take" | "write" | "add", "a", "note", _, ..] => act(Action::Note(rest(3))),
         ["what", "did", "i", "copy"] | ["what's" | "whats", "copied"] => act(Action::ClipboardGet),
         ["did", who, "text" | "message" | "write" | "reply" | "call", ..] | ["did", "my", who, "text" | "message" | "write" | "reply", ..] if t.len() <= 6 && !matches!(*who, "i" | "you" | "anyone" | "someone" | "anybody") => {
             act(Action::Look(Look::From(raw[1 + usize::from(t[1] == "my")].to_string())))

@@ -37,6 +37,8 @@ pub enum Action {
     CancelAlarm(String),
     /// An id, some words of the text, or "all".
     CancelReminder(String),
+    /// Written down for later. Empty shows what is there.
+    Note(String),
     Open(String),
     VolumeGet,
     VolumeSet(u8),
@@ -743,6 +745,10 @@ fn jobs(t: &[&str]) -> Option<Action> {
     // "cancel the reminder to check the download"
     if t.iter().any(|w| matches!(*w, "reminder" | "reminders" | "remind")) {
         return None;
+    }
+    // Alone it is what the key does.
+    if t == ["copy"] {
+        return Some(Action::ClipboardGet);
     }
     let job = |w: &str| matches!(w, "download" | "downloads" | "copy" | "copying" | "job" | "jobs" | "render" | "rendering");
     let small = |w: &str| {

@@ -171,3 +171,12 @@ Battery: is my laptop plugged in | how full is the battery
 Power(Shutdown): im done for today turn it off | shut everything down
 Power(Restart): turn it off and on again
 AI: what a day | summarise the pdf | write a poem about the sea | tell me a story
+# From real use on 26 to 30 December: these went wrong.
+ClipboardGet: copy
+Vital(All): status
+Note("add this feature"): make a note to add this feature
+Note("the parcel is with the guard"): note down the parcel is with the guard
+Note(""): my notes | show my notes
+SendFile("pdf from desktop"): send me the pdf from my desktop
+After(None): cancel sleep
+ListAlarms: list alarmms

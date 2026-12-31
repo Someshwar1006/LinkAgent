@@ -32,6 +32,9 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
+    Release("1.24", "31 December 2026", "Four numbers", listOf(
+        "The Laptop page shows CPU, RAM, VRAM and swap",
+    )),
     Release("1.23", "31 December 2026", "Who wrote", listOf(
         "In the car and on headphones a good voice says who wrote and in which app. The laptop records the names of your contacts itself",
         "In the car: next reads the message, back mutes it for this ride",

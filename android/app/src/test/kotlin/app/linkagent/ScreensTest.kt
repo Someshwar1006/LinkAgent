@@ -55,7 +55,7 @@ class ScreensTest {
                 Job("c", "Copying videos to the USB drive", "Files", percent = 88, left = 40), Job("d", "backup.tar.gz", "LinkAgent", phase = "done", total = 18_000_000)),
             Machine("My laptop", 82, false, 43, false, 80, "Evening Water by Slow Harbour", true, "My earbuds", listOf(
                 Player("Spotify", "Evening Water by Slow Harbour", true, true, 62, false, 214, System.currentTimeMillis() / 1000 - 97),
-                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72), lights = Lamps(keyboard = true, mode = 16, bright = 75, mouse = 80, dpi = 1600, heat = true, limits = listOf(95, 78, 80), glow = 75,
+                Player("YouTube", "How the northern lights work", false, false, 100, true, 754, 231)), vitals = Vitals(63, null, 41, listOf(2480), 18, 7300, 15900, 19_400, "Home", 72, swap = 1200, swapOf = 15900, video = 1400, videoOf = 4096), lights = Lamps(keyboard = true, mode = 16, bright = 75, mouse = 80, dpi = 1600, heat = true, limits = listOf(95, 78, 80), glow = 75,
                 signals = listOf(Sign("call", true, 0xFFFFFF), Sign("failed", true, 0xFF0000), Sign("claude", true, 0xFF5000), Sign("message", false, 0x0000FF)),
                 keys = (0 until 126).joinToString("") { k -> "%06x".format(if (k in listOf(44, 64, 65, 66)) 0xFF5000 else if (k in 1..12) 0x00D0FF else 0x5A28C8) }), front = "Blender"), "Shut down", way,
         )

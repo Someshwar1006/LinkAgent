@@ -106,8 +106,9 @@ private fun Body(t: Talk, v: View, a: Acts, x: Vitals) {
             Now(t, v, a)
             Rule()
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Gauge("Busy", x.load?.toFloat() ?: 0f, x.load?.let { "$it%" } ?: "", Ink.accent)
-                if (x.of > 0) Gauge("Memory", x.memory * 100f / x.of, "%.1f of %.0f GB".format(x.memory / 1024f, x.of / 1024f), Ink.accent)
+                Gauge("CPU", x.load?.toFloat() ?: 0f, x.load?.let { "$it%" } ?: "", Ink.accent)
+                for ((name, used, of) in listOf(Triple("RAM", x.memory, x.of), Triple("VRAM", x.video, x.videoOf), Triple("Swap", x.swap, x.swapOf)))
+                    if (of > 0) Gauge(name, used * 100f / of, "%.1f of %.0f GB".format(used / 1024f, of / 1024f), Ink.accent)
             }
             Health(x)
         }
@@ -118,14 +119,15 @@ fun long(s: Long) = when { s < 3600 -> "${s / 60} min"; s < 86_400 -> "${s / 360
 
 @Composable
 private fun Gauge(name: String, value: Float, text: String, color: Color) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-    T(name, Modifier.widthIn(min = 62.dp), size = 14f, weight = 600)
+    T(name, Modifier.widthIn(min = 48.dp), size = 14f, weight = 600)
     val v by animateFloatAsState(value.coerceIn(0f, 100f), spring(stiffness = 90f), label = "gauge")
     Canvas(Modifier.weight(1f).height(8.dp)) {
         val n = 28
         val cell = size.width / n
         for (i in 0 until n) drawCircle(lerp(Ink.line, color, (v / 100 * n - i).coerceIn(0f, 1f)), cell * 0.33f, Offset((i + 0.5f) * cell, size.height / 2))
     }
-    T(text, size = 13.5f, weight = 600, color = Ink.soft, lines = 1)
+    // As wide as the widest, so that the rows end in one line.
+    T(text, Modifier.widthIn(min = 88.dp), size = 13.5f, weight = 600, color = Ink.soft, lines = 1)
 }
 
 private class Tile(val name: String, val sub: String, val icon: String, val on: Boolean = false, val color: Color = Ink.accent, val act: () -> Unit, val light: (Int, Int, Float) -> Float)

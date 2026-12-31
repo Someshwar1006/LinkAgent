@@ -302,6 +302,11 @@ pub struct Vitals {
     /// In MB.
     pub memory: u32,
     pub of: u32,
+    /// Memory on the drive or packed, and the graphics card's own, also in MB.
+    pub swap: u32,
+    pub swap_of: u32,
+    pub video: u32,
+    pub video_of: u32,
     /// Seconds since it was started.
     pub up: u64,
     /// The Wi-Fi's name, and how strong it is in percent.

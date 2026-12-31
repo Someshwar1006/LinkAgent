@@ -2,6 +2,12 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.24: Four numbers
+
+31 December 2026
+
+- The Laptop page shows CPU, RAM, VRAM and swap.
+
 ## 1.23: Who wrote
 
 31 December 2026

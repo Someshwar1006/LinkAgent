@@ -59,6 +59,25 @@ fn memory(proc: &Path) -> Option<(u32, u32)> {
     Some(((all.saturating_sub(free) / 1024) as u32, (all / 1024) as u32))
 }
 
+/// Used and all swap, in MB.
+fn swap(proc: &Path) -> Option<(u32, u32)> {
+    let text = read(proc.join("meminfo"))?;
+    let kb = |k: &str| text.lines().find_map(|l| l.strip_prefix(k))?.trim().trim_end_matches(" kB").parse::<u64>().ok();
+    let (all, free) = (kb("SwapTotal:")?, kb("SwapFree:")?);
+    Some(((all.saturating_sub(free) / 1024) as u32, (all / 1024) as u32))
+}
+
+/// The graphics card's memory, from the last time it was awake. Asking would wake it, and asleep it holds nothing.
+static CARD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// "41, 512, 4096": how hot it is, and its used and all memory in MB.
+fn card(s: &str) -> (Option<i16>, u32, u32) {
+    let mut l = s.split(',').map(str::trim);
+    let hot = l.next().and_then(|t| t.parse().ok());
+    let mut mb = || l.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+    (hot, mb(), mb())
+}
+
 fn up(proc: &Path) -> u64 {
     read(proc.join("uptime")).and_then(|s| s.split(['.', ' ']).next()?.parse().ok()).unwrap_or(0)
 }
@@ -110,10 +129,14 @@ pub async fn look(root: &Path) -> Vitals {
     let (sys, proc) = (root.join("sys"), root.join("proc"));
     let real = root == Path::new("/");
     let card = async {
+        use std::sync::atomic::Ordering::Relaxed;
         if !real || !awake(&sys) {
-            return chip(&sys, &["amdgpu", "nouveau"]);
+            return (chip(&sys, &["amdgpu", "nouveau"]), 0, CARD.load(Relaxed));
         }
-        tool(&["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"]).await?.parse().ok()
+        let l = tool(&["nvidia-smi", "--query-gpu=temperature.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]).await;
+        let c = card(l.as_deref().unwrap_or_default());
+        CARD.store(c.2, Relaxed);
+        c
     };
     let wifi = async {
         if !real {
@@ -124,8 +147,9 @@ pub async fn look(root: &Path) -> Vitals {
         l.lines().find_map(|l| l.strip_prefix("802-11-wireless:")).map(|n| n.replace("\\:", ":"))
     };
     let saver = async { real && crate::desktop::saves().await };
-    let (gpu, wifi, saver) = tokio::join!(card, wifi, saver);
+    let ((gpu, video, video_of), wifi, saver) = tokio::join!(card, wifi, saver);
     let (memory, of) = memory(&proc).unwrap_or_default();
+    let (swap, swap_of) = swap(&proc).unwrap_or_default();
     let cpu = chip(&sys, &["coretemp", "k10temp", "zenpower", "cpu_thermal", "dell_smm", "acpitz"]);
     let load = load(&proc);
     let (top, part) = hardest(&proc, load, cpu);
@@ -138,6 +162,10 @@ pub async fn look(root: &Path) -> Vitals {
         load,
         memory,
         of,
+        swap,
+        swap_of,
+        video,
+        video_of,
         up: up(&proc),
         signal: read(proc.join("net/wireless")).and_then(|t| strength(&t)),
         wifi: wifi.unwrap_or_default(),
@@ -324,7 +352,7 @@ mod tests {
         put("sys/class/hwmon/hwmon2/name", "dell_smm\n");
         put("sys/class/hwmon/hwmon2/fan1_input", "2450\n");
         put("proc/stat", "cpu  100 0 100 700 100 0 0 0 0 0\n");
-        put("proc/meminfo", "MemTotal: 16000000 kB\nMemFree: 1 kB\nMemAvailable: 6000000 kB\n");
+        put("proc/meminfo", "MemTotal: 16000000 kB\nMemFree: 1 kB\nMemAvailable: 6000000 kB\nSwapTotal: 8192000 kB\nSwapFree: 6144000 kB\n");
         put("proc/uptime", "7300.12 1.0\n");
         put("proc/sys/kernel/osrelease", "7.4.0-2-test\n");
         put("etc/os-release", "NAME=\"Test\"\nPRETTY_NAME=\"Test Linux\"\n");
@@ -334,6 +362,9 @@ mod tests {
         let v = look(&d).await;
         assert_eq!((v.cpu, v.drive, v.gpu, v.load, v.signal, v.fans.as_slice(), v.up), (Some(71), Some(56), None, Some(20), Some(100), &[2450u32][..], 7300));
         assert_eq!((v.top.as_str(), v.lasts), ("", None));
+        assert_eq!((v.swap, v.swap_of, v.video_of), (2000, 8000, 0));
+        assert_eq!(card("41, 512, 4096"), (Some(41), 512, 4096));
+        assert_eq!(card("[N/A], [N/A], 4096"), (None, 0, 4096));
         // Busy now: the second look knows who it is.
         put("proc/77/stat", "77 (x) S 1 1 1 0 0 0 0 0 0 0 100 0 0 0\n");
         put("proc/77/cmdline", "blender\0");

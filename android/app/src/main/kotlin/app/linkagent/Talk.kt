@@ -51,6 +51,8 @@ data class Vitals(
     val memory: Long = 0, val of: Long = 0, val up: Long = 0, val wifi: String = "", val signal: Int? = null,
     /** Who works hardest while it is busy, minutes the battery lasts or takes, and the free GB if there are few. */
     val top: String = "", val part: Int = 0, val closes: Boolean = false, val lasts: Int? = null, val room: Int? = null, val saver: Boolean = false,
+    /** In MB, like the memory. */
+    val swap: Long = 0, val swapOf: Long = 0, val video: Long = 0, val videoOf: Long = 0,
 ) {
     val hot get() = listOfNotNull(cpu, gpu).maxOrNull()
 }
@@ -168,7 +170,8 @@ class Talk private constructor(private val context: Context) {
         o.optJSONArray("players").all().map {
             Player(it.getString("name"), it.optString("title"), it.optBoolean("playing"), it.optBoolean("skips"), it.int("volume"), it.optBoolean("muted"), it.optLong("long"), it.optLong("at"))
         }, o.optBoolean("quiet"), o.optJSONObject("vitals")?.let { v ->
-            Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"), v.optString("top"), v.optInt("part"), v.optBoolean("closes"), v.int("lasts"), v.int("room"), v.optBoolean("saver"))
+            Vitals(v.int("cpu"), v.int("gpu"), v.int("drive"), v.optJSONArray("fans")?.let { a -> List(a.length()) { a.getInt(it) } } ?: emptyList(), v.int("load"), v.optLong("memory"), v.optLong("of"), v.optLong("up"), v.optString("wifi"), v.int("signal"), v.optString("top"), v.optInt("part"), v.optBoolean("closes"), v.int("lasts"), v.int("room"), v.optBoolean("saver"),
+                v.optLong("swap"), v.optLong("swap_of"), v.optLong("video"), v.optLong("video_of"))
         }, o.optJSONObject("lights")?.let { l ->
             fun colour(k: String) = l.optJSONArray(k)?.let { (it.getInt(0) shl 16) or (it.getInt(1) shl 8) or it.getInt(2) }
             Lamps(l.optBoolean("out"), l.optBoolean("dark"), l.optBoolean("keyboard"), l.optInt("mode"), colour("colour"), l.optInt("bright"), l.int("mouse"), l.int("dpi"), l.optBoolean("asks"),

@@ -266,6 +266,7 @@ pub enum Then {
 pub enum Job {
     Do(Action),
     Tidy(Tidy),
+    Deed(crate::hands::Deed),
 }
 
 const HELP: &str = "You can ask me things like these:
@@ -588,6 +589,11 @@ impl Agent {
                 r => r,
             },
             Intent::Do(a) => self.typed(a, &input, source, &now).await,
+            // A long sentence is seldom only a typo.
+            Intent::Maybe(say, a) if self.ai.ready() && matches!(told(&a), Told::All) && input.split_whitespace().count() >= 7 => match self.ask_ai(&input, source, &now).await {
+                Err(_) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
+                r => r,
+            },
             Intent::Maybe(say, a) => Ok(Outcome::Ask(format!("Did you mean \"{say}\"?"), vec!["Yes".into()], Then::Do(a))),
             Intent::Ask(q) => Err(q),
             Intent::Unknown if leaving(&input).is_some() => {
@@ -673,7 +679,9 @@ impl Agent {
         };
         let Some((mut l, sure)) = self.ear.hear(text).await.and_then(known) else { return self.ask_ai(text, source, now).await };
         self.log("small ai", text, true, &format!("{} ({:.0} % sure)", l.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(", then "), sure * 100.0));
-        if sure < MAYBE {
+        // The large one understands long requests better. What is private stays with the small one.
+        let open = l.iter().all(|s| matches!(told(&s.1), Told::All));
+        if sure < MAYBE || open && (sure < SURE || l.len() > 1 || text.split_whitespace().count() >= 7) {
             let r = self.ask_ai(text, source, now).await;
             if r.is_ok() {
                 return r;
@@ -714,7 +722,7 @@ impl Agent {
     /// Nothing the local parser knows. The AI may suggest steps. Harmless ones run at once, the rest after a yes.
     async fn ask_ai(&self, text: &str, source: &str, now: &Zoned) -> Result<Outcome, String> {
         let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
-        let ai::Plan { steps, saw } = self.ai.plan(text, now, Duration::from_secs(45), async |w| self.tell_ai(w, &home, now).await).await?;
+        let ai::Plan { steps, saw } = self.ai.plan(text, now, Duration::from_secs(120), async |w| self.tell_ai(w, &home, now).await).await?;
         let (mut jobs, mut lines, mut said) = (Vec::new(), Vec::new(), Vec::new());
         // Something it read may have put words into its mouth.
         let mut harmless = !saw;
@@ -722,11 +730,17 @@ impl Agent {
             match s {
                 Step::Say { text } => {
                     let a = ai::allowed(&text, now).ok_or("The AI's plan was not valid.")?;
-                    harmless &= a.harmless();
+                    harmless &= a.harmless() && !ai::bold(&a);
                     jobs.push(Job::Do(a));
                     lines.push(text);
                 }
                 Step::Answer { text } => said.push(text),
+                s @ (Step::Command { .. } | Step::Write { .. } | Step::Trash { .. }) => {
+                    let d = self.deed(s, &home)?;
+                    lines.push(d.describe(&home));
+                    jobs.push(Job::Deed(d));
+                    harmless = false;
+                }
                 Step::Sort { folder, by } => {
                     let t = Tidy::plan(&home, &folder, by)?;
                     lines.push(t.describe());
@@ -749,11 +763,22 @@ impl Agent {
         }
         let list: Vec<_> = lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect();
         let msg = format!("The AI suggests this. Do it?\n{}", list.join("\n"));
-        if jobs.iter().any(|j| matches!(j, Job::Tidy(_))) {
+        if jobs.iter().any(|j| matches!(j, Job::Tidy(_) | Job::Deed(_))) {
             return Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Plan(jobs)));
         }
         let l = jobs.into_iter().filter_map(|j| if let Job::Do(a) = j { Some(a) } else { None }).collect();
         Ok(Outcome::Ask(msg, vec!["Yes".into()], Then::Steps(Box::new(Run::list(l, true, false)), Vec::new())))
+    }
+
+    fn deed(&self, s: Step, home: &Path) -> Result<crate::hands::Deed, String> {
+        use crate::hands::Deed;
+        let root = &self.paths.root;
+        match s {
+            Step::Command { program, args, folder } => Deed::command(&program, args, &folder, home, root),
+            Step::Write { path, text } => Deed::write(&path, &text, home, root),
+            Step::Trash { paths } => Deed::trash(&paths, home, root),
+            _ => Err("That is no such step.".into()),
+        }
     }
 
     /// What the AI wants to know before it answers. It only gets to look.
@@ -767,6 +792,11 @@ impl Agent {
                     Outcome::Done(s) | Outcome::Offer(s, _) | Outcome::Show(s, _) => Ok(s),
                     _ => Err("I cannot tell right now.".into()),
                 }
+            }
+            ai::Wants::May(s) => self.deed(s, home).map(|_| String::new()),
+            ai::Wants::Page(url) => {
+                self.log("ai", &format!("read {url}"), true, "looked at a page for an answer");
+                crate::hands::page(&url).await
             }
             ai::Wants::Places => Ok(crate::hands::places(home)),
             ai::Wants::Files(sentence) => {
@@ -806,6 +836,17 @@ impl Agent {
         for j in jobs {
             let r = match j {
                 Job::Tidy(_) if self.exec.dry => Ok("[dry run] sort files".into()),
+                Job::Deed(d) => {
+                    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+                    let what = d.describe(&home);
+                    if self.exec.dry {
+                        Ok(format!("[dry run] {what}"))
+                    } else {
+                        let r = d.go(&home, &self.paths.root).await;
+                        self.log(source, &what, r.is_ok(), r.as_ref().map_or_else(|e| e.as_str(), |_| "done"));
+                        r
+                    }
+                }
                 Job::Tidy(t) => t.run(&self.paths.root.join("data/undo.jsonl")),
                 Job::Do(a) => match self.run(a, source, now).await {
                     Ok(Outcome::Done(m) | Outcome::Show(m, _) | Outcome::Offer(m, _)) => Ok(m),
@@ -867,7 +908,15 @@ impl Agent {
             (Some(w), Some(n)) => match (w.ask.options.get(n), w.then) {
                 (None, _) => Err("That was not one of the options. Nothing was done.".into()),
                 (Some(_), Then::Do(a)) => self.run(a, source, now).await,
-                (Some(_), Then::Plan(jobs)) => self.run_plan(jobs, source, now).await,
+                (Some(_), Then::Plan(jobs)) => {
+                    let r = self.run_plan(jobs, source, now).await;
+                    // So that "now make it smaller" and "try again" mean something.
+                    self.ai.heard("Yes", match &r {
+                        Ok(Outcome::Done(m)) | Err(m) => m,
+                        _ => "(done)",
+                    });
+                    r
+                }
                 (Some(_), Then::Send(mut l)) => {
                     let p = l.swap_remove(n);
                     let msg = format!("Sending {}", p.file_name().unwrap_or_default().to_string_lossy());

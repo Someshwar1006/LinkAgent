@@ -62,7 +62,9 @@ These come from the owner, some after bad experiences. Do not trade them for a f
    They never blink: the keyboard stores every change in memory that wears out.
    Everything that happens by itself has a switch in `care.rs`.
 6. **The widget stays small.** It never covers other widgets, and shows no renders, agents or commands. Downloads are fine.
-7. **No shell.** `exec.rs` starts programs directly. AI answers have to pass through the same parser as typed text.
+7. **No shell.** `exec.rs` starts programs directly. What an AI says passes through the same parser as typed text, or through `hands.rs`:
+   commands, texts and the trash. The user reads each of those word for word and says yes, and they run in a sandbox without root, hidden
+   files, keys or LinkAgent itself. Once the AI has read the user's files it can open no web page in that turn.
 8. **Light on resources.** The agent sleeps until something happens, and the app's animations rest when nobody looks.
 9. **Plain words** in everything the user reads. Short sentences, no jargon.
 

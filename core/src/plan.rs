@@ -211,6 +211,11 @@ pub fn after(input: &str, now: &Zoned, some: Option<bool>) -> Option<Vec<Step>> 
     if parts.is_empty() || parts.len() > 8 {
         return None;
     }
+    // "..., biggest first" is how to say it, and not one more thing to do.
+    let order = |p: &String| matches!(p.split_whitespace().map(clean).collect::<Vec<_>>().as_slice(), [w, e] if w.ends_with("est") && matches!(e.as_str(), "first" | "last"));
+    if parts.iter().any(order) {
+        return None;
+    }
     let mut steps: Vec<Step> = Vec::new();
     let mut some = some;
     // "get the last video on my phone and bring it here": that is where it lies, and not where it is to go.

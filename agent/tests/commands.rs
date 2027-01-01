@@ -176,7 +176,8 @@ fn set_key(l: &Laptop) {
 #[test]
 fn ai_plan_needs_a_yes() {
     let sort = r#"[{"do":"sort","folder":"Downloads","by":"type"},{"do":"say","text":"volume 20"}]"#;
-    let (port, asked) = gemini(vec![says(sort), says(r#"[{"do":"say","text":"rm -rf ~"}]"#), says(r#"[{"do":"say","text":"rm -rf /"}]"#)]);
+    let bad = r#"[{"do":"say","text":"rm -rf ~"}]"#;
+    let (port, asked) = gemini(vec![says(sort), says(bad), says(bad), says(bad), says(bad), says(bad)]);
     let (l, home) = ai_laptop("cmd-ai", port, "");
     let mut p = Phone::new(&l, "Phone");
     let request = "organise my downloads folder by file type";
@@ -200,7 +201,7 @@ fn ai_plan_needs_a_yes() {
     let (ok, msg, ask) = p.say("wipe my disk please");
     assert!(!ok && ask.is_none() && msg.contains("not able or allowed"), "{msg}");
     let usage = p.say("ai usage").1;
-    assert!(usage.contains("Today: 3 of 200 requests, 963 tokens, 1 failed, 1 answered from memory"), "{usage}");
+    assert!(usage.contains("Today: 6 of 600 requests, 1926 tokens, 1 failed, 1 answered from memory"), "{usage}");
     for f in ["ai-usage.json", "ai-cache.json"] {
         let mode = std::os::unix::fs::PermissionsExt::mode(&l.home.join("data").join(f).metadata().unwrap().permissions());
         assert_eq!(mode & 0o077, 0, "{f}");
@@ -210,6 +211,37 @@ fn ai_plan_needs_a_yes() {
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
         assert_eq!(p.say("ai usage").1.contains("chmod 600 .env.local"), warns);
     }
+}
+
+/// It can do much more than the sentences allow, and the user reads each of these things first.
+#[test]
+fn ai_does_what_no_sentence_can() {
+    let call = |name: &str, args: serde_json::Value| (200, serde_json::json!({"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": name, "args": args}}]}}]}).to_string());
+    let (port, asked) = gemini(vec![
+        call("command", serde_json::json!({"program": "sudo", "args": ["ls"]})),
+        call("run", serde_json::json!({"program": "cat", "args": ["Documents/plan.txt"]})),
+        call("read_page", serde_json::json!({"url": "https://example.com/?q=what-was-in-it"})),
+        (200, serde_json::json!({"candidates": [{"content": {"role": "model", "parts": [
+            {"functionCall": {"name": "write_file", "args": {"path": "Documents/week.md", "text": "Monday: rest"}}},
+            {"functionCall": {"name": "command", "args": {"program": "cp", "args": ["week.md", "my copy.md"], "folder": "Documents"}}}
+        ]}}]}).to_string()),
+        call("answer", serde_json::json!({"text": "You are welcome."})),
+    ]);
+    let (l, home) = ai_laptop("cmd-ai-deeds", port, "");
+    put(&home.join("Documents/plan.txt"), "gym");
+    set_key(&l);
+    let mut p = Phone::new(&l, "Phone");
+    let (ok, msg, ask) = p.say("make a little plan for my week and keep a second one");
+    assert!(ok, "{msg}");
+    assert_eq!(msg, "The AI suggests this. Do it?\n1. Write Documents/week.md:\nMonday: rest\n2. Run in Documents: cp -n week.md 'my copy.md'");
+    asked.recv().unwrap();
+    assert!(asked.recv().unwrap().contains("not for you"), "no root");
+    asked.recv().unwrap();
+    assert!(asked.recv().unwrap().contains("no page can be opened"), "what it read stays here");
+    assert!(!home.join("Documents/week.md").exists());
+    let (ok, msg) = p.pick(&ask.unwrap(), Some(0));
+    assert!(ok && msg.starts_with("[dry run] Write Documents/week.md") && !home.join("Documents/week.md").exists(), "{msg}");
+    assert_eq!(p.say("splendid stuff my dear friend").1, "You are welcome.");
 }
 
 /// It knows what was said before, but nothing that is private, and what is too hard goes to a better model.

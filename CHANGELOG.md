@@ -2,6 +2,17 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.26: In the driver's seat
+
+2 January 2027
+
+- A car dashboard with its own icon: live gauges from a Bluetooth OBD adapter, for the phone on its stand.
+- Mileage, litres and cost of every trip. Tell it what the pump said, and it learns your car.
+- Every drive is written down on this phone, second by second, and goes to the laptop when you want.
+- Google Maps sits beside the gauges and can grow before a turn. Spotify shows the lyrics.
+- Press next or back twice in the car to change the page.
+- Speed and revs turn red above your limits.
+
 ## 1.25: In the chat
 
 1 January 2027

@@ -138,7 +138,7 @@ interface Acts {
 }
 
 enum class Tab(val label: String, val icon: String) { CHAT("Chat", Draw.CHAT), CONTROLS("Laptop", Draw.SLIDERS), DOWNLOADS("Activity", Draw.DOWN), LINK("Link", Draw.LINK) }
-enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS, CAR, KERNEL }
+enum class Page { MAIN, SETTINGS, SOUND, PAIR, SCREEN, NOTICES, LIVE, PAD, AUTO, FILES, VOICE, UPDATE, NEWS, HELP, CINEMA, LAMPS, CAR, KERNEL, RIDE }
 enum class More { REMINDERS, SOUND, CALLS, ALARMS, NOTES, PHONES, PAIR, CLEAR, FORGET, AI, CLIP_SEND, CLIP_GET, FILE, FIND_FILE, LOCK, DESK, WALLPAPER, WINDOWS, LINK, CHIME, FILE_SEND, FOLDER_SEND }
 
 /** A question in this app's own look. */
@@ -206,6 +206,7 @@ fun App(t: Talk, v: View, a: Acts) = Box(Modifier.fillMaxSize().background(Ink.b
             Page.LAMPS -> LampsPage(t, v, a)
             Page.CAR -> CarPage(v, a)
             Page.KERNEL -> KernelPage(v, a)
+            Page.RIDE -> RidePage(v)
             Page.FILES -> FilesPage(v, a)
             Page.UPDATE -> UpdatePage(v, a)
             Page.NEWS -> NewsPage(v)
@@ -556,6 +557,7 @@ private fun SettingsPage(t: Talk, v: View, a: Acts) = Column(Modifier.fillMaxSiz
     Option(Draw.BELL, "Notifications on the laptop", "Read and answer them there. One-time codes get a copy button", on[More.NOTES] == true) { a.more(More.NOTES) }
     Option(Draw.CALL, "Calls on the laptop", "See who calls, answer or reject. Music pauses", on[More.CALLS] == true) { a.more(More.CALLS) }
     Option(Draw.CAR, "In the car", "It speaks up, and the next button on your car answers") { v.page = Page.CAR }
+    Option(Draw.CAR, "Car dashboard", "Live gauges, mileage, trips, Maps and Spotify") { v.page = Page.RIDE }
     Option(Draw.CLOCK, "Alarms on the laptop", "Stop or snooze them there", on[More.ALARMS] == true) { a.more(More.ALARMS) }
     Option(Draw.SCREEN, "Phone apps without the cable", "They open on the laptop over the Wi-Fi too", on[More.WINDOWS] == true) { a.more(More.WINDOWS) }
     Option(Draw.FILE, "Save files without asking", "What the laptop sends goes straight to Download", on[More.FILE] == true) { a.more(More.FILE) }

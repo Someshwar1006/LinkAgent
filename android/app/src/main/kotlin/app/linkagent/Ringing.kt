@@ -340,6 +340,7 @@ class AlarmListener : NotificationListenerService() {
 
     private fun posted(s: StatusBarNotification, old: Boolean) {
         remember(s)
+        Ride.note(this, s, false, old)
         if (Store.get(this)["alarms"] == "0" || !ringing(s)) { tell(s, old); return onNotificationRemoved(s, true) }
         if (s.key in seen) return
         val id = UUID.randomUUID().toString()
@@ -375,6 +376,7 @@ class AlarmListener : NotificationListenerService() {
 
     /** With [stays] it only stopped ringing. */
     private fun onNotificationRemoved(s: StatusBarNotification, stays: Boolean) {
+        if (!stays) Ride.note(this, s, true, false)
         if (!stays) Told.gone(this, s.key)?.let { id ->
             Laptop.pool.execute { Later.gone(this, id); runCatching { Laptop.get(this).near(JSONObject().put("t", "gone").put("id", id)) } }
         }
@@ -385,6 +387,9 @@ class AlarmListener : NotificationListenerService() {
 
     companion object {
         @Volatile private var it: AlarmListener? = null
+
+        /** What Maps and the camera said before the dashboard was open. */
+        fun again(c: Context) { runCatching { it?.activeNotifications?.forEach { s -> Ride.note(c, s, false, true) } } }
 
         /** Whether the user switched on Android's "notification access". */
         fun allowed(c: Context) = c.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(ComponentName(c, AlarmListener::class.java))

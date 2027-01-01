@@ -28,6 +28,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Keeps the line to the laptop while the app is closed. Android wants the second for that kind of service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Only asked for when the car dashboard is opened: GPS for the exact speed and distance. It never leaves the phone -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- A few seconds to deal with news that arrive while the phone sleeps -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -171,6 +177,11 @@
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/home" />
         </receiver>
+        <service android:name=".RideService" android:exported="false" android:foregroundServiceType="connectedDevice|location" />
+        <!-- With an icon of its own, for the phone on its stand -->
+        <activity android:name=".DashActivity" android:exported="true" android:label="Car dashboard" android:launchMode="singleTask" android:taskAffinity="app.linkagent.car" android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+        </activity>
         <activity android:name=".DeskActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:excludeFromRecents="true" />
         <service android:name=".DeskDream" android:exported="true" android:label="@string/dream" android:permission="android.permission.BIND_DREAM_SERVICE">
             <intent-filter><action android:name="android.service.dreams.DreamService" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>

@@ -232,6 +232,9 @@ class HearService : Service() {
 class HeadphoneReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val app = c.applicationContext
+        @Suppress("DEPRECATION")
+        val who = i.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)?.address
+        if (Opt.AUTO.on(app) && who in Drive.chosen(app)) runCatching { app.startActivity(Intent(app, DashActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         if (Store.get(app)["share"] != "1" || Store.get(app).laptop == null) return
         val done = goAsync()
         Laptop.pool.execute {

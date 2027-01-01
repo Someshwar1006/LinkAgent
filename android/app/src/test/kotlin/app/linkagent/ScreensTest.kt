@@ -95,7 +95,7 @@ class ScreensTest {
     /** One after the other in one test: Compose keeps the main thread of the first test
      * that uses it, and what is drawn later never shows in another. So this has to be the only one with Compose. */
     @Test fun screens() {
-        val all = listOf("media" to ::media, "film" to ::film, "chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "hold" to ::hold, "lamps" to ::lamps, "car" to ::car, "kernel" to ::kernel, "now" to ::now, "settings" to ::settings,
+        val all = listOf("media" to ::media, "dash" to ::dash, "ride" to ::ride, "film" to ::film, "chat" to ::chat, "cinema" to ::cinema, "update" to ::update, "agents" to ::agents, "bottom" to ::bottom, "guide" to ::guide, "talking" to ::talking, "downloads" to ::downloads, "controls" to ::controls, "hold" to ::hold, "lamps" to ::lamps, "car" to ::car, "kernel" to ::kernel, "now" to ::now, "settings" to ::settings,
             "sound" to ::sound, "pairing" to ::pairing, "question" to ::question, "nothing" to ::nothing, "screen" to ::screen, "desk" to ::desk, "notices" to ::notices, "pad" to ::pad, "link" to ::link, "alarm" to ::alarm, "typing" to ::typing, "wall" to ::wall, "auto" to ::auto, "files" to ::files, "voice" to ::voice, "long" to ::long)
         val only = System.getenv("SCREENS")?.split(',')
         for ((name, draw) in all) if (only == null || name in only) draw()
@@ -255,6 +255,35 @@ class ScreensTest {
         val l = KernelLog(listOf(KernelLine(3, now - 60, "usb 1-2: device descriptor read/64, error -71", 4), KernelLine(4, now - 900, "nvme nvme0: using unchecked data buffer", 1),
             KernelLine(6, now - 4000, "wlan0: associated", 1), KernelLine(3, now - 90000, "ACPI BIOS Error (bug): Could not resolve symbol [\\_SB.PCI0], AE_NOT_FOUND", 1)), 2431)
         shoot("kernel") { App(talk(), view().also { it.page = Page.KERNEL }, object : Acts { override fun kernel(all: Boolean, then: (KernelLog?, String) -> Unit) = then(l, "") }) }
+    }
+    /** The dashboard, in a pretend car. */
+    private fun dash() {
+        RuntimeEnvironment.setQualifiers("w912dp-h432dp-land-xhdpi")
+        val m = Music(c) {}.apply { pretend("Evening Water", "Slow Harbour", Sung(longArrayOf(0), listOf("The river keeps the light", "And carries it along"))) }
+        val now = mapOf(Gauge.SPEED to 54f, Gauge.RPM to 1900f, Gauge.COOLANT to 88f, Gauge.LOAD to 42f, Gauge.KPL to 21.4f, Gauge.FLOW to 34f, Gauge.INTAKE to 41f, Gauge.KPL_AVG to 18.6f, Gauge.VOLTS to 14.1f, Gauge.MAF to 22f, Gauge.RAIL to 6100f, Gauge.BOOST to 7.2f)
+        fun one(name: String, values: Map<Gauge, Float> = now, at: Long = 100_000, f: DashView.() -> Unit = {}) {
+            val a = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+            val d = DashView(a.get(), m) { values[it] ?: Float.NaN }
+            d.frozen = 100_000; d.settings(); d.f(); d.frozen = at
+            val spec = { n: Int -> View.MeasureSpec.makeMeasureSpec(n, View.MeasureSpec.EXACTLY) }
+            d.measure(spec(1824), spec(864)); d.layout(0, 0, 1824, 864)
+            save(name, d); a.pause().stop().destroy()
+        }
+        Ride.link = ""
+        one("dash")
+        one("dash-red", now + mapOf(Gauge.SPEED to 127f, Gauge.RPM to 3400f))
+        one("dash-start", at = 100_650) { intro() }
+        one("dash-sweep", at = 101_450) { intro() }
+        one("dash-music") { side = Side.MUSIC }
+        Ride.last = Trip(0).apply { ended = 2_820_000; km = 31.4; litres = 1.69; fuelKm = 31.4; top = 96f; moving = 2_400_000; idle = 420_000; rpm = 3100f; coolant = 92f }
+        one("dash-trip") { side = Side.TRIP }
+        one("dash-all") { side = Side.ALL }
+        Ride.last = null
+    }
+    private fun ride() {
+        RuntimeEnvironment.setQualifiers("w390dp-h4200dp-port-hdpi")
+        Trips.keep(c, Trip(at * 1000).apply { ended = started + 2_820_000; km = 31.4; litres = 1.69; fuelKm = 31.4; top = 96f; moving = 2_400_000; idle = 420_000 })
+        shoot("ride") { App(talk(), view().also { it.page = Page.RIDE }, none) }
     }
     private fun car() {
         RuntimeEnvironment.setQualifiers("w390dp-h1300dp-port-hdpi")

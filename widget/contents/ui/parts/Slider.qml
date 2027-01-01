@@ -1,7 +1,7 @@
 import QtQuick
 import "."
 
-// Drag across the dots, use the wheel, or the arrow keys.
+// Drag across the dots, or use the arrow keys.
 Column {
     id: s
     property string name
@@ -55,7 +55,8 @@ Column {
             onPositionChanged: e => s.value = Math.max(0, Math.min(s.most, Math.round(e.x * s.most / width)))
             onReleased: { hold.restart(); often.stop(); s.wanted(s.value, true) }
             onCanceled: often.stop()
-            onWheel: e => s.set(s.value + (e.angleDelta.y > 0 ? 2 : -2), true)
+            // The wheel is for the page. Nobody wants it dark or silent for having scrolled over this.
+            onWheel: e => e.accepted = false
         }
         Timer { id: often; property int last: -1; interval: 150; repeat: true; onTriggered: if (last !== s.value) { last = s.value; s.wanted(last, false) } }
     }

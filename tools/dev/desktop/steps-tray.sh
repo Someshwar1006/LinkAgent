@@ -13,8 +13,10 @@ say "how hot is my laptp" 1.5
 ev 'desktops()[0].widgets().forEach(function(w){ w.remove() })'; sleep 1
 ev 'desktops()[0].addWidget("app.linkagent.widget", 32, 416, 416, 368)'; sleep 3
 near(){ busctl --user call app.linkagent /app/linkagent app.linkagent.Agent1 Near >/dev/null; sleep 1.2; }
-sleep 2; near; shot tray1
+sleep 4; near; sleep 1; shot tray1
 mouse move:${A:-1727,448} wait:300 click wait:1200; shot tray2
 mouse move:${B:-1600,690} wait:300 click wait:500; shot tray3
 mouse move:${C:-1850,448} wait:300 click wait:1200; shot tray4
+# The wheel over the volume's dots moves the page and nothing else.
+mouse move:1700,710 wait:300 ${WHEEL:-wheel:60 wait:60 wheel:60} wait:900; shot tray5
 agent stop

@@ -11,6 +11,7 @@ Flickable {
     contentHeight: col.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
+    WheelHandler { onWheel: e => page.contentY = Math.max(0, Math.min(page.contentY - e.angleDelta.y * 0.6, Math.max(0, page.contentHeight - page.height))) }
     onLChanged: {
         vol.told = l.volume ?? 0
         bright.told = l.brightness ?? 0

@@ -793,8 +793,9 @@ impl Agent {
             ai::Wants::Look("") => Ok(crate::works::say(&self.works.borrow(), "build", Path::new("/nowhere"), now.timestamp().as_second())),
             ai::Wants::Look(sentence) => {
                 let a = ai::allowed(sentence, now).filter(Action::harmless).ok_or("I cannot look at that.")?;
+                let more = if sentence == "downloads" { finished(&self.paths.root, now) } else { String::new() };
                 match self.run(a, "ai", now).await? {
-                    Outcome::Done(s) | Outcome::Offer(s, _) | Outcome::Show(s, _) => Ok(s),
+                    Outcome::Done(s) | Outcome::Offer(s, _) | Outcome::Show(s, _) => Ok(s + &more),
                     _ => Err("I cannot tell right now.".into()),
                 }
             }
@@ -1587,6 +1588,17 @@ fn told(a: &Action) -> Told {
         | Job(..) | After(_) | Install(_) | Games | Vital(_) | Play(_) | Net(_) | Screen | Web(_) | PhoneBattery | Light(_) => Told::All,
         _ => Told::That,
     }
+}
+
+/// How many downloads were finished today, which the folder cannot tell once they were moved. Only the number, no names.
+fn finished(root: &Path, now: &Zoned) -> String {
+    let Ok(start) = now.start_of_day() else { return String::new() };
+    let text = std::fs::read_to_string(root.join("logs/actions.jsonl")).unwrap_or_default();
+    let today = |l: &&str| {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { return false };
+        v["source"] == "jobs" && v["ok"] == true && v["at"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).is_some_and(|t| t >= start.timestamp())
+    };
+    format!("\nDownloads and other long jobs finished today: {}. Their files may have been moved or deleted since.", text.lines().rev().take(5000).filter(today).count())
 }
 
 /// Whether a rule only caught some of the words: "which folder is the biggest" is not about a file called so, and "the pdf in my

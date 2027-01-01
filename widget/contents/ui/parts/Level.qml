@@ -45,7 +45,7 @@ Item {
             onPressed: e => { at(e.x); often.restart() }
             onPositionChanged: e => at(e.x)
             onReleased: { hold.restart(); often.stop(); last = -1; s.wanted(s.p.name + " volume " + s.value) }
-            onWheel: e => s.set(s.value + (e.angleDelta.y > 0 ? 2 : -2))
+            onWheel: e => e.accepted = false
         }
         Timer { id: often; interval: 150; repeat: true; onTriggered: if (drag.last !== s.value) { drag.last = s.value; s.wanted(s.p.name + " volume " + s.value) } }
     }

@@ -583,6 +583,16 @@ impl Agent {
                 Err(_) => self.typed(Action::Web(page), &input, source, &now).await,
                 r => r,
             },
+            Intent::Do(_) | Intent::Maybe(..) | Intent::Unknown if downloaded(&input) => {
+                let l = finished(&self.paths.root, &now);
+                let mut say = match l.len() {
+                    0 => "Nothing has finished downloading today.".to_string(),
+                    1 => "One thing finished today:".into(),
+                    n => format!("{n} things finished today. The newest:"),
+                };
+                l.iter().take(8).for_each(|n| say.push_str(&format!("\n\u{2022} {}", n.chars().take(70).collect::<String>())));
+                Ok(Outcome::Done(say))
+            }
             // The rules know a part of it, but what is asked is more than that.
             Intent::Do(a) if self.ai.ready() && deeper(&input, &a) => match self.ask_ai(&input, source, &now).await {
                 Err(_) => self.typed(a, &input, source, &now).await,
@@ -793,7 +803,7 @@ impl Agent {
             ai::Wants::Look("") => Ok(crate::works::say(&self.works.borrow(), "build", Path::new("/nowhere"), now.timestamp().as_second())),
             ai::Wants::Look(sentence) => {
                 let a = ai::allowed(sentence, now).filter(Action::harmless).ok_or("I cannot look at that.")?;
-                let more = if sentence == "downloads" { finished(&self.paths.root, now) } else { String::new() };
+                let more = if sentence == "downloads" { format!("\nFinished today: {}.", finished(&self.paths.root, now).len()) } else { String::new() };
                 match self.run(a, "ai", now).await? {
                     Outcome::Done(s) | Outcome::Offer(s, _) | Outcome::Show(s, _) => Ok(s + &more),
                     _ => Err("I cannot tell right now.".into()),
@@ -1590,15 +1600,25 @@ fn told(a: &Action) -> Told {
     }
 }
 
-/// How many downloads were finished today, which the folder cannot tell once they were moved. Only the number, no names.
-fn finished(root: &Path, now: &Zoned) -> String {
-    let Ok(start) = now.start_of_day() else { return String::new() };
+/// What was finished today, the newest first. The folder cannot tell, once the files were moved.
+fn finished(root: &Path, now: &Zoned) -> Vec<String> {
+    let Ok(start) = now.start_of_day() else { return Vec::new() };
     let text = std::fs::read_to_string(root.join("logs/actions.jsonl")).unwrap_or_default();
-    let today = |l: &&str| {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { return false };
-        v["source"] == "jobs" && v["ok"] == true && v["at"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).is_some_and(|t| t >= start.timestamp())
+    let today = |l: &str| {
+        let v = serde_json::from_str::<serde_json::Value>(l).ok()?;
+        let at: jiff::Timestamp = v["at"].as_str()?.parse().ok()?;
+        (v["source"] == "jobs" && v["ok"] == true && at >= start.timestamp()).then(|| v["input"].as_str().unwrap_or_default().split('?').next().unwrap_or_default().to_string())
     };
-    format!("\nDownloads and other long jobs finished today: {}. Their files may have been moved or deleted since.", text.lines().rev().take(5000).filter(today).count())
+    let mut seen = std::collections::HashSet::new();
+    text.lines().rev().take(5000).filter_map(today).filter(|n| seen.insert(n.clone())).collect()
+}
+
+/// "How many files did I download today": counted here, exactly.
+fn downloaded(s: &str) -> bool {
+    let low = s.to_lowercase();
+    let l: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).collect();
+    let has = |w: &[&str]| l.iter().any(|x| w.contains(x));
+    has(&["download", "downloads", "downloaded"]) && has(&["today"]) && has(&["how", "what", "which", "list", "show"]) && !has(&["phone", "size", "big", "biggest", "gb", "where"])
 }
 
 /// Whether a rule only caught some of the words: "which folder is the biggest" is not about a file called so, and "the pdf in my
@@ -1637,6 +1657,21 @@ fn about(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_what_came_today() {
+        let d = std::env::temp_dir().join(format!("la-came-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("logs")).unwrap();
+        let now = Zoned::now();
+        let line = |at: jiff::Timestamp, name: &str, ok: bool| format!("{}\n", serde_json::json!({"at": at.to_string(), "source": "jobs", "input": name, "ok": ok, "result": ""}));
+        let t = now.timestamp();
+        let old = now.yesterday().unwrap().timestamp();
+        std::fs::write(d.join("logs/actions.jsonl"), [line(old, "old.iso", true), line(t, "a.png?x=1", true), line(t, "a.png?x=2", true), line(t, "bad.zip", false), line(t, "b.pdf", true)].concat()).unwrap();
+        assert_eq!(finished(&d, &now), ["b.pdf", "a.png"]);
+        std::fs::remove_dir_all(d).unwrap();
+        assert!(downloaded("how many files did i download today") && downloaded("what did i download today?"));
+        assert!(!downloaded("download ubuntu") && !downloaded("what is downloading") && !downloaded("what did my phone download today"));
+    }
 
     #[test]
     fn rules_know_their_limits() {

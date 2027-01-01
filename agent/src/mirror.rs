@@ -388,8 +388,9 @@ fn phone(root: &Path) -> Res<String> {
         }
         others = !said.is_empty();
         // adb only looks for phones by itself that were paired its own way, so it is told where this one is.
-        if let Some(a) = (!serial.is_empty()).then(|| adb(&["mdns", "services"]).ok()).flatten().and_then(|t| announced(&t, serial.trim())) {
-            adb(&["connect", &a])?;
+        // An old address is announced for a while beside the new one, so each is tried.
+        let all = if serial.is_empty() { Vec::new() } else { adb(&["mdns", "services"]).map(|t| announced(&t, serial.trim())).unwrap_or_default() };
+        if all.iter().any(|a| adb(&["connect", a]).is_ok_and(|t| t.contains("connected to"))) {
             continue;
         }
         std::thread::sleep(Duration::from_millis(400));
@@ -633,14 +634,18 @@ fn recent(serial: &str, package: &str) {
     let _ = adb(&["-s", serial, "shell", &format!("set -- {package}\n{RECENT}")]);
 }
 
-/// The address of the phone among those that Android's wireless debugging announces on this network.
-fn announced(services: &str, serial: &str) -> Option<String> {
+/// The addresses of the phone among those that Android's wireless debugging announces on this network. A name that is there
+/// twice ends in " (2)", and that is the newer one.
+fn announced(services: &str, serial: &str) -> Vec<String> {
     let mine = format!("adb-{serial}-");
-    services.lines().find_map(|l| {
+    let one = |l: &str| {
         let w: Vec<&str> = l.split_whitespace().collect();
-        let hit = w.len() == 3 && w[0].starts_with(&mine) && w[1].starts_with("_adb-tls-connect");
-        hit.then(|| w[2].to_string())
-    })
+        let n = w.len().checked_sub(2)?;
+        (w[0].starts_with(&mine) && n > 0 && w[n].starts_with("_adb-tls-connect")).then(|| (n == 1, w[n + 1].to_string()))
+    };
+    let mut l: Vec<_> = services.lines().filter_map(one).collect();
+    l.sort_by_key(|a| a.0);
+    l.into_iter().map(|a| a.1).collect()
 }
 
 /// Lets the app on the phone switch on wireless debugging, which Android only allows over the cable, once.
@@ -1005,8 +1010,10 @@ mod tests {
     #[test]
     fn finds_the_phone_on_the_network() {
         let t = "List of discovered mdns services\nadb-OTHER-x1\t_adb-tls-connect._tcp\t192.168.1.9:4000\nadb-R58M1234-Ab3d\t_adb-tls-pairing._tcp\t192.168.1.5:4100\nadb-R58M1234-Ab3d\t_adb-tls-connect._tcp\t192.168.1.5:37123\n";
-        assert_eq!(announced(t, "R58M1234").as_deref(), Some("192.168.1.5:37123"));
-        assert_eq!(announced(t, "R58"), None);
+        assert_eq!(announced(t, "R58M1234"), ["192.168.1.5:37123"]);
+        let twice = "adb-R58M1234-Ab3d\t_adb-tls-connect._tcp\t192.168.1.7:4000\nadb-R58M1234-Ab3d (2)\t_adb-tls-connect._tcp\t192.168.1.7:5000";
+        assert_eq!(announced(twice, "R58M1234"), ["192.168.1.7:5000", "192.168.1.7:4000"]);
+        assert!(announced(t, "R58").is_empty());
     }
 
     #[test]

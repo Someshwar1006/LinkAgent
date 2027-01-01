@@ -3858,6 +3858,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
             }
         });
         tokio::task::spawn_local(crate::blue::serve(p.lan.shared.clone(), tx.clone()));
+        tokio::task::spawn_local(crate::tray::serve());
         tokio::task::spawn_local(crate::blue::guard(p.lan.shared.clone()));
     }
     tokio::task::spawn_local(crate::paths::drives_change(tx.clone()));

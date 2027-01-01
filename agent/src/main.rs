@@ -61,6 +61,7 @@ mod transfer;
 mod catalog;
 mod steam;
 mod links;
+mod tray;
 mod triggers;
 mod front;
 mod vitals;

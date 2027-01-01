@@ -20,8 +20,8 @@ android {
         applicationId = "app.linkagent"
         minSdk = 30
         targetSdk = 36
-        versionCode = 54
-        versionName = "1.26.1"
+        versionCode = 55
+        versionName = "1.27"
     }
     signingConfigs {
         create("own") {

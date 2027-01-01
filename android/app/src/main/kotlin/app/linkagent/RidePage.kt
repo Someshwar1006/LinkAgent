@@ -30,6 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.aspectRatio
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -56,6 +59,8 @@ private fun <X> Pick(name: String, l: List<Pair<X, String>>, now: X, set: (X) ->
     }
 }
 
+private val DEMO = mapOf(Gauge.SPEED to 72f, Gauge.RPM to 1900f, Gauge.COOLANT to 88f, Gauge.LOAD to 42f, Gauge.KPL to 21.4f, Gauge.FLOW to 54f, Gauge.INTAKE to 41f, Gauge.KPL_AVG to 18.6f, Gauge.VOLTS to 14.1f, Gauge.MAF to 22f, Gauge.RAIL to 6100f, Gauge.BOOST to 7.2f, Gauge.THROTTLE to 24f, Gauge.KM to 31.4f, Gauge.LITRES to 1.69f, Gauge.POWER to 38f, Gauge.GPS to 71f)
+
 private val DAY = DateTimeFormatter.ofPattern("d MMMM, H:mm")
 private fun day(t: Long) = DAY.format(Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()))
 
@@ -75,6 +80,7 @@ fun RidePage(v: View) {
     var turn by remember { mutableIntStateOf(0) }
     var said by remember { mutableStateOf("") }
     var open by remember { mutableStateOf<Long?>(null) }
+    var gauges by remember { mutableStateOf(false) }
     fun Opt.now() = run { turn; get(c) }
     fun Opt.put(s: String) { set(c, s); turn++ }
     @Composable fun Turn(o: Opt, name: String, sub: String = "") = Flip(name, sub, remember(turn) { o.on(c) }) { o.put(if (it) "1" else "0") }
@@ -83,6 +89,8 @@ fun RidePage(v: View) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.padding(8.dp, 0.dp, 20.dp, 0.dp)) { Head("Car dashboard", said.ifEmpty { null }) { v.page = Page.SETTINGS } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp, 10.dp, 20.dp, 28.dp), Arrangement.spacedBy(14.dp)) {
+            // The real one, with made-up numbers: every change shows here at once.
+            AndroidView({ x -> DashView(x, Music(x) {}) { DEMO[it] ?: Float.NaN }.apply { isEnabled = false; settings() } }, Modifier.fillMaxWidth().aspectRatio(2280f / 1080).clip(RoundedCornerShape(20.dp)).border(1.dp, Ink.hair, RoundedCornerShape(20.dp))) { d -> if (turn >= 0) d.settings() }
             Btn("Open the dashboard", Modifier.fillMaxWidth(), Kind.STRONG, Draw.CAR) { c.startActivity(Intent(c, DashActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             Part("Trips", "Only on this phone, until you send them somewhere") {
                 if (trips.isEmpty()) T("Your drives show up here", size = 14f, color = Ink.dim)
@@ -141,7 +149,8 @@ fun RidePage(v: View) {
                 Turn(Opt.GFORCE, "G-meter", "Off: a clock instead")
                 val all = Gauge.entries.map { it.name to it.label }
                 fun slot(o: Opt, i: Int, n: String) = o.put(Opt.get0(o, c).toMutableList().also { it[i] = n }.joinToString(","))
-                listOf(Opt.BIG to "Big dial", Opt.SMALL to "Small dial", Opt.TILES to "Number").forEach { (o, n) -> val l = remember(turn) { Opt.get0(o, c) }; l.forEachIndexed { i, g -> Pick("$n ${i + 1}: ${Gauge.valueOf(g).label}", all, g) { slot(o, i, it) } } }
+                if (!gauges) Btn("Choose the gauges", Modifier.fillMaxWidth(), Kind.OUTLINE) { gauges = true }
+                else listOf(Opt.BIG to "Big dial", Opt.SMALL to "Small dial", Opt.TILES to "Number").forEach { (o, n) -> val l = remember(turn) { Opt.get0(o, c) }; l.forEachIndexed { i, g -> Pick("$n ${i + 1}: ${Gauge.valueOf(g).label}", all, g) { slot(o, i, it) } } }
             }
             Part("Google Maps", "Start the directions in Maps, go to the home screen so that it shrinks, and open the dashboard") {
                 Turn(Opt.TURN, "Big before a turn", "Needs the notifications of Maps")

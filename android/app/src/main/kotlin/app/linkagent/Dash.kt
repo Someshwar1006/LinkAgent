@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -77,8 +78,9 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     private inline fun right(c: Canvas, f: () -> Unit) { c.save(); c.translate(-hole, 0f); f(); c.restore() }
 
     var side = Side.GAUGES
-        set(v) { if (v != field) { field = v; still = null; turned = SystemClock.uptimeMillis(); invalidate() } }
+        set(v) { if (v != field) { way = if ((v.ordinal - field.ordinal).mod(Side.entries.size) <= 2) 1 else -1; field = v; still = null; turned = SystemClock.uptimeMillis(); invalidate() } }
     private var turned = 0L
+    private var way = 1
     private var began = 0L
     private var big = Opt.BIG.gauges(c)
     private var small = Opt.SMALL.gauges(c)
@@ -130,14 +132,26 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     }
 
     private fun box(c: Canvas, r: RectF, round: Float = 22f) {
-        p.shader = LinearGradient(0f, r.top, 0f, r.bottom, 0xFF1D1D21.toInt(), 0xFF101013.toInt(), Shader.TileMode.CLAMP); c.drawRoundRect(r, round, round, p); p.shader = null
-        p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = 0xFF33333A.toInt(); c.drawRoundRect(r, round, round, p); p.style = Paint.Style.FILL
+        p.color = 0x66000000; c.drawRoundRect(r.left - 2, r.top + 4, r.right + 2, r.bottom + 8, round, round, p)
+        p.shader = LinearGradient(0f, r.top, 0f, r.bottom, intArrayOf(0xFF2A2A30.toInt(), 0xFF17171B.toInt(), 0xFF0E0E11.toInt()), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP); c.drawRoundRect(r, round, round, p)
+        // Light from above catches the upper edge.
+        p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f; p.shader = LinearGradient(0f, r.top, 0f, r.bottom, 0xFF6A6A74.toInt(), 0xFF1C1C20.toInt(), Shader.TileMode.CLAMP); c.drawRoundRect(r, round, round, p); p.style = Paint.Style.FILL; p.shader = null
     }
 
     private fun ring(c: Canvas, x: Float, y: Float, r: Float) {
-        p.shader = LinearGradient(x - r, y - r, x + r, y + r, metal, null, Shader.TileMode.CLAMP)
-        p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.055f; c.drawCircle(x, y, r * 0.97f, p); p.style = Paint.Style.FILL
-        p.shader = RadialGradient(x, y - r * 0.3f, r * 1.2f, 0xFF202024.toInt(), 0xFF09090B.toInt(), Shader.TileMode.CLAMP); c.drawCircle(x, y, r * 0.945f, p); p.shader = null
+        p.shader = RadialGradient(x, y + r * 0.05f, r * 1.1f, intArrayOf(0xCC000000.toInt(), 0xCC000000.toInt(), 0), floatArrayOf(0f, 0.9f, 1f), Shader.TileMode.CLAMP); c.drawCircle(x, y + r * 0.05f, r * 1.1f, p)
+        // A bright edge, a dark groove, and a second edge lit from the other side.
+        p.shader = SweepGradient(x, y, intArrayOf(0xFF8A8A92.toInt(), 0xFF2E2E33.toInt(), 0xFF6C6C74.toInt(), 0xFF3A3A40.toInt(), 0xFFF7F7FA.toInt(), 0xFF9C9CA4.toInt(), 0xFF3A3A40.toInt(), 0xFFE6E6EA.toInt(), 0xFF8A8A92.toInt()), null); c.drawCircle(x, y, r, p)
+        p.shader = null; p.color = 0xFF050506.toInt(); c.drawCircle(x, y, r * 0.955f, p)
+        p.shader = LinearGradient(x, y - r, x, y + r, 0xFF1A1A1E.toInt(), 0xFF8C8C96.toInt(), Shader.TileMode.CLAMP); c.drawCircle(x, y, r * 0.94f, p)
+        p.shader = RadialGradient(x, y - r * 0.15f, r * 1.05f, intArrayOf(0xFF2B2B31.toInt(), 0xFF141417.toInt(), 0xFF050506.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP); c.drawCircle(x, y, r * 0.925f, p); p.shader = null
+    }
+
+    /** Glass over the upper half. */
+    private fun glass(c: Canvas, x: Float, y: Float, r: Float) {
+        c.save(); c.clipPath(Path().apply { addCircle(x, y, r * 0.925f, Path.Direction.CW) })
+        p.shader = LinearGradient(x, y - r, x, y + r * 0.05f, 0x30FFFFFF, 0x05FFFFFF, Shader.TileMode.CLAMP); c.drawOval(RectF(x - r * 1.15f, y - r * 1.5f, x + r * 1.15f, y - r * 0.12f), p); p.shader = null
+        c.restore()
     }
 
     private fun part(g: Gauge, v: Float) = ((v - g.least) / (g.most - g.least)).coerceIn(0f, 1f)
@@ -151,15 +165,26 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
         p.color = 0xFF2B2B30.toInt(); c.drawArc(arc, FROM, ROUND, false, p)
         val lim = limits.of(g)
         if (lim < g.most) { p.strokeCap = Paint.Cap.BUTT; p.color = 0xFF641A17.toInt(); val q = part(g, lim); c.drawArc(arc, FROM + ROUND * q, ROUND * (1 - q), false, p) }
+        // Marks like on a real dial, every fifth one longer.
+        val marks = if (r > 200) 40 else 20
+        for (i in 0..marks) {
+            val t = (FROM + ROUND * i / marks) * PI.toFloat() / 180
+            val long = i % (marks / 4) == 0
+            val hot = g.least + (g.most - g.least) * i / marks >= lim
+            p.strokeWidth = r * (if (long) 0.014f else 0.008f); p.color = if (hot) 0xFFFF5A4E.toInt() else if (long) 0xFFE4E4EA.toInt() else 0xFF70707A.toInt()
+            val a0 = r * 0.7f; val a1 = r * (if (long) 0.635f else 0.67f)
+            c.drawLine(x + cos(t) * a0, y + sin(t) * a0, x + cos(t) * a1, y + sin(t) * a1, p)
+        }
         p.style = Paint.Style.FILL
         if (r > 200) for (i in 0..4) {
             val t = (FROM + ROUND * i / 4) * PI.toFloat() / 180
             val v = g.least + (g.most - g.least) * i / 4
-            text(c, if (g == Gauge.RPM) "%.1f".format(v / 1000) else "%.0f".format(v), x + cos(t) * r * 0.58f, y + sin(t) * r * 0.58f + 10, r * 0.095f, 0xFF8C8C94.toInt())
+            text(c, if (g == Gauge.RPM) "%.1f".format(v / 1000) else "%.0f".format(v), x + cos(t) * r * 0.54f, y + sin(t) * r * 0.54f + r * 0.03f, r * 0.08f, 0xFFA4A4AE.toInt())
         }
         val small = r < 200
         text(c, if (g == Gauge.RPM) "x1000" else g.unit, x, y + r * (if (small) 0.36f else 0.3f), r * (if (small) 0.17f else 0.13f), 0xFF9C9CA4.toInt(), false)
         text(c, g.label.uppercase(), x, y + r * (if (small) 0.68f else 0.72f), r * (if (small) 0.15f else 0.1f), accent.second)
+        glass(c, x, y, r)
     }
 
     /** [go] 0 to 1 while the needles go round, otherwise below 0. */
@@ -179,22 +204,28 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
         arc.set(x - a, y - a, x + a, y + a)
         if (q > 0.002f) {
             p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.11f; p.strokeCap = Paint.Cap.ROUND
+            // The light of the arc falls on the dial around it.
+            if (!red) for ((m, al) in GLOW) { p.strokeWidth = r * m; p.color = accent.first; p.alpha = al; c.drawArc(arc, FROM, ROUND * q, false, p) }
+            p.alpha = 255; p.strokeWidth = r * 0.11f
             if (red) p.color = Color.WHITE else p.shader = SweepGradient(x, y, intArrayOf(accent.first, accent.second, accent.first), floatArrayOf(0f, ROUND / 360, 1f)).apply { setLocalMatrix(Matrix().apply { setRotate(FROM - 8, x, y) }) }
             c.drawArc(arc, FROM, ROUND * q, false, p)
             p.shader = null; p.style = Paint.Style.FILL
         }
         val t = (FROM + ROUND * q) * PI.toFloat() / 180
-        p.color = Color.WHITE; c.drawCircle(x + cos(t) * a, y + sin(t) * a, r * 0.075f, p)
+        p.color = if (red) Color.WHITE else accent.second; p.alpha = 70; c.drawCircle(x + cos(t) * a, y + sin(t) * a, r * 0.13f, p); p.alpha = 255
+        p.color = Color.WHITE; c.drawCircle(x + cos(t) * a, y + sin(t) * a, r * 0.07f, p)
         val s = if (go >= 0) inWords(g, g.least + (g.most - g.least) * go) else if (real.isNaN()) "–" else inWords(g, v)
-        text(c, s, x, y + r * 0.13f, r * (if (r < 200) 0.46f else if (s.length > 4) 0.36f else 0.46f))
+        text(c, s, x, y + r * 0.13f, r * (if (r < 200) 0.46f else if (s.length > 4) 0.3f else if (s.length > 3) 0.36f else 0.44f))
     }
 
     private fun tile(c: Canvas, g: Gauge, r: RectF, still: Boolean) {
         if (still) { box(c, r); text(c, g.label.uppercase(), r.centerX(), r.top + r.height() * 0.25f, r.height() * 0.15f, accent.second); return }
         val v = value(g)
         if (limits.over(g, v)) { p.color = 0xFFB51A12.toInt(); c.drawRoundRect(r, 22f, 22f, p) }
-        text(c, if (v.isNaN()) "–" else inWords(g, shown[g.ordinal]), r.centerX(), r.top + r.height() * 0.63f, r.height() * 0.36f)
-        text(c, if (g == Gauge.RPM) "x1000" else g.unit, r.centerX(), r.top + r.height() * 0.87f, r.height() * 0.17f, 0xFF9C9CA4.toInt(), false)
+        p.color = 0xFF2A2A30.toInt(); c.drawRoundRect(r.left + 22, r.bottom - 11, r.right - 22, r.bottom - 6, 3f, 3f, p)
+        if (!v.isNaN()) { p.color = accent.second; c.drawRoundRect(r.left + 22, r.bottom - 11, r.left + 22 + (r.width() - 44) * part(g, shown[g.ordinal]), r.bottom - 6, 3f, 3f, p) }
+        text(c, if (v.isNaN()) "–" else inWords(g, shown[g.ordinal]), r.centerX(), r.top + r.height() * 0.6f, r.height() * 0.36f)
+        text(c, if (g == Gauge.RPM) "x1000" else g.unit, r.centerX(), r.top + r.height() * 0.81f, r.height() * 0.16f, 0xFF9C9CA4.toInt(), false)
     }
 
     private fun tileAt(i: Int) = RectF(1329f + i % 2 * 251, 330f + i / 2 * 145, 1565f + i % 2 * 251, 460f + i / 2 * 145)
@@ -205,7 +236,13 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     /** What never changes on this page. */
     private fun back(c: Canvas) {
         c.drawColor(0xFF070708.toInt())
-        p.color = 0xFF0E0E10.toInt(); var x = 0f; while (x < w) { c.drawRect(x, 0f, x + 2, h, p); x += 7 }
+        // Carbon: two threads over and under each other.
+        val weave = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888).also { b -> for (i in 0 until 12) for (j in 0 until 12) { val over = (i / 6 + j / 6) % 2 == 0; val n = 9 + (if (over) j % 6 else i % 6) * 3; b.setPixel(i, j, Color.rgb(n, n, n + 1)) } }
+        p.shader = BitmapShader(weave, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT); c.drawRect(0f, 0f, w, h, p)
+        p.shader = RadialGradient(w / 2, h / 2, w * 0.62f, 0x00000000, 0xE6000000.toInt(), Shader.TileMode.CLAMP); c.drawRect(0f, 0f, w, h, p)
+        // A little of the chosen colour, as from lamps under the dashboard.
+        for (x in listOf(660f, 1990f)) { p.shader = RadialGradient(x, h + 60, 900f, accent.first and 0xFFFFFF or 0x38000000, accent.first and 0xFFFFFF, Shader.TileMode.CLAMP); c.drawRect(0f, 0f, w, h, p) }
+        p.shader = null
         left(c) { when (side) {
             Side.GAUGES -> {
                 small.forEachIndexed { i, g -> plate(c, g, 167f + i * 316, 160f, 137f) }
@@ -217,7 +254,7 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
             else -> {}
         } }
         right(c) { if (side != Side.GAUGES) plate(c, Gauge.SPEED, 2070f, 293f, 205f)
-        else { ring(c, 2070f, 293f, 205f); if (force) { p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = 0xFF3A3A40.toInt(); for (r in listOf(60f, 120f, 172f)) c.drawCircle(2070f, 293f, r, p); c.drawLine(1898f, 293f, 2242f, 293f, p); c.drawLine(2070f, 121f, 2070f, 465f, p); p.style = Paint.Style.FILL } }
+        else { ring(c, 2070f, 293f, 205f); if (force) { p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = 0xFF3A3A40.toInt(); for (r in listOf(60f, 120f, 172f)) c.drawCircle(2070f, 293f, r, p); c.drawLine(1898f, 293f, 2242f, 293f, p); c.drawLine(2070f, 121f, 2070f, 465f, p); p.style = Paint.Style.FILL }; glass(c, 2070f, 293f, 205f) }
         p.style = Paint.Style.STROKE; p.strokeWidth = 10f; p.shader = LinearGradient(frame.left, frame.top, frame.right, frame.bottom, metal, null, Shader.TileMode.CLAMP); c.drawRoundRect(frame, 16f, 16f, p); p.shader = null; p.style = Paint.Style.FILL }
     }
 
@@ -241,7 +278,15 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
         val rise = if (plays) ((age - 0.25f) / 0.5f).coerceIn(0f, 1f) else 1f
         p.alpha = (rise * 255).toInt(); c.drawBitmap(s, null, RectF(0f, 0f, w, h), p); p.alpha = 255
         val lit = !blink || t % 500 < 250
-        if (rise >= 1f || !plays) {
+        val turn = if (frozen != null) 1f else ((SystemClock.uptimeMillis() - turned) / 320f).coerceIn(0f, 1f)
+        if (turn < 1f) {
+            // The new page comes from the side it was called from, the map's corner stays where it is.
+            val edge = 1870 - hole
+            val e = (1 - turn) * (1 - turn) * (1 - turn)
+            c.save(); c.clipRect(0f, 0f, edge, h); c.drawColor(0xFF070708.toInt()); c.translate(e * 260 * way, 0f); c.drawBitmap(s, null, RectF(0f, 0f, w, h), p); page(c, -1f, lit, t); c.restore()
+            p.color = 0xFF070708.toInt(); p.alpha = (e * 255).toInt(); c.drawRect(0f, 0f, edge, h, p); p.alpha = 255
+            c.save(); c.clipRect(edge, 0f, w, h); page(c, -1f, lit, t); c.restore()
+        } else if (rise >= 1f || !plays) {
             val go = if (plays) { val x = ((age - 0.8f) / 1.5f).coerceIn(0f, 1f); if (age > 2.3f) -1f else sin(x * PI.toFloat()).let { it * it * (3 - 2 * it) }.coerceIn(0f, 1f) } else -1f
             page(c, go, lit, t)
         }
@@ -293,7 +338,7 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
         } }
         right(c) {
             if (side == Side.GAUGES || side == Side.MAP) {
-                if (force) { p.color = accent.first; c.drawCircle(2070 + (gx / G * 172).coerceIn(-172f, 172f), 293 + (gy / G * 172).coerceIn(-172f, 172f), 20f, p); text(c, "G %.2f".format(hypot(gx, gy) / 9.81f), 2070f, 540f, 32f, 0xFFB4B4BC.toInt()) }
+                if (force) { p.color = accent.first; p.alpha = 60; c.drawCircle(2070 + (gx / G * 172).coerceIn(-172f, 172f), 293 + (gy / G * 172).coerceIn(-172f, 172f), 38f, p); p.alpha = 255; c.drawCircle(2070 + (gx / G * 172).coerceIn(-172f, 172f), 293 + (gy / G * 172).coerceIn(-172f, 172f), 20f, p); text(c, "G %.2f".format(hypot(gx, gy) / 9.81f), 2070f, 540f, 32f, 0xFFB4B4BC.toInt()) }
                 else { text(c, CLOCK.format(LocalTime.now()), 2070f, 320f, 92f) }
             }
         if (side != Side.GAUGES && side != Side.MAP) needle(c, Gauge.SPEED, 2070f, 293f, 205f, go, lit)
@@ -378,6 +423,8 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     private var downY = 0f
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        // The small one on the options page lets the finger scroll.
+        if (!isEnabled) return false
         val k = min(width / w, height / h)
         val px = (e.x - (width - w * k) / 2) / k
         val py = (e.y - (height - h * k) / 2) / k
@@ -400,6 +447,7 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
         private const val FROM = 140f
         private const val ROUND = 260f
         private const val LONG = 2.6f
+        private val GLOW = listOf(0.34f to 26, 0.22f to 46)
         /** The edge of the circle is half the weight of what sits in the car. */
         private const val G = 9.81f / 2
         private val END = RectF(1520f, 40f, 1840f, 125f)

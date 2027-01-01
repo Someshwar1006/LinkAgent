@@ -2,6 +2,14 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.27: Chrome and carbon
+
+2 January 2027
+
+- The car dashboard has depth: metal rims, glass, marks on the dials, and arcs that glow in your colour.
+- Pages slide in from the side you called them from.
+- The options show a small dashboard that changes as you choose.
+
 ## 1.26.1: Maps in its frame
 
 2 January 2027

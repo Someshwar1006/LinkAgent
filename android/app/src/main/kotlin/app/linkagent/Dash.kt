@@ -68,6 +68,13 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     private var still: Bitmap? = null
     private var stillFor: Side? = null
     private var drawn = 0L
+    /** How far the camera hole pushes Maps' small window to the left, when it is on that side. The rest makes room. */
+    var hole = 0f
+        set(v) { if (v != field) { field = v; still = null } }
+    private val squeeze get() = 1 - hole / 1900
+
+    private inline fun left(c: Canvas, f: () -> Unit) { c.save(); c.scale(squeeze, squeeze, 0f, h / 2); f(); c.restore() }
+    private inline fun right(c: Canvas, f: () -> Unit) { c.save(); c.translate(-hole, 0f); f(); c.restore() }
 
     var side = Side.GAUGES
         set(v) { if (v != field) { field = v; still = null; turned = SystemClock.uptimeMillis(); invalidate() } }
@@ -199,7 +206,7 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     private fun back(c: Canvas) {
         c.drawColor(0xFF070708.toInt())
         p.color = 0xFF0E0E10.toInt(); var x = 0f; while (x < w) { c.drawRect(x, 0f, x + 2, h, p); x += 7 }
-        when (side) {
+        left(c) { when (side) {
             Side.GAUGES -> {
                 small.forEachIndexed { i, g -> plate(c, g, 167f + i * 316, 160f, 137f) }
                 big.forEachIndexed { i, g -> plate(c, g, 335f + i * 655, 655f, 312f) }
@@ -208,16 +215,17 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
             }
             Side.ALL -> Gauge.entries.forEachIndexed { i, g -> if (i < 24) tile(c, g, allAt(i), true) }
             else -> {}
-        }
-        if (side != Side.GAUGES) plate(c, Gauge.SPEED, 2070f, 293f, 205f)
+        } }
+        right(c) { if (side != Side.GAUGES) plate(c, Gauge.SPEED, 2070f, 293f, 205f)
         else { ring(c, 2070f, 293f, 205f); if (force) { p.style = Paint.Style.STROKE; p.strokeWidth = 2f; p.color = 0xFF3A3A40.toInt(); for (r in listOf(60f, 120f, 172f)) c.drawCircle(2070f, 293f, r, p); c.drawLine(1898f, 293f, 2242f, 293f, p); c.drawLine(2070f, 121f, 2070f, 465f, p); p.style = Paint.Style.FILL } }
-        p.style = Paint.Style.STROKE; p.strokeWidth = 10f; p.shader = LinearGradient(frame.left, frame.top, frame.right, frame.bottom, metal, null, Shader.TileMode.CLAMP); c.drawRoundRect(frame, 16f, 16f, p); p.shader = null; p.style = Paint.Style.FILL
+        p.style = Paint.Style.STROKE; p.strokeWidth = 10f; p.shader = LinearGradient(frame.left, frame.top, frame.right, frame.bottom, metal, null, Shader.TileMode.CLAMP); c.drawRoundRect(frame, 16f, 16f, p); p.shader = null; p.style = Paint.Style.FILL }
     }
 
     override fun onDraw(c: Canvas) {
         val t = now()
         val k = min(width / w, height / h)
         if (k <= 0) return
+        if (frozen == null) hole = (rootWindowInsets?.displayCutout?.safeInsetRight ?: 0) / k
         c.drawColor(0xFF070708.toInt())
         c.save()
         c.translate((width - w * k) / 2, (height - h * k) / 2)
@@ -248,7 +256,11 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     private fun opening(c: Canvas, age: Float) {
         val l = if (side == Side.GAUGES) small.indices.map { Triple(167f + it * 316, 160f, 137f) } + big.indices.map { Triple(335f + it * 655, 655f, 312f) } + Triple(2070f, 293f, 205f) else listOf(Triple(2070f, 293f, 205f))
         p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND
-        l.forEachIndexed { i, (x, y, r) ->
+        l.forEachIndexed { i, (ox, oy, or) ->
+            val far = ox > 1870
+            val x = if (far) ox - hole else ox * squeeze
+            val y = if (far) oy else h / 2 + (oy - h / 2) * squeeze
+            val r = if (far) or else or * squeeze
             val q = ((age - i * 0.07f) / 0.75f).coerceIn(0f, 1f)
             val out = 1 - ((age - 0.9f - i * 0.05f) / 0.5f).coerceIn(0f, 1f)
             if (q > 0 && out > 0) {
@@ -266,25 +278,29 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
     }
 
     private fun page(c: Canvas, go: Float, lit: Boolean, t: Long) {
-        when (side) {
+        left(c) { when (side) {
             Side.GAUGES, Side.MAP -> {
                 small.forEachIndexed { i, g -> needle(c, g, 167f + i * 316, 160f, 137f, go, lit) }
                 big.forEachIndexed { i, g -> needle(c, g, 335f + i * 655, 655f, 312f, go, lit) }
                 tiles.forEachIndexed { i, g -> tile(c, g, tileAt(i), false) }
                 head(c)
                 songCard(c)
-                if (force) { p.color = accent.first; c.drawCircle(2070 + (gx / G * 172).coerceIn(-172f, 172f), 293 + (gy / G * 172).coerceIn(-172f, 172f), 20f, p); text(c, "G %.2f".format(hypot(gx, gy) / 9.81f), 2070f, 540f, 32f, 0xFFB4B4BC.toInt()) }
-                else { text(c, CLOCK.format(LocalTime.now()), 2070f, 320f, 92f) }
                 if (song && music.there && SystemClock.elapsedRealtime() - music.since < 5000 && go < 0) newSong(c)
             }
             Side.MUSIC -> lyrics(c)
             Side.TRIP -> trip(c)
             Side.ALL -> { text(c, "EVERYTHING", 60f, 100f, 44f, accent.second, align = Paint.Align.LEFT); Gauge.entries.forEachIndexed { i, g -> if (i < 24) tile(c, g, allAt(i), false) } }
-        }
+        } }
+        right(c) {
+            if (side == Side.GAUGES || side == Side.MAP) {
+                if (force) { p.color = accent.first; c.drawCircle(2070 + (gx / G * 172).coerceIn(-172f, 172f), 293 + (gy / G * 172).coerceIn(-172f, 172f), 20f, p); text(c, "G %.2f".format(hypot(gx, gy) / 9.81f), 2070f, 540f, 32f, 0xFFB4B4BC.toInt()) }
+                else { text(c, CLOCK.format(LocalTime.now()), 2070f, 320f, 92f) }
+            }
         if (side != Side.GAUGES && side != Side.MAP) needle(c, Gauge.SPEED, 2070f, 293f, 205f, go, lit)
         // Maps covers this with its own small window.
         if (Ride.next.isEmpty()) { text(c, "MAPS", frame.centerX(), 800f, 40f, 0xFFB4B4BC.toInt()); text(c, "Tap to open", frame.centerX(), 850f, 28f, 0xFF77777D.toInt(), false) }
         else words(c, Ride.next, frame.left + 30, frame.top + 40, 44f, 300f, 7)
+        }
         for (i in Side.entries.indices) { p.color = if (i == side.ordinal) accent.second else 0xFF3A3A40.toInt(); c.drawCircle(1508f + i * 36, 1040f, 8f, p) }
         if (mail && Ride.mail.isNotEmpty() && SystemClock.elapsedRealtime() - Ride.mailAt < 8000) {
             val r = RectF(660f, 24f, 1620f, 150f)
@@ -363,8 +379,11 @@ class DashView(c: Context, private val music: Music, private val value: (Gauge) 
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val k = min(width / w, height / h)
-        val x = (e.x - (width - w * k) / 2) / k
-        val y = (e.y - (height - h * k) / 2) / k
+        val px = (e.x - (width - w * k) / 2) / k
+        val py = (e.y - (height - h * k) / 2) / k
+        val far = px > 1870 - hole
+        val x = if (far) px + hole else px / squeeze
+        val y = if (far) py else h / 2 + (py - h / 2) / squeeze
         if (e.action == MotionEvent.ACTION_DOWN) { downX = x; downY = y }
         if (e.action != MotionEvent.ACTION_UP) return true
         val d = x - downX

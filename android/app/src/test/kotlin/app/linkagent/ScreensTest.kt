@@ -271,6 +271,7 @@ class ScreensTest {
         }
         Ride.link = ""
         one("dash")
+        one("dash-hole") { hole = 90f }
         one("dash-red", now + mapOf(Gauge.SPEED to 127f, Gauge.RPM to 3400f))
         one("dash-start", at = 100_650) { intro() }
         one("dash-sweep", at = 101_450) { intro() }

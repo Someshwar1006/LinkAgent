@@ -2,6 +2,12 @@
 
 What came with each version of the app and the laptop program, the newest first. The app shows the same under Settings, What's new.
 
+## 1.26.1: Maps in its frame
+
+2 January 2027
+
+- The small map fits its frame whichever way round the phone is in its stand.
+
 ## 1.26: In the driver's seat
 
 2 January 2027

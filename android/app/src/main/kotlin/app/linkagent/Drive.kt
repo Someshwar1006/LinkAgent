@@ -128,8 +128,13 @@ object Drive {
     /** Changes when a switch on its page does. */
     var turn by mutableIntStateOf(0)
     /** What it does right now, for its page. */
-    var doing by mutableStateOf("")
-        private set
+    private var now by mutableStateOf("")
+    private fun does(c: Context, s: String) {
+        // CarDash uses the same buttons, so it is told when they are needed here. Nobody else can hear it.
+        if (s.isEmpty() != now.isEmpty()) runCatching { c.sendBroadcast(android.content.Intent("app.cardash.SPEAKS").setPackage("app.cardash").putExtra("on", s.isNotEmpty()), "app.cardash.LINK") }
+        now = s
+    }
+    val doing get() = now
 
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor { Thread(it, "car") }
@@ -265,7 +270,7 @@ object Drive {
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(SOUND).build()
         val stage = Stage(c)
         try {
-            doing = "Speaking"
+            does(c, "Speaking")
             audio.requestAudioFocus(focus)
             if (!ears) stage.open(if (l.any { it.laptop }) "Your laptop has news" else Lines.opening(l, music).orEmpty())
             stage.play(raw(c, "wood"))
@@ -279,7 +284,7 @@ object Drive {
             }
             if (ears) return
             if (l.any { !it.laptop }) stage.play(raw(c, "say_hint"))
-            doing = if (hears(c)) "Next, or say yeah" else "Waiting for the next button"
+            does(c, if (hears(c)) "Next, or say yeah" else "Waiting for the next button")
             if (stage.answer(WAIT, hears(c)) != true) {
                 // Back is quiet for this ride. Nothing, or "later", is only quiet for now.
                 if (stage.back) {
@@ -290,7 +295,7 @@ object Drive {
                 return
             }
             for (n in l) {
-                doing = "Reading"
+                does(c, "Reading")
                 stage.again()
                 stage.voice(Lines.full(n))?.let { stage.play(Uri.fromFile(it)) }
                 // Next goes on with the following one, previous has heard enough.
@@ -299,7 +304,7 @@ object Drive {
         } finally {
             stage.close()
             audio.abandonAudioFocusRequest(focus)
-            doing = ""
+            does(c, "")
         }
     }
 

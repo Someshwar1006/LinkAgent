@@ -46,6 +46,9 @@ Every source file says in its first lines what it is for: `head -3 agent/src/*.r
 Not in git, because it is private or can be made again: `data/` (chats, keys, paired phones), `keys/`, `.env.local` (AI keys), `models/`,
 `logs/`, `run/`, `bin/`, `target/`, `.toolchain/`.
 
+The car dashboard is an app of its own, CarDash, in the folder beside this one. LinkAgent tells it two things, both protected by the
+shared signing key: that it is speaking in the car (`Drive.kt`), and that a chosen car connected (`Share.kt`).
+
 ## Rules that must hold
 
 These come from the owner, some after bad experiences. Do not trade them for a feature.

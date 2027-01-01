@@ -32,21 +32,9 @@ class Release(val version: String, val day: String, val name: String, val news: 
 
 /** What came with each version, the newest first. */
 val RELEASES = listOf(
-    Release("1.27", "2 January 2027", "Chrome and carbon", listOf(
-        "The car dashboard has depth: metal rims, glass, marks on the dials, and arcs that glow in your colour",
-        "Pages slide in from the side you called them from",
-        "The options show a small dashboard that changes as you choose",
-    )),
-    Release("1.26.1", "2 January 2027", "Maps in its frame", listOf(
-        "The small map fits its frame whichever way round the phone is in its stand",
-    )),
-    Release("1.26", "2 January 2027", "In the driver's seat", listOf(
-        "A car dashboard with its own icon: live gauges from a Bluetooth OBD adapter, for the phone on its stand",
-        "Mileage, litres and cost of every trip. Tell it what the pump said, and it learns your car",
-        "Every drive is written down on this phone, second by second, and goes to the laptop when you want",
-        "Google Maps sits beside the gauges and can grow before a turn. Spotify shows the lyrics",
-        "Press next or back twice in the car to change the page",
-        "Speed and revs turn red above your limits",
+    Release("1.28", "2 January 2027", "Works with CarDash", listOf(
+        "CarDash is a new app of its own for the phone in the car: gauges, mileage, trips, Maps and Spotify",
+        "While LinkAgent speaks in the car, CarDash leaves it the buttons",
     )),
     Release("1.25", "1 January 2027", "In the chat", listOf(
         "Pictures and sounds you send, either way, are in the chat. Tap a picture to see all of it",

@@ -44,7 +44,7 @@ Rectangle {
         id: head
         width: parent.width
         height: page.inside ? 62 : 70
-        Say { anchors { left: parent.left; leftMargin: 24; verticalCenter: parent.verticalCenter } text: "Phone apps"; font { pixelSize: 18; weight: Font.DemiBold } wrapMode: Text.NoWrap }
+        Say { anchors { left: parent.left; leftMargin: 24; verticalCenter: parent.verticalCenter } text: page.inside ? "Opens here on the laptop" : "Phone apps"; font { pixelSize: 18; weight: Font.DemiBold } wrapMode: Text.NoWrap }
         Press { anchors { right: parent.right; rightMargin: page.popup ? 62 : 14; verticalCenter: parent.verticalCenter } plain: true; radius: 22; hint: "Mouse and keyboard on the phone"; icon: "M11 3a5 5 0 0 1 5 5v6a5 5 0 0 1-10 0V8a5 5 0 0 1 5-5ZM11 7v3"; onPressed: page.link.openApp("linkagent.control") }
         Press { anchors { right: parent.right; rightMargin: page.popup ? 110 : 62; verticalCenter: parent.verticalCenter } plain: true; radius: 22; hint: "Whole phone screen"; icon: "M7 2.500h8A1.500 1.500 0 0 1 16.500 4v14a1.500 1.500 0 0 1-1.500 1.500H7A1.500 1.500 0 0 1 5.500 18V4A1.500 1.500 0 0 1 7 2.500ZM10 17h2"; onPressed: page.link.openApp("linkagent.screen") }
         Press { visible: page.popup; anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter } plain: true; radius: 22; hint: "Make it small again"; icon: "M9.500 4v5.500H4M12.500 18v-5.500H18M9.500 9.500 3.500 3.500M12.500 12.500l6 6"; onPressed: page.closed() }

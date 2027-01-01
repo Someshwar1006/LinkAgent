@@ -583,6 +583,11 @@ impl Agent {
                 Err(_) => self.typed(Action::Web(page), &input, source, &now).await,
                 r => r,
             },
+            // The rules know a part of it, but what is asked is more than that.
+            Intent::Do(a) if self.ai.ready() && deeper(&input, &a) => match self.ask_ai(&input, source, &now).await {
+                Err(_) => self.typed(a, &input, source, &now).await,
+                r => r,
+            },
             // The rules took it for something that is not there. Maybe the AI sees what was meant.
             Intent::Do(a @ (Action::Open(_) | Action::SendFile(_) | Action::Find(_) | Action::Folder(_) | Action::Play(_))) if self.ai.ready() => match self.typed(a, &input, source, &now).await {
                 Err(e) => self.ask_ai(&input, source, &now).await.map_err(|_| e),
@@ -1584,6 +1589,22 @@ fn told(a: &Action) -> Told {
     }
 }
 
+/// Whether a rule only caught some of the words: "which folder is the biggest" is not about a file called so, and "the pdf in my
+/// trash" is no message. What is about messages stays here.
+fn deeper(s: &str, a: &Action) -> bool {
+    let low = s.to_lowercase();
+    let l: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let any = |w: &[&str]| l.iter().any(|x| w.contains(x));
+    let mail = any(&["message", "messages", "msg", "msgs", "mail", "mails", "email", "emails", "chat", "chats", "whatsapp", "gmail", "sms", "inbox", "said", "reply", "replies", "sent"]);
+    let thinks = any(&["biggest", "largest", "smallest", "oldest", "total", "count", "many", "much", "big", "summarise", "summarize", "summary", "explain", "compare", "why", "translate", "trash", "bin"]);
+    match a {
+        Action::Find(_) | Action::Folder(_) => !mail && (thinks || matches!(l.first(), Some(&"what" | &"whats")) && any(&["download", "downloaded", "get", "got", "today", "yesterday", "in", "inside"])),
+        Action::Look(_) => !mail && any(&["pdf", "pdfs", "file", "files", "folder", "folders", "document", "documents", "trash", "zip", "video", "videos"]) && l.len() > 2,
+        Action::Web(page) => page.contains("q=weather") && l.len() > 1,
+        _ => false,
+    }
+}
+
 /// Whether it points back at what was said before.
 fn back(s: &str) -> bool {
     let low = s.to_lowercase();
@@ -1604,6 +1625,18 @@ fn about(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_know_their_limits() {
+        let now = Zoned::now();
+        let goes = |t: &str| matches!(intent::understand(t, &now), Intent::Do(a) if deeper(t, &a));
+        for t in ["summarise the pdf in my trash", "what did i download today", "which folder is the biggest in my home", "what is the weather tomorrow"] {
+            assert!(goes(t), "{t}");
+        }
+        for t in ["find resume", "latest pdf", "messages from Ravi", "open my documents folder", "summarise my mails", "what did Ravi say about the pdf", "find the pdf i downloaded yesterday"] {
+            assert!(!goes(t), "{t}");
+        }
+    }
 
     #[test]
     fn short_questions_about_what_came() {

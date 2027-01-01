@@ -53,7 +53,9 @@ fn check(program: &str, args: &[String], home: &Path) -> Result<(), String> {
         if path.components().any(|c| matches!(c, Component::ParentDir)) {
             return no("paths with .. are not.");
         }
-        let hidden = path.strip_prefix(home).unwrap_or(&path).components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+        // What was thrown away may be looked at, like any other file.
+        let inner = bins(home).iter().find_map(|b| path.strip_prefix(b).ok().map(Path::to_path_buf));
+        let hidden = inner.as_deref().unwrap_or_else(|| path.strip_prefix(home).unwrap_or(&path)).components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
         if hidden && a != "." {
             return no("hidden files are not for you.");
         }
@@ -396,6 +398,11 @@ fn dirs(p: &Path) -> Vec<PathBuf> {
     l
 }
 
+/// The trash: what is in it, and where it came from.
+fn bins(home: &Path) -> [PathBuf; 2] {
+    ["files", "info"].map(|d| home.join(".local/share/Trash").join(d))
+}
+
 /// Everything in the home folder that is hidden, and what LinkAgent keeps for itself.
 fn covered(home: &Path, root: &Path) -> Vec<PathBuf> {
     let mut l: Vec<PathBuf> = std::fs::read_dir(home).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect();
@@ -429,6 +436,9 @@ pub async fn run(home: &Path, root: &Path, program: &str, args: &[String]) -> Re
         } else if p.is_file() {
             c.arg("--ro-bind").arg("/dev/null").arg(&p);
         }
+    }
+    for b in bins(home).iter().filter(|b| b.is_dir()) {
+        c.arg("--ro-bind").arg(b).arg(b);
     }
     c.arg("--chdir").arg(home).arg("--").arg(program).args(args);
     c.env_clear().env("PATH", "/usr/bin").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -506,7 +516,7 @@ mod tests {
     async fn only_looks() {
         let d = std::env::temp_dir().join(format!("la-hands-{}", std::process::id()));
         let root = d.join("LinkAgent");
-        for (p, s) in [("notes.txt", "hello\nmy password is x\n"), (".ssh/id", "k"), (".profile", "p"), ("LinkAgent/data/inbox.json", "m"), ("LinkAgent/README.md", "r")] {
+        for (p, s) in [("notes.txt", "hello\nmy password is x\n"), (".ssh/id", "k"), (".profile", "p"), (".local/share/keys/k", "k"), (".local/share/Trash/files/old.txt", "gone"), ("LinkAgent/data/inbox.json", "m"), ("LinkAgent/README.md", "r")] {
             std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
             std::fs::write(d.join(p), s).unwrap();
         }
@@ -515,7 +525,7 @@ mod tests {
             run(&d, &root, &w[0], &w[1..]).await
         };
         for bad in [
-            "rm notes.txt", "bash -c ls", "find . -delete", "find . -exec rm {} +", "cat .profile", "cat LinkAgent/.env.local", "ls ../..", "cat server.key", "git push", "git -C LinkAgent commit", "git -c core.pager=x log", "grep -r x .", "date -s now",
+            "rm notes.txt", "bash -c ls", "find . -delete", "find . -exec rm {} +", "cat .profile", "ls .local/share", "cat .local/share/Trash/files/../../keys/k", "cat LinkAgent/.env.local", "ls ../..", "cat server.key", "git push", "git -C LinkAgent commit", "git -c core.pager=x log", "grep -r x .", "date -s now",
             "tail -f notes.txt", "git branch -D main", "git diff --output=x",
         ] {
             assert!(go(bad).await.is_err_and(|e| e.starts_with("Not allowed")), "{bad}");
@@ -524,6 +534,8 @@ mod tests {
             return;
         }
         assert_eq!(go("cat notes.txt").await.as_deref(), Ok("hello"), "lines with secrets are left out");
+        assert_eq!(go("cat .local/share/Trash/files/old.txt").await.as_deref(), Ok("gone"), "the trash may be read");
+        assert!(!go("find . -type f").await.unwrap().contains("share/keys"));
         assert_eq!(go("ls LinkAgent").await.as_deref(), Ok("README.md\ndata"));
         assert_eq!(go("ls LinkAgent/data").await.as_deref(), Ok("It printed nothing."), "covered");
         // Built in one place and at home in another.

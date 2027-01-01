@@ -491,6 +491,10 @@ impl Jobs {
         let mut events = Vec::new();
         for (n, mut j) in all {
             j.percent = j.percent.map(|p| p.min(100));
+            // A browser sometimes calls a file by its whole address.
+            if let Some((n, _)) = j.name.split_once('?').filter(|(n, _)| !n.is_empty()) {
+                j.name = n.into();
+            }
             j.name.truncate((0..=200.min(j.name.len())).rev().find(|i| j.name.is_char_boundary(*i)).unwrap_or(0));
             match self.list.iter_mut().find(|e| matches!(e.kind, Kind::Desk(k) if k == n)) {
                 Some(e) => {

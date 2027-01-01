@@ -1,4 +1,4 @@
-//! The icon at the right end of the taskbar. A click opens the chat, as its key does. A right click shows a small menu.
+//! The icon at the right end of the taskbar. A click opens the chat right beside it. A right click shows a small menu.
 //! It draws itself from the app's dots, so nothing has to be installed for it.
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -40,19 +40,10 @@ fn picture(n: i32) -> (i32, i32, Vec<u8>) {
     (n, n, all)
 }
 
-/// The chat opens through the widget's own key, whichever one that is.
-fn key(shortcuts: &str) -> Option<String> {
-    let l = shortcuts.lines().find(|l| l.starts_with("activate widget ") && l.ends_with("Activate LinkAgent Widget"))?;
-    l.split_once('=').map(|(name, _)| name.to_string())
-}
-
+/// The widget shows the conversation beside the icon.
 async fn chat() {
-    let Some(home) = std::env::var_os("HOME") else { return };
-    let text = tokio::fs::read_to_string(std::path::Path::new(&home).join(".config/kglobalshortcutsrc")).await.unwrap_or_default();
-    let Some(name) = key(&text) else { return };
     let Ok(c) = crate::exec::connect(false).await else { return };
-    let (to, face) = ("org.kde.kglobalaccel", "org.kde.kglobalaccel.Component");
-    let _ = c.call_method(Some(to), "/component/plasmashell", Some(face), "invokeShortcut", &(name,)).await;
+    let _ = c.call_method(Some(crate::bus::NAME), crate::bus::PATH, Some("app.linkagent.Agent1"), "Near", &()).await;
 }
 
 /// Says it to LinkAgent like anybody else would.
@@ -221,13 +212,6 @@ mod tests {
             assert_eq!((w, h, p.len()), (n, n, (n * n * 4) as usize));
             assert!(p.chunks(4).any(|x| x[0] == 255) && p[0] == 0);
         }
-    }
-
-    #[test]
-    fn finds_the_key_of_the_widget() {
-        let t = "[plasmashell]\nactivate widget 3=Alt+F1,Alt+F1,Activate Application Launcher\nactivate widget 122=Meta+Space,none,Activate LinkAgent Widget\n";
-        assert_eq!(key(t).as_deref(), Some("activate widget 122"));
-        assert_eq!(key("[plasmashell]\n"), None);
     }
 
     #[test]

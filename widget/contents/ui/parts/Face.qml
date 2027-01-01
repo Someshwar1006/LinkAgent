@@ -22,6 +22,10 @@ Item {
     readonly property Item ground: Window.contentItem
     // The key of this widget. The conversation comes above all windows, because those may cover the desktop.
     function focusInput() { if (link) { keyed.active = true; keyed.item?.toggle() } }
+    // The icon in the taskbar was clicked.
+    Connections { target: face.link; function onWanted(n, what) { if (what === "tray") { keyed.active = true; keyed.item?.toggle(true) } } }
+    // Made in a quiet moment, so that it is there at once when it is wanted.
+    Timer { interval: 4000; running: !!face.link; onTriggered: keyed.active = true }
     Loader { id: keyed; active: false; Component.onCompleted: setSource("Quick.qml", { core: Qt.binding(() => face.core) }) }
     function grow() {
         if (!ground || !link || !card) return

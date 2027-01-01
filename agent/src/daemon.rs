@@ -514,6 +514,8 @@ struct Phones {
     agent: Rc<Agent>,
     asked: Vec<Asked>,
     chat: Chat,
+    /// The line about the small files a browser saved just now, how many, and when the last one came.
+    saved: Option<(String, u32, i64)>,
     jobs: Jobs,
     /// The program that tells about KDE's jobs.
     desk: String,
@@ -2479,6 +2481,20 @@ impl Phones {
             };
             let text = describe(j);
             self.agent.log("jobs", &j.name, ok, &text);
+            // A browser that saves a hundred pictures is one piece of news, not a hundred.
+            if ok && j.total < 200 << 20 && !matches!(j.by.as_str(), "LinkAgent" | "Steam" | "Program" | "Claude") {
+                let now = Zoned::now().timestamp().as_second();
+                if let Some((id, n, at)) = self.saved.as_mut().filter(|s| now - s.2 < 600) {
+                    (*n, *at) = (*n + 1, now);
+                    let words = format!("{n} downloads are finished. The last one: {}", j.name);
+                    self.chat.change(id, |l| (l.text, l.ping, l.buttons) = (words, false, Vec::new()));
+                    continue;
+                }
+                let send = (j.total > 0).then(|| button("Send to phone", &format!("send {} to my phone", j.name)));
+                self.alert(&text, State::Done, send.into_iter().collect());
+                self.saved = self.chat.lines.last().map(|l| (l.id.clone(), 1, now));
+                continue;
+            }
             let state = if ok { State::Done } else { State::Failed };
             if !ok {
                 self.signal(Signal::Failed);
@@ -3786,6 +3802,7 @@ pub async fn run(paths: Paths, lock: std::fs::File, ready: impl FnOnce()) -> io:
         laptop_rev: chat.rev,
         announced: chat.rev,
         chat,
+        saved: None,
         asked: Vec::new(),
         heard: HashMap::new(),
         follows: Vec::new(),

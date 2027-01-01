@@ -43,7 +43,11 @@ Rectangle {
     Item {
         id: head
         width: parent.width
-        height: 78
+        height: top.height + (chat.popup ? tabs.height + 14 : 0)
+        Item {
+        id: top
+        width: parent.width
+        height: chat.popup ? 70 : 78
         Icon { id: device; x: 22; anchors.verticalCenter: parent.verticalCenter; width: 40; height: 40; box: 40; stroke: 2; path: "M7 2h12a5 5 0 0 1 5 5v26a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5ZM10.500 32.500h5" }
         Column {
             anchors { left: device.right; right: tools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
@@ -58,13 +62,54 @@ Rectangle {
         Row {
             id: tools
             anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
-            Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Find my phone"; icon: "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"; onPressed: chat.send("Find my phone") }
+            Press { plain: true; radius: 22; visible: !!chat.phone && !chat.popup; hint: "Find my phone"; icon: "M5 15.500V10a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM9 19.500h4"; onPressed: chat.send("Find my phone") }
             Press { plain: true; radius: 22; visible: !!chat.phone; hint: "Send a file to the phone"; icon: "m18 10.500-7.300 7.300a4.400 4.400 0 0 1-6.200-6.200L12 4.100a3 3 0 0 1 4.200 4.200L8.900 15.600a1.500 1.500 0 0 1-2.100-2.100l6.600-6.600"; onPressed: files.open() }
-            Press { plain: chat.view !== "apps"; radius: 22; visible: !!chat.phone; hint: chat.view === "apps" ? "Back to the conversation" : "Phone apps"; icon: "M4 4h5v5H4ZM13 4h5v5h-5ZM4 13h5v5H4ZM13 13h5v5h-5Z"; onPressed: chat.view = chat.view === "apps" ? "chat" : "apps" }
-            Press { plain: chat.view !== "controls"; radius: 22; hint: chat.view === "controls" ? "Back to the conversation" : "Volume, brightness and temperatures"; icon: "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"; onPressed: chat.view = chat.view === "controls" ? "chat" : "controls" }
-            Press { plain: true; radius: 22; visible: chat.popup; hint: "Make it small again"; icon: "M9.500 4v5.500H4M12.500 18v-5.500H18M9.500 9.500 3.500 3.500M12.500 12.500l6 6"; onPressed: chat.closed() }
+            Press { plain: chat.view !== "apps"; radius: 22; visible: !!chat.phone && !chat.popup; hint: chat.view === "apps" ? "Back to the conversation" : "Phone apps"; icon: "M4 4h5v5H4ZM13 4h5v5h-5ZM4 13h5v5H4ZM13 13h5v5h-5Z"; onPressed: chat.view = chat.view === "apps" ? "chat" : "apps" }
+            Press { plain: chat.view !== "controls"; radius: 22; visible: !chat.popup; hint: chat.view === "controls" ? "Back to the conversation" : "Volume, brightness and temperatures"; icon: "M3 7h8M15 7h4M3 15h3M10 15h9M13 5a2 2 0 1 0 .010 0M8 13a2 2 0 1 0 .010 0"; onPressed: chat.view = chat.view === "controls" ? "chat" : "controls" }
+            Press { plain: true; radius: 22; visible: chat.popup; hint: "Close"; icon: "M9.500 4v5.500H4M12.500 18v-5.500H18M9.500 9.500 3.500 3.500M12.500 12.500l6 6"; onPressed: chat.closed() }
         }
-        Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; color: Style.hair }
+        }
+        // Opened from the taskbar or by its key, it has its pages side by side, each with its name.
+        Rectangle {
+            id: tabs
+            visible: chat.popup
+            anchors { top: top.bottom; left: parent.left; right: parent.right; leftMargin: 16; rightMargin: 16 }
+            height: 44
+            radius: 22
+            color: Style.field
+            readonly property var pages: chat.phone ? [["chat", "Chat"], ["apps", "Phone apps"], ["controls", "Controls"]] : [["chat", "Chat"], ["controls", "Controls"]]
+            readonly property real each: (width - 8) / pages.length
+            Rectangle {
+                x: 4 + tabs.each * Math.max(0, tabs.pages.findIndex(t => t[0] === chat.view))
+                y: 4; width: tabs.each; height: parent.height - 8; radius: height / 2
+                color: Style.accent
+                Behavior on x { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            }
+            Row {
+                x: 4; height: parent.height
+                Repeater {
+                    model: tabs.pages
+                    Item {
+                        id: tab
+                        required property var modelData
+                        readonly property bool on: chat.view === modelData[0]
+                        function go() { chat.view = modelData[0]; if (chat.talks) chat.focusInput() }
+                        width: tabs.each; height: tabs.height
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData[1]
+                        Accessible.onPressAction: go()
+                        Keys.onReturnPressed: go()
+                        Keys.onSpacePressed: go()
+                        Rectangle { anchors { fill: parent; margins: 4 } radius: height / 2; color: "transparent"; border { width: tab.activeFocus && !tab.on ? 2 : 0; color: Style.accent } }
+                        Say { anchors.centerIn: parent; text: tab.modelData[1]; color: tab.on ? Style.ink : over.hovered ? Style.text : Style.soft; font { pixelSize: 14; weight: Font.DemiBold } wrapMode: Text.NoWrap }
+                        HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: tab.go() }
+                    }
+                }
+            }
+        }
+        Rectangle { anchors { bottom: parent.bottom; left: parent.left; right: parent.right } height: 1; visible: !chat.popup; color: Style.hair }
     }
 
     // What runs right now, unless the conversation just showed it.
@@ -139,11 +184,9 @@ Rectangle {
     ListView {
         id: chips
         visible: chat.talks && chat.link.up
-        anchors { left: parent.left; right: parent.right; bottom: foot.top; bottomMargin: 10 }
+        anchors { left: parent.left; right: parent.right; leftMargin: 16; rightMargin: 16; bottom: foot.top; bottomMargin: 10 }
         height: visible ? 44 : 0
         orientation: ListView.Horizontal
-        leftMargin: 22
-        rightMargin: 22
         spacing: 8
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -158,6 +201,14 @@ Rectangle {
             return l
         }
         delegate: Press { required property string modelData; outlined: true; radius: 22; textSize: 14; label: modelData; onPressed: chat.send(modelData) }
+    }
+
+    // More of them lie to the right.
+    Rectangle {
+        visible: chips.visible && !chips.atXEnd
+        anchors { right: chips.right; top: chips.top; bottom: chips.bottom }
+        width: 40
+        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: Qt.alpha(Style.deep, 0) } GradientStop { position: 1; color: Style.deep } }
     }
 
     Column {

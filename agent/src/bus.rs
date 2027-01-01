@@ -124,6 +124,11 @@ impl Service {
         self.0.send(Wish::App(package)).await.map_err(gone)
     }
 
+    /// The icon in the taskbar was clicked. The widget opens the conversation right beside it.
+    async fn near(&self, #[zbus(signal_emitter)] e: SignalEmitter<'_>) -> fdo::Result<()> {
+        Ok(Self::wanted(&e, 0, "tray").await?)
+    }
+
     /// Something is new: ask for the state.
     #[zbus(signal)]
     async fn changed(e: &SignalEmitter<'_>, rev: u64) -> zbus::Result<()>;
